@@ -45,7 +45,7 @@ export const ABI = {
 export const STATES = ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"];
 export const OUTCOMES = ["None", "Complete", "Reject", "Partial"];
 // Mirror src/ERC8183EvaluatorAdapter.sol and src/interfaces/IERC8183.sol.
-export const ADAPTER_STATES = ["None", "Proposed", "Active", "Held", "Disputed", "Executed", "KernelCallFailed", "Withdrawn", "KernelEnded"];
+export const ADAPTER_STATES = ["None", "Proposed", "Active", "Held", "Disputed", "Executed", "KernelCallFailed", "Withdrawn", "KernelEnded", "ExpiryRefused"];
 export const KERNEL_STATES = ["Open", "Funded", "Submitted", "Completed", "Rejected", "Expired"];
 
 // A-6: open_job returns unsigned transactions unless this flag is set (local demo only).

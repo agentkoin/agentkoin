@@ -11,9 +11,15 @@
 //      accepts -> provider submits on the kernel -> verdict held through the challenge window -> finalize ->
 //      adapter calls kernel.complete -> kernel job Completed, provider paid by the kernel
 //  D1. E-1a min-expiry refusal: a kernel job expiring before the quoted minKernelExpiry -> assign reverts ExpiryTooSoon
+//  D2. E-1c late-submission refusal: accepted kernel job, provider submits when less than requiredExpiryDuration
+//      is left -> noteSubmission refuses (ExpiryRefused + ExpiryRisk), exposure released, no slash ->
+//      after kernel expiry the client takes the kernel's own refund path (claimRefund)
+//  D3. E-1d: a Proposed (never accepted) assignment on a kernel job that ended -> anyone closes it (KernelEnded)
 //  F.  A-1b keeper: the buyer's EIP-3009 authorization is submitted straight to the token (no facilitator);
 //      agent/scripts/keeper.mjs logic finds it and calls factory.settle -> escrow job opens, client = payer
-//  G.  A-1a sweep: stray USDC sent to a route -> startSweep -> (30d) -> sweep to the escrow treasury
+//  G.  A-1a/A-1c/A-1d sweep, refund first: an unsettled front-run payment + a stray in a route -> startSweep
+//      snapshots both -> (30d) -> keeper refunds the attributable payment to its payer, then sweep takes only
+//      the stray, to the route's immutable sweepTo
 //  E.  E-17a stale dispute: client challenges, arbitrator never rules, arbitrationTimeout passes ->
 //      resolveStaleDispute -> verdict executes, bond + held arbitration fee refunded to the challenger
 import { keccak256, toBytes, parseEventLogs, toHex } from "viem";
@@ -240,6 +246,52 @@ try { await send(W.client, c.adapter, "assign", [c.kernel.address, kj1, A.evalua
 log(`  kernel job ${kj1} expiredAt ${shortExpiry} < minKernelExpiry ${qD1.erc8183Adapter.minKernelExpiry}; assign -> ${refusal}`);
 expect("assign below min kernel expiry refused", /ExpiryTooSoon/.test(refusal), true);
 
+// ---------------- D2. E-1c late-submission refusal ----------------
+log("\nD2. E-1c: provider submits too late for the adapter's windows -> refused, exposure released, no slash");
+const qD2 = await call(mcp, "quote", { amount: "2000000" });
+const expD2 = BigInt(qD2.erc8183Adapter.minKernelExpiry) + 600n;
+const kc2 = await send(W.client, c.kernel, "createJob", [A.provider, c.adapter.address, expD2, "demo job D2", "0x0000000000000000000000000000000000000000"]);
+const kj2 = parseEventLogs({ abi: c.kernel.abi, logs: kc2.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
+await send(W.client, c.kernel, "setBudget", [kj2, 2_000_000n, "0x"]);
+await send(W.client, c.usdc, "approve", [c.kernel.address, 2_000_000n]);
+await send(W.client, c.kernel, "fund", [kj2, 2_000_000n, "0x"]);
+const as2 = await send(W.client, c.adapter, "assign", [c.kernel.address, kj2, A.evaluator]);
+const aid2 = parseEventLogs({ abi: c.adapter.abi, logs: as2.receipt.logs, eventName: "Assigned" })[0].args.id;
+const exp0 = (await read(c.registry, "evaluatorInfo", [A.evaluator])).exposure;
+await send(W.evaluator, c.adapter, "acceptAssignment", [aid2]);
+expect("D2 exposure locked at accept", (await read(c.registry, "evaluatorInfo", [A.evaluator])).exposure - exp0, 2_000_000n);
+await increaseTime(3600); // provider is slow: now + requiredExpiryDuration > kernel expiredAt
+await send(W.provider, c.kernel, "submit", [kj2, keccak256(toBytes("deliverable D2")), "0x"]);
+const st2 = await stakeOf(A.evaluator);
+const ns2 = await send(W.deployer, c.adapter, "noteSubmission", [aid2]);
+const risk2 = parseEventLogs({ abi: c.adapter.abi, logs: ns2.receipt.logs, eventName: "ExpiryRisk" });
+log(`  kernel job ${kj2} expiredAt ${expD2}; noteSubmission tx ${ns2.hash}: ExpiryRisk expiredAt ${risk2[0]?.args.expiredAt} < requiredExpiredAt ${risk2[0]?.args.requiredExpiredAt}`);
+expect("D2 ExpiryRisk emitted with the refusal", risk2.length, 1);
+expect("D2 adapter job state", ADAPTER_STATES[(await read(c.adapter, "getJob", [aid2])).state], "ExpiryRefused");
+expect("D2 no eval window started (submittedAt)", (await read(c.adapter, "getJob", [aid2])).submittedAt, 0);
+expect("D2 exposure released", (await read(c.registry, "evaluatorInfo", [A.evaluator])).exposure, exp0);
+expect("D2 evaluator not slashed", await stakeOf(A.evaluator), st2);
+let v2 = "";
+try { await send(W.evaluator, c.adapter, "verdict", [aid2, 10000, keccak256(toBytes("late"))]); } catch (e) { v2 = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+expect("D2 verdict after refusal reverts WrongState", /WrongState/.test(v2), true);
+expect("D2 kernel job still Submitted (falls to the kernel refund path at expiry)", KERNEL_STATES[(await read(c.kernel, "getJob", [kj2])).status], "Submitted");
+
+// ---------------- D3. E-1d Proposed assignment on a kernel job that ends ----------------
+log("\nD3. E-1d: Proposed (never accepted) assignment; kernel job expires; anyone closes the assignment");
+const qD3 = await call(mcp, "quote", { amount: "1000000" });
+const kc3 = await send(W.client, c.kernel, "createJob", [A.provider, c.adapter.address, BigInt(qD3.erc8183Adapter.minKernelExpiry) + 600n, "demo job D3", "0x0000000000000000000000000000000000000000"]);
+const kj3 = parseEventLogs({ abi: c.kernel.abi, logs: kc3.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
+await send(W.client, c.kernel, "setBudget", [kj3, 1_000_000n, "0x"]);
+await send(W.client, c.usdc, "approve", [c.kernel.address, 1_000_000n]);
+await send(W.client, c.kernel, "fund", [kj3, 1_000_000n, "0x"]);
+const as3 = await send(W.client, c.adapter, "assign", [c.kernel.address, kj3, A.evaluator]);
+const aid3 = parseEventLogs({ abi: c.adapter.abi, logs: as3.receipt.logs, eventName: "Assigned" })[0].args.id;
+expect("D3 adapter job state (evaluator never accepts)", ADAPTER_STATES[(await read(c.adapter, "getJob", [aid3])).state], "Proposed");
+let early3 = "";
+try { await send(W.deployer, c.adapter, "closeKernelEnded", [aid3]); } catch (e) { early3 = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+expect("D3 close while the kernel job is live reverts WrongKernelStatus", /WrongKernelStatus/.test(early3), true);
+// D2/D3 finish after the 30-day advance in E (kernel expiry passes)
+
 // ---------------- F. A-1b keeper settles an authorization submitted directly to the token ----------------
 log("\nF. A-1b keeper: authorization submitted to the token directly, keeper calls settle");
 const o = x402Offer();
@@ -270,12 +322,26 @@ const kp2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fr
 expect("second keeper pass is a no-op", kp2.actions.map((a) => a.kind).join(","), "already-settled");
 
 // ---------------- G. A-1a sweep (start) ----------------
-log("\nG. A-1a sweep: stray USDC in a route goes to the treasury after the delay");
-await send(W.client, c.usdc, "transfer", [route, 1_000_000n]);
+log("\nG. A-1a/A-1c/A-1d sweep, refund first: only unattributable excess goes to the route's fixed sweepTo");
+const sweepTo = await read({ address: route, abi: ABI.route }, "sweepTo");
+expect("route sweepTo fixed at creation == treasury (A-1d)", sweepTo, treasury);
+// an attributable payment that nobody settles (keeper down): authorization executed straight on the token
+const fromBlockG = await publicClient.getBlockNumber();
+const nowG = (await publicClient.getBlock()).timestamp;
+const authG = { from: A.client, to: route, value: o.amount, validAfter: 0n, validBefore: nowG + 3600n, nonce: toHex(randomBytes(32)) };
+const sigG = await clientAcct.signTypedData({
+  domain: { name: ex.extra.name, version: ex.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: ex.asset },
+  types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] },
+  primaryType: "TransferWithAuthorization",
+  message: authG,
+});
+await send(W.deployer, c.usdc, "transferWithAuthorization", [authG.from, authG.to, authG.value, authG.validAfter, authG.validBefore, authG.nonce, sigG]);
+await send(W.client, c.usdc, "transfer", [route, 1_000_000n]); // unattributable stray
 const kpG = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: await publicClient.getBlockNumber(), startSweep: true });
 const started = kpG.actions.find((a) => a.kind === "sweep-started");
 log(`  stray 1 USDC -> route ${route}; startSweep tx ${started?.tx} amount ${started?.amount} sweepableAt ${started?.sweepableAt}`);
-expect("sweep started for the stray amount", started?.amount, "1000000");
+log(`  unsettled front-run payment ${fmt6(o.amount)} USDC from ${A.client} + stray 1 USDC; snapshot ${started?.amount}`);
+expect("sweep snapshot = attributable payment + stray", started?.amount, String(o.amount + 1_000_000n));
 let tooEarly = "";
 try { await send(W.deployer, { address: route, abi: ABI.route }, "sweep"); } catch (e) { tooEarly = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
 expect("sweep before delay reverts", /SweepDelayNotElapsed/.test(tooEarly), true);
@@ -307,12 +373,32 @@ expect("ArbitrationFeeRefunded event", refundEv.length, 1);
 expect("arbitrator received nothing", (await bal(c.arbitrator.address)) - arbBalE, 0);
 expect("verdict executed: provider paid net (USDC)", fmt6((await bal(A.provider)) - pE0), fmt6(BigInt(qE.providerNetAtFullPayout)));
 
-// ---------------- G. A-1a sweep (finish) ----------------
+// ---------------- D2 / D3 finish (kernel expiry has passed) ----------------
+const cD2 = await bal(A.client);
+await send(W.deployer, c.kernel, "claimRefund", [kj2]);
+expect("D2 kernel refund path: client refunded by the kernel (USDC)", fmt6((await bal(A.client)) - cD2), "2.000000");
+expect("D2 kernel job status", KERNEL_STATES[(await read(c.kernel, "getJob", [kj2])).status], "Expired");
+expect("D2 evaluator still not slashed", await stakeOf(A.evaluator), st2);
+await send(W.deployer, c.kernel, "claimRefund", [kj3]);
+let acc3 = "";
+try { await send(W.evaluator, c.adapter, "acceptAssignment", [aid3]); } catch (e) { acc3 = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+expect("D3 accept on an ended kernel job reverts WrongKernelStatus", /WrongKernelStatus/.test(acc3), true);
+const cl3 = await send(W.deployer, c.adapter, "closeKernelEnded", [aid3]);
+log(`  D3 closeKernelEnded tx ${cl3.hash}`);
+expect("D3 adapter job state", ADAPTER_STATES[(await read(c.adapter, "getJob", [aid3])).state], "KernelEnded");
+expect("D3 KernelJobEnded event", parseEventLogs({ abi: c.adapter.abi, logs: cl3.receipt.logs, eventName: "KernelJobEnded" }).length, 1);
+
+// ---------------- G. A-1a sweep (finish), A-1c refund first ----------------
 const tG0 = await bal(treasury);
-const kpG2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: await publicClient.getBlockNumber(), sweep: true });
+const cG0 = await bal(A.client);
+const kpG2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockG, sweep: true, refund: true });
+log(`  G. keeper actions: ${kpG2.actions.map((a) => `${a.kind}${a.value ? ` ${a.value}` : ""}${a.amount ? ` ${a.amount}` : ""}${a.tx ? ` tx ${a.tx}` : ""}`).join("; ")}`);
+const kinds = kpG2.actions.map((a) => a.kind);
+expect("keeper refunds before sweeping", kinds.join(","), "refunded-to-payer,swept");
+expect("payer refunded the attributable payment (USDC)", fmt6((await bal(A.client)) - cG0), fmt6(o.amount));
 const swept = kpG2.actions.find((a) => a.kind === "swept");
-log(`  G. sweep tx ${swept?.tx} amount ${swept?.amount}`);
-expect("treasury received the swept stray (USDC)", fmt6((await bal(treasury)) - tG0), "1.000000");
+expect("sweep took only the unattributable stray", swept?.amount, "1000000");
+expect("sweepTo (treasury) received the swept stray (USDC)", fmt6((await bal(treasury)) - tG0), "1.000000");
 expect("route balance after sweep", await bal(route), 0);
 
 // ---------------- reputation + verification ----------------

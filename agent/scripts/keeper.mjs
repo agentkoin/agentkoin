@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // LOCAL ONLY keeper CLI (A-1b). Usage:
-//   node scripts/keeper.mjs [--once] [--interval-ms 2000] [--from-block N] [--offers offers.json] [--start-sweep] [--sweep]
+//   node scripts/keeper.mjs [--once] [--interval-ms 2000] [--from-block N] [--offers offers.json] [--start-sweep] [--sweep] [--refund]
 // Default offer set = the x402 demo offer (agent/x402/server.mjs). Uses an Anvil dev key for gas.
 import { readFileSync } from "node:fs";
 import { contracts, wallet, assertChain } from "../lib/chain.mjs";
@@ -23,7 +23,7 @@ const intervalMs = Number(opt("--interval-ms", 2000));
 const ser = (x) => JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString() : v));
 
 do {
-  const out = await keeperPass({ c, offers, signer, fromBlock, startSweep: flag("--start-sweep"), sweep: flag("--sweep") });
+  const out = await keeperPass({ c, offers, signer, fromBlock, startSweep: flag("--start-sweep"), sweep: flag("--sweep"), refund: flag("--refund") });
   console.log(ser(out));
   fromBlock = BigInt(out.nextFromBlock);
   if (flag("--once")) break;

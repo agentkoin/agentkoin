@@ -120,3 +120,21 @@ test("A-6: open_job builds unsigned txs by default; server signing is an explici
   assert.ok(t.config.outputSchema.transactions, "transactions output present");
   assert.deepEqual(t.config.outputSchema.mode.options, ["unsigned", "demo-signed"]);
 });
+
+test("E-1c/E-1d/A-1c/A-1d surface: interface.json and ABIs match the decisions", async () => {
+  const { ABI, ADAPTER_STATES } = await import("../lib/config.mjs");
+  const iface = JSON.parse(readFileSync(new URL("../../docs/interface.json", import.meta.url)));
+  assert.equal(ADAPTER_STATES.at(-1), "ExpiryRefused");
+  assert.deepEqual(iface.erc8183Adapter.states, ADAPTER_STATES);
+  const tr = iface.erc8183Adapter.transitions;
+  assert.ok(tr.some((t) => t.from === "Active" && t.to === "ExpiryRefused"));
+  assert.ok(tr.some((t) => t.from === "Proposed" && t.to === "KernelEnded" && t.fn === "closeKernelEnded"));
+  assert.ok(!/flag only/.test(iface.erc8183Adapter.expiryBound.lateSubmission), "no ExpiryRisk-only path");
+  const routeFns = ABI.route.filter((x) => x.type === "function").map((x) => x.name);
+  assert.ok(routeFns.includes("refund") && routeFns.includes("sweepTo"));
+  const sweepTo = ABI.route.find((x) => x.name === "sweepTo");
+  assert.equal(sweepTo.stateMutability, "view");
+  assert.ok(!ABI.route.some((x) => x.type === "function" && /setSweep/i.test(x.name)), "no sweep destination setter");
+  assert.ok(!ABI.routeFactory.some((x) => x.type === "function" && /setSweep/i.test(x.name)));
+  assert.ok(ABI.routeFactory.some((x) => x.type === "constructor" && x.inputs.some((i) => i.name === "sweepTo_" || i.name === "sweepTo")));
+});

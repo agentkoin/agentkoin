@@ -2,7 +2,10 @@
 // moved funds into a known EscrowDepositRoute without going through EscrowDepositRouteFactory.settle
 // (for example, someone submitted the buyer's authorization straight to the token). For each one
 // that the route has not settled, it calls factory.settle so the escrow job opens (or the route
-// refunds the payer if the job cannot be created). Optionally drives the A-1a sweep.
+// refunds the payer if the job cannot be created). A-1c refund first: when settle is impossible
+// (e.g. wrong value) or `refund` is set, it calls route.refund so the attributable payment goes
+// back to its payer. All of this runs BEFORE any sweep step, so a sweep only ever takes
+// unattributable excess. Optionally drives the A-1a sweep.
 // Limits: it decodes the transaction's top-level calldata only. An authorization executed inside
 // another contract call is reported as "undecodable" and needs a trace-based keeper. See
 // docs/SECURITY-NOTES.md for production options.
@@ -33,8 +36,9 @@ async function routeView(c, route) {
  * @param {bigint} [p.fromBlock]
  * @param {boolean} [p.startSweep] call startSweep() on routes holding a balance after settling
  * @param {boolean} [p.sweep]      call sweep() on routes whose sweep delay elapsed
+ * @param {boolean} [p.refund]     A-1c: refund attributable deposits to their payers instead of settling
  */
-export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep = false, sweep = false }) {
+export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep = false, sweep = false, refund = false }) {
   const toBlock = await publicClient.getBlockNumber();
   const routes = new Map();
   for (const o of offers) routes.set(getAddress(await read(c.routeFactory, "routeFor", [o])), o);
@@ -65,14 +69,27 @@ export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep
       continue;
     }
     const sig = signatureOf(decoded.functionName, decoded.args);
+    const authArgs = [from, value, validAfter, validBefore, nonce, sig];
+    let settleError = null;
+    if (!refund) {
+      try {
+        const { hash, receipt } = await send(signer, c.routeFactory, "settle", [o, ...authArgs]);
+        const evs = parseEventLogs({ abi: ABI.route, logs: receipt.logs });
+        const ds = evs.find((e) => e.eventName === "DepositSettled");
+        const dr = evs.find((e) => e.eventName === "DepositRefunded");
+        actions.push({ kind: ds ? "settled" : "refunded", route, from, nonce, tx: hash, jobId: ds ? ds.args.jobId.toString() : null, frontRun: ds ? ds.args.viaFrontRun : true, refunded: dr ? dr.args.value.toString() : null });
+        continue;
+      } catch (e) {
+        settleError = e.shortMessage ?? e.message;
+      }
+    }
+    // A-1c refund first: return the attributable payment to its payer.
     try {
-      const { hash, receipt } = await send(signer, c.routeFactory, "settle", [o, from, value, validAfter, validBefore, nonce, sig]);
-      const evs = parseEventLogs({ abi: ABI.route, logs: receipt.logs });
-      const ds = evs.find((e) => e.eventName === "DepositSettled");
-      const dr = evs.find((e) => e.eventName === "DepositRefunded");
-      actions.push({ kind: ds ? "settled" : "refunded", route, from, nonce, tx: hash, jobId: ds ? ds.args.jobId.toString() : null, frontRun: ds ? ds.args.viaFrontRun : true, refunded: dr ? dr.args.value.toString() : null });
+      if (!(await routeView(c, route)).deployed) await send(signer, c.routeFactory, "deploy", [o]);
+      const { hash } = await send(signer, { address: route, abi: ABI.route }, "refund", authArgs);
+      actions.push({ kind: "refunded-to-payer", route, from, nonce, tx: hash, value: value.toString(), settleError });
     } catch (e) {
-      actions.push({ kind: "settle-failed", route, from, nonce, error: e.shortMessage ?? e.message });
+      actions.push({ kind: "settle-failed", route, from, nonce, error: settleError ?? null, refundError: e.shortMessage ?? e.message });
     }
   }
 

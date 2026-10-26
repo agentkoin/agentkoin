@@ -137,7 +137,8 @@
       "Executed",
       "KernelCallFailed",
       "Withdrawn",
-      "KernelEnded"
+      "KernelEnded",
+      "ExpiryRefused"
     ],
     "kernelStates": [
       "Open",
@@ -161,7 +162,7 @@
         "minKernelExpiry()",
         "quote(uint256 budget) -> (challengeBond, arbitrationCost, requiredExpiry, minKernelExpiry, configVersion)"
       ],
-      "lateSubmission": "if the submission is first observed when the bound no longer holds, ExpiryRisk(id, expiredAt, requiredExpiredAt) is emitted (flag only)",
+      "lateSubmission": "E-1c refuse: if the submission is first observed (noteSubmission or verdict) when expiredAt < now + requiredExpiryDuration(pinned version), no eval window starts: state -> ExpiryRefused, ExpiryRisk(id, expiredAt, requiredExpiredAt) emitted, evaluator exposure released, no slash; the kernel job falls to the kernel's own refund path (claimRefund after expiry). ExpiryRisk is only ever emitted together with this refusal.",
       "erc8183FundNote": "follows the ERC-8183 normative text fund(jobId, expectedBudget, optParams); the reference implementation differs, see ASSUMPTIONS E-1b"
     },
     "mapping": "payoutBps >= completeThresholdBps -> kernel.complete, else kernel.reject (lossy: ERC-8183 has no partial outcome)",
@@ -184,7 +185,14 @@
         "to": "Active",
         "fn": "acceptAssignment",
         "by": "named evaluator",
-        "when": "expiry bound re-checked against the pinned config; locks exposure, pins slashBase = registry minStake"
+        "when": "kernel status Funded|Submitted; expiry bound re-checked against the pinned config; locks exposure, pins slashBase = registry minStake"
+      },
+      {
+        "from": "Proposed",
+        "to": "KernelEnded",
+        "fn": "closeKernelEnded",
+        "by": "anyone",
+        "when": "E-1d: kernel job no longer Funded|Submitted; clears the assignment slot; no exposure was locked"
       },
       {
         "from": "Active",
@@ -192,6 +200,13 @@
         "fn": "closeKernelEnded",
         "by": "anyone",
         "when": "no submission observed and kernel job no longer Funded|Submitted (e.g. claimRefund after expiry); exposure released, no slash"
+      },
+      {
+        "from": "Active",
+        "to": "ExpiryRefused",
+        "fn": "noteSubmission|verdict",
+        "by": "anyone|evaluator",
+        "when": "E-1c: first observed submission with less than requiredExpiryDuration left before kernel expiry; ExpiryRisk emitted; exposure released, no slash; terminal"
       },
       {
         "from": "Active",
@@ -258,12 +273,16 @@
         "settle": "EscrowDepositRouteFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature) -> escrow job with client = from"
       },
       {
+        "scheme": "exact-refund",
+        "note": "A-1c refund first: route.refund(from, value, validAfter, validBefore, nonce, signature), permissionless, returns an attributable (presented, used, unsettled) EIP-3009 payment to its payer; any value. Errors AlreadySettled, AuthorizationNotUsed, InvalidSignature, InsufficientRouteBalance. Event DepositRefunded."
+      },
+      {
         "scheme": "exact-sweep",
-        "note": "A-1a: token balance in a route beyond settled payments (strays, unsettled front-run deposits) can be swept to escrow.treasury() by anyone: startSweep() snapshots the balance, sweep() after sweepDelay (default 30d, factory-configurable) transfers min(snapshot, balance). Events SweepStarted, Swept."
+        "note": "A-1a/A-1c/A-1d: only unattributable excess is sweepable. startSweep() snapshots the balance; attributable outflows (front-run settle, refund) during the delay are deducted from the snapshot; sweep() after sweepDelay (default 30d, factory-configurable) transfers min(snapshot, balance) to route.sweepTo(), which is immutable per route (copied from the factory's immutable sweepTo at creation). Limit: an attributable payment that is in the snapshot and never presented during the delay can be swept; the keeper refunds such payments before sweeping. Events SweepStarted, Swept."
       },
       {
         "scheme": "exact-keeper",
-        "note": "A-1b: agent/scripts/keeper.mjs (local) watches EIP-3009 AuthorizationUsed/Transfer events to routes and calls factory.settle for authorizations submitted directly to the token. Production options: docs/SECURITY-NOTES.md"
+        "note": "A-1b/A-1c: agent/scripts/keeper.mjs (local) watches EIP-3009 AuthorizationUsed events to routes and calls factory.settle for authorizations submitted directly to the token, or route.refund when settle is impossible (or refund mode); this runs before any sweep step. Known issue: same-nonce double-sign, see docs/SECURITY-NOTES.md. Production options: docs/SECURITY-NOTES.md"
       },
       {
         "scheme": "agentcoin-escrow",
@@ -1896,6 +1915,14 @@
           ]
         },
         {
+          "name": "sweepTo",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
           "name": "token",
           "stateMutability": "view",
           "inputs": [],
@@ -1918,7 +1945,8 @@
         }
       ],
       "errors": [
-        "InvalidSweepDelay()"
+        "InvalidSweepDelay()",
+        "InvalidSweepTo()"
       ]
     },
     "EscrowDepositRoute": {
@@ -1980,6 +2008,19 @@
           ]
         },
         {
+          "name": "refund",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address from",
+            "uint256 value",
+            "uint256 validAfter",
+            "uint256 validBefore",
+            "bytes32 nonce",
+            "bytes signature"
+          ],
+          "outputs": []
+        },
+        {
           "name": "settle",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -2036,6 +2077,14 @@
           ]
         },
         {
+          "name": "sweepTo",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
           "name": "sweepableAt",
           "stateMutability": "view",
           "inputs": [],
@@ -2082,7 +2131,7 @@
           "name": "Swept",
           "inputs": [
             "address indexed caller",
-            "address indexed treasury",
+            "address indexed sweepTo",
             "uint256 amount"
           ]
         }

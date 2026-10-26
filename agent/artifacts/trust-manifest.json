@@ -8,7 +8,7 @@
   },
   "chainId": 31337,
   "network": "eip155:31337",
-  "issuedAt": "2026-10-26T15:29:53.039Z",
+  "issuedAt": "2026-10-26T15:58:01.502Z",
   "snapshotBlock": "7",
   "contracts": {
     "escrow": {
@@ -38,12 +38,12 @@
     },
     "evaluatorAdapter": {
       "address": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
-      "codeHash": "0x6369b9f5f9603d03672a3bcdfb36b072480a1385ef297a06ca8e5faac4553f33",
+      "codeHash": "0x439dd536dca1e4d88fa4f6b3b652efb8ccf6c68b8b292319b31b918952ad4e57",
       "kind": "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)"
     },
     "depositRouteFactory": {
       "address": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-      "codeHash": "0x8aa4221d42b74723db7d10eb6d2489637acf593b1567944116c74e66e3919d48",
+      "codeHash": "0x9322e7e002ee8a0773f2990099fc08e45f28ea19b9ba425dbf7661b5740d8181",
       "kind": "EscrowDepositRouteFactory (x402 exact payTo routes)"
     },
     "treasury": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -119,7 +119,7 @@
     },
     {
       "path": "docs/ASSUMPTIONS.md",
-      "sha256": "0x649d17e573cc6eb7e74698abf90cf2e3f9a29c2146451aee8a89c2737bb52670"
+      "sha256": "0x5c4b831bb7c9ff90808d666658a38e2f20668eb5e53b039bbd2f2222aae00587"
     }
   ],
   "audits": [],
@@ -248,15 +248,15 @@
       "blockNumber": "7",
       "claim": {
         "name": "evaluatorAdapter",
-        "codeHash": "0x6369b9f5f9603d03672a3bcdfb36b072480a1385ef297a06ca8e5faac4553f33"
+        "codeHash": "0x439dd536dca1e4d88fa4f6b3b652efb8ccf6c68b8b292319b31b918952ad4e57"
       },
       "signature": {
         "scheme": "eip191",
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x6b528343bce2e4f9dec79437bb677d6eb1aea9c525b26006c3b4c5f6d813e48c",
-        "value": "0x813e2767f7e1d9af8104c7334996c4ce58ad797ca2419f531063768bd92045946b01d9cb8e354165758a609ff2bb7c01bdc215866ccbad91a7eb0109c91d46501b"
+        "signedDigest": "0x59c965114281cc23848cfc3e025421624584a2b11f0cbfcda3c101074cdd8cfe",
+        "value": "0x8c4c73e9ea9af132b0894080231cc973990470a44058f34b7732b587aeccbc7d60d1c912d1191b89c1d817e80d53b8e7f22d86ad986657a94f13cffb9cd0c0eb1c"
       }
     },
     {
@@ -267,15 +267,15 @@
       "blockNumber": "7",
       "claim": {
         "name": "depositRouteFactory",
-        "codeHash": "0x8aa4221d42b74723db7d10eb6d2489637acf593b1567944116c74e66e3919d48"
+        "codeHash": "0x9322e7e002ee8a0773f2990099fc08e45f28ea19b9ba425dbf7661b5740d8181"
       },
       "signature": {
         "scheme": "eip191",
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xc8583019dd76a60afc4c3b5792a6f42fbee6a046abf39d934ad6a9eeb9f855dc",
-        "value": "0x176c7c6b70f09f2f1cad886a07e217e4f1d0157fa4754a9acaa9936012be9da17a78f00a1e8efc562cb5cb6372db2739ce3d1bd9fb666fa74403a8831865281c1c"
+        "signedDigest": "0x6ee51864731d26c7bc757a6ab5d3ee972cffb99b7385bdca13f0123554913933",
+        "value": "0x9802cc22949e7d46a56bd9ac5f563328066b07acc2e0a1cf2c7610aa73c799e623e532b4610abeaa6857de93d08e8a0492100bce172d205b391c5d49319545201c"
       }
     }
   ],
@@ -296,7 +296,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x7687b6430fc294d80baf15641118d9c2e3881b251af34b86682e9f3215740abe",
-    "value": "0xc9017044868bf4638e4f2371bad38ca44fbf5f480ca85fa64da938da470a20f3181a1b3de77e5e04c20ac2a2bfbc2bac639d2fc75354c00618f6cc65d88f43021c"
+    "signedDigest": "0x14d0ae26f4be86e65419e553bb018b5a9146f531499a5a63f19a14c1ac2a2a9b",
+    "value": "0x11ac8166dd920557ab57a1e551509168b696d535949967996f3e0da42248f9de43ca2cebf68a8db340cc7001f451e65ae170498bba2344e56348f0ae27e91d5f1c"
   }
 }
