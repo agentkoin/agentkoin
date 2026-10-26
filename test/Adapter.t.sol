@@ -523,8 +523,7 @@ contract AdapterTest is BaseTest {
             adapter.finalize(id);
         }
         assertEq(
-            uint8(_kstatus(kid)),
-            uint8(expectComplete ? IERC8183.JobStatus.Completed : IERC8183.JobStatus.Rejected)
+            uint8(_kstatus(kid)), uint8(expectComplete ? IERC8183.JobStatus.Completed : IERC8183.JobStatus.Rejected)
         );
         uint256 total1 = usdc.balanceOf(client) + usdc.balanceOf(provider) + usdc.balanceOf(evaluator)
             + usdc.balanceOf(treasury) + usdc.balanceOf(kernelTreasury) + usdc.balanceOf(address(registry))
@@ -543,7 +542,9 @@ contract AdapterTest is BaseTest {
     function test_Adapter_CloseKernelEnded_ReleasesExposure() public {
         (uint256 kid, uint256 id) = _assigned(KEXP);
         assertEq(registry.evaluatorInfo(evaluator).exposure, BUDGET);
-        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Funded));
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Funded)
+        );
         adapter.closeKernelEnded(id);
 
         vm.warp(block.timestamp + KEXP);
@@ -565,13 +566,19 @@ contract AdapterTest is BaseTest {
         registry.withdraw();
         assertEq(registry.evaluatorInfo(evaluator).stake, 0);
 
-        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded
+            )
+        );
         adapter.closeKernelEnded(id);
     }
 
     function test_Adapter_CloseKernelEnded_NotAfterSubmissionSeen() public {
         (, uint256 id) = _submitted();
-        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Active));
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Active)
+        );
         adapter.closeKernelEnded(id);
     }
 }

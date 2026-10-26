@@ -185,11 +185,16 @@ contract DecisionsTest is BaseTest {
 
     // ---------------- A-1 EIP-3009 ----------------
 
-    function _signAuth(uint256 pk, bytes32 typehash, address from, address to, uint256 value, uint256 va, uint256 vb, bytes32 nonce)
-        internal
-        view
-        returns (bytes memory)
-    {
+    function _signAuth(
+        uint256 pk,
+        bytes32 typehash,
+        address from,
+        address to,
+        uint256 value,
+        uint256 va,
+        uint256 vb,
+        bytes32 nonce
+    ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(abi.encode(typehash, from, to, value, va, vb, nonce));
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", usdc.DOMAIN_SEPARATOR(), structHash));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
@@ -200,7 +205,16 @@ contract DecisionsTest is BaseTest {
         (address payer, uint256 pk) = makeAddrAndKey("payer");
         usdc.mint(payer, 10 * USDC);
         bytes32 nonce = keccak256("n1");
-        bytes memory sig = _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, outsider, 3 * USDC, 0, block.timestamp + 1 hours, nonce);
+        bytes memory sig = _signAuth(
+            pk,
+            usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(),
+            payer,
+            outsider,
+            3 * USDC,
+            0,
+            block.timestamp + 1 hours,
+            nonce
+        );
         vm.prank(evaluator2); // any relayer
         usdc.transferWithAuthorization(payer, outsider, 3 * USDC, 0, block.timestamp + 1 hours, nonce, sig);
         assertEq(usdc.balanceOf(outsider), 3 * USDC);
@@ -213,22 +227,32 @@ contract DecisionsTest is BaseTest {
         (address payer, uint256 pk) = makeAddrAndKey("payer");
         usdc.mint(payer, 10 * USDC);
         bytes32 th = usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH();
-        bytes memory sig = _signAuth(pk, th, payer, outsider, 3 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(1)));
+        bytes memory sig =
+            _signAuth(pk, th, payer, outsider, 3 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(1)));
         vm.expectRevert(MockUSDC.InvalidSignature.selector);
-        usdc.transferWithAuthorization(payer, outsider, 4 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(1)), sig);
+        usdc.transferWithAuthorization(
+            payer, outsider, 4 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(1)), sig
+        );
         vm.warp(block.timestamp + 2 hours);
         vm.expectRevert(MockUSDC.AuthorizationExpired.selector);
-        usdc.transferWithAuthorization(payer, outsider, 3 * USDC, 0, block.timestamp - 1 hours, bytes32(uint256(1)), sig);
-        bytes memory sig2 = _signAuth(pk, th, payer, outsider, 1, block.timestamp + 1 hours, block.timestamp + 2 hours, bytes32(uint256(2)));
+        usdc.transferWithAuthorization(
+            payer, outsider, 3 * USDC, 0, block.timestamp - 1 hours, bytes32(uint256(1)), sig
+        );
+        bytes memory sig2 = _signAuth(
+            pk, th, payer, outsider, 1, block.timestamp + 1 hours, block.timestamp + 2 hours, bytes32(uint256(2))
+        );
         vm.expectRevert(MockUSDC.AuthorizationNotYetValid.selector);
-        usdc.transferWithAuthorization(payer, outsider, 1, block.timestamp + 1 hours, block.timestamp + 2 hours, bytes32(uint256(2)), sig2);
+        usdc.transferWithAuthorization(
+            payer, outsider, 1, block.timestamp + 1 hours, block.timestamp + 2 hours, bytes32(uint256(2)), sig2
+        );
     }
 
     function test_A1_EIP3009_ReceiveWithAuthorization_CallerMustBePayee() public {
         (address payer, uint256 pk) = makeAddrAndKey("payer");
         usdc.mint(payer, 10 * USDC);
         bytes32 th = usdc.RECEIVE_WITH_AUTHORIZATION_TYPEHASH();
-        bytes memory sig = _signAuth(pk, th, payer, outsider, 2 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(7)));
+        bytes memory sig =
+            _signAuth(pk, th, payer, outsider, 2 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(7)));
         vm.expectRevert(MockUSDC.CallerMustBePayee.selector);
         usdc.receiveWithAuthorization(payer, outsider, 2 * USDC, 0, block.timestamp + 1 hours, bytes32(uint256(7)), sig);
         vm.prank(outsider);
@@ -254,7 +278,8 @@ contract DecisionsTest is BaseTest {
         usdc.mint(payer, 10 * USDC);
         bytes32 nonce = keccak256("x402-nonce");
         uint256 vb = block.timestamp + 10 minutes;
-        bytes memory sig = _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
+        bytes memory sig =
+            _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
 
         vm.prank(outsider); // facilitator
         (address route, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
@@ -282,7 +307,9 @@ contract DecisionsTest is BaseTest {
         usdc.mint(payer, 10 * USDC);
         uint256 vb = block.timestamp + 10 minutes;
         // signed for route(o); a facilitator cannot redirect it to route(o2)
-        bytes memory sig = _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, f.routeFor(o), 2 * USDC, 0, vb, bytes32(uint256(5)));
+        bytes memory sig = _signAuth(
+            pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, f.routeFor(o), 2 * USDC, 0, vb, bytes32(uint256(5))
+        );
         vm.expectRevert(MockUSDC.InvalidSignature.selector);
         f.settle(o2, payer, 2 * USDC, 0, vb, bytes32(uint256(5)), sig);
         vm.expectRevert(abi.encodeWithSelector(EscrowDepositRoute.WrongValue.selector, 1 * USDC, 2 * USDC));
@@ -297,7 +324,8 @@ contract DecisionsTest is BaseTest {
         usdc.mint(payer, 10 * USDC);
         uint256 vb = block.timestamp + 10 minutes;
         bytes32 nonce = bytes32(uint256(9));
-        bytes memory sig = _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
+        bytes memory sig =
+            _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
         usdc.transferWithAuthorization(payer, payTo, 2 * USDC, 0, vb, nonce, sig); // someone submits to the token directly
         assertEq(usdc.balanceOf(payTo), 2 * USDC);
         (, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
@@ -314,7 +342,8 @@ contract DecisionsTest is BaseTest {
         usdc.mint(payer, 10 * USDC);
         uint256 vb = block.timestamp + 10 minutes;
         bytes32 nonce = bytes32(uint256(10));
-        bytes memory sig = _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
+        bytes memory sig =
+            _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
         // normal path: whole settle reverts, payer not charged
         vm.expectRevert(abi.encodeWithSelector(JobEscrow.EvaluatorNotActive.selector, evaluator2));
         f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
@@ -331,7 +360,8 @@ contract DecisionsTest is BaseTest {
         vm.expectRevert(JobEscrow.InvalidParty.selector);
         escrow.createAndFundFor(provider, provider, evaluator, 1 * USDC, uint64(block.timestamp + 1 days), SPEC);
         vm.prank(provider); // provider pays for outsider's job (allowed: payer != client)
-        uint256 id = escrow.createAndFundFor(outsider, client, evaluator, 1 * USDC, uint64(block.timestamp + 1 days), SPEC);
+        uint256 id =
+            escrow.createAndFundFor(outsider, client, evaluator, 1 * USDC, uint64(block.timestamp + 1 days), SPEC);
         assertEq(escrow.getJob(id).client, outsider);
     }
 }

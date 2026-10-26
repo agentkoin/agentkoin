@@ -133,12 +133,18 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         bytes32 reasonHash
     );
     /// @notice Challenger's arbitration cost moved into this contract (held until a ruling, E-17a).
-    event ArbitrationFeeEscrowed(uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeeEscrowed(
+        uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee
+    );
     /// @notice Held arbitration cost paid to the arbitrator when it ruled.
-    event ArbitrationFeePaid(uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeePaid(
+        uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee
+    );
     /// @notice Held arbitration cost returned to the challenger on a stale dispute (E-17a).
     event ArbitrationFeeRefunded(uint256 indexed jobId, address indexed challenger, uint256 fee);
-    event ArbitrationFeeReimbursed(uint256 indexed jobId, address indexed challenger, address indexed from, uint256 amount);
+    event ArbitrationFeeReimbursed(
+        uint256 indexed jobId, address indexed challenger, address indexed from, uint256 amount
+    );
     event EvaluatorFeePaid(uint256 indexed jobId, address indexed evaluator, uint256 amount);
     event Ruled(
         uint256 indexed jobId,

@@ -89,10 +89,9 @@ contract AdapterHandler is Test {
                 kernelExecutedEvents[uint256(l.topics[1])] += 1;
             } else if (
                 l.emitter == address(kernel)
-                    && (
-                        t == MockERC8183Kernel.JobCompleted.selector || t == MockERC8183Kernel.JobRejected.selector
-                            || t == MockERC8183Kernel.JobExpired.selector
-                    )
+                    && (t == MockERC8183Kernel.JobCompleted.selector
+                        || t == MockERC8183Kernel.JobRejected.selector
+                        || t == MockERC8183Kernel.JobExpired.selector)
             ) {
                 kernelTerminalEvents[uint256(l.topics[1])] += 1;
             }
@@ -136,10 +135,14 @@ contract AdapterHandler is Test {
         address p = providers[(cs >> 1) % 2];
         budget = bound(budget, 1e5, 100e6);
         // spans both sides of the E-1a bound (24h + 24h + 7d + 1h = 9d 1h by default); mostly above
-        expiresIn = expiresIn % 4 == 0 ? bound(expiresIn >> 2, 1 hours, 9 days + 1 hours) : bound(expiresIn >> 2, 9 days, 20 days);
+        expiresIn = expiresIn % 4 == 0
+            ? bound(expiresIn >> 2, 1 hours, 9 days + 1 hours)
+            : bound(expiresIn >> 2, 9 days, 20 days);
         _begin();
         vm.startPrank(c);
-        try kernel.createJob(p, address(adapter), block.timestamp + expiresIn, "job", address(0)) returns (uint256 kid) {
+        try kernel.createJob(p, address(adapter), block.timestamp + expiresIn, "job", address(0)) returns (
+            uint256 kid
+        ) {
             kernel.setBudget(kid, budget, "");
             kernel.fund(kid, budget, "");
             vm.stopPrank();

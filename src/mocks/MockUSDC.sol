@@ -61,7 +61,9 @@ contract MockUSDC is ERC20, EIP712 {
         bytes32 nonce,
         bytes memory signature
     ) public {
-        _useAuthorization(TRANSFER_WITH_AUTHORIZATION_TYPEHASH, from, to, value, validAfter, validBefore, nonce, signature);
+        _useAuthorization(
+            TRANSFER_WITH_AUTHORIZATION_TYPEHASH, from, to, value, validAfter, validBefore, nonce, signature
+        );
         _transfer(from, to, value);
     }
 
@@ -89,7 +91,9 @@ contract MockUSDC is ERC20, EIP712 {
         bytes memory signature
     ) public {
         if (to != msg.sender) revert CallerMustBePayee();
-        _useAuthorization(RECEIVE_WITH_AUTHORIZATION_TYPEHASH, from, to, value, validAfter, validBefore, nonce, signature);
+        _useAuthorization(
+            RECEIVE_WITH_AUTHORIZATION_TYPEHASH, from, to, value, validAfter, validBefore, nonce, signature
+        );
         _transfer(from, to, value);
     }
 

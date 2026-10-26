@@ -61,7 +61,9 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
     event SlasherSet(address indexed slasher, bool allowed);
     event SlasherChangeProposed(address indexed slasher, bool allowed, uint64 eta);
     event SlasherChangeCancelled(address indexed slasher);
-    event Reimbursed(address indexed evaluator, uint256 indexed jobId, address indexed to, uint256 amount, address slasher);
+    event Reimbursed(
+        address indexed evaluator, uint256 indexed jobId, address indexed to, uint256 amount, address slasher
+    );
     event Staked(address indexed evaluator, uint256 amount, uint256 newStake);
     event UnstakeRequested(address indexed evaluator, uint64 unbondingEndsAt);
     event Withdrawn(address indexed evaluator, uint256 amount);

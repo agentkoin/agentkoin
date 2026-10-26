@@ -138,7 +138,10 @@ contract EscrowHandler is Test {
                 uint256 id = uint256(l.topics[1]);
                 paidFromAmount[id] += abi.decode(l.data, (uint256));
                 refundEvents[id] += 1;
-            } else if (t == JobEscrow.Settled.selector || t == JobEscrow.JobExpired.selector || t == JobEscrow.JobCancelled.selector) {
+            } else if (
+                t == JobEscrow.Settled.selector || t == JobEscrow.JobExpired.selector
+                    || t == JobEscrow.JobCancelled.selector
+            ) {
                 settleEvents[uint256(l.topics[1])] += 1;
             }
         }
@@ -217,7 +220,9 @@ contract EscrowHandler is Test {
         address c = clients[cs % clients.length];
         _begin();
         vm.prank(c);
-        try escrow.createJob(providers[cs % 3], evaluators[cs % 2], amount, uint64(block.timestamp + 2 days), keccak256("c")) {
+        try escrow.createJob(
+            providers[cs % 3], evaluators[cs % 2], amount, uint64(block.timestamp + 2 days), keccak256("c")
+        ) {
             _end(true);
         } catch {
             _end(false);
@@ -470,7 +475,9 @@ contract EscrowHandler is Test {
         if (p.done) return;
         EscrowDepositRouteFactory.Offer memory o = offers[p.offer];
         _begin();
-        try factory.settle(o, payers[p.payer], o.amount, 0, p.validBefore, p.nonce, p.sig) returns (address, uint256 jobId) {
+        try factory.settle(o, payers[p.payer], o.amount, 0, p.validBefore, p.nonce, p.sig) returns (
+            address, uint256 jobId
+        ) {
             _end(true);
             p.done = true;
             routeOut[routes[p.offer]] += o.amount; // into a job, or refunded to the payer

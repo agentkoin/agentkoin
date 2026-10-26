@@ -139,7 +139,9 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     ///         kernel (submittedAt + eval + challenge + arbitrationTimeout + margin). E-1a.
     event KernelJobEnded(uint256 indexed id, uint8 kernelStatus);
     event ExpiryRisk(uint256 indexed id, uint256 expiredAt, uint256 requiredExpiredAt);
-    event ArbitrationFeeEscrowed(uint256 indexed id, address indexed challenger, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeeEscrowed(
+        uint256 indexed id, address indexed challenger, address indexed arbitrator, uint256 fee
+    );
     event ArbitrationFeePaid(uint256 indexed id, address indexed arbitrator, uint256 fee);
     event ArbitrationFeeRefunded(uint256 indexed id, address indexed challenger, uint256 fee);
 
@@ -335,8 +337,9 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.submittedAt == 0) revert NotSubmitted();
         Config storage c = _configs[j.configVersion];
         if (block.timestamp <= uint256(j.submittedAt) + c.evalWindow) revert EvalWindowOpen();
-        uint256 slashed =
-            registry.slash(j.evaluator, id, (j.slashBase * c.missedVerdictSlashBps) / BPS, j.provider, SLASH_MISSED_VERDICT);
+        uint256 slashed = registry.slash(
+            j.evaluator, id, (j.slashBase * c.missedVerdictSlashBps) / BPS, j.provider, SLASH_MISSED_VERDICT
+        );
         emit Slashed(id, j.evaluator, SLASH_MISSED_VERDICT, slashed);
         emit VerdictTimedOut(id, j.evaluator, slashed);
         j.completes = false;

@@ -143,7 +143,9 @@ contract EvaluatorRegistryTest is BaseTest {
         vm.prank(owner);
         registry.proposeSlasher(outsider, true);
         vm.warp(block.timestamp + 48 hours - 1);
-        vm.expectRevert(abi.encodeWithSelector(EvaluatorRegistry.TimelockNotElapsed.selector, uint64(block.timestamp + 1)));
+        vm.expectRevert(
+            abi.encodeWithSelector(EvaluatorRegistry.TimelockNotElapsed.selector, uint64(block.timestamp + 1))
+        );
         registry.executeSlasher(outsider);
         assertFalse(registry.isSlasher(outsider));
         vm.warp(block.timestamp + 1);
@@ -170,8 +172,7 @@ contract EvaluatorRegistryTest is BaseTest {
 
     function test_R5_TimelockConfigurableAtDeploy() public {
         address[] memory none = new address[](0);
-        EvaluatorRegistry r2 =
-            new EvaluatorRegistry(IERC20(address(usdc)), registry.config(), owner, none, 1 hours);
+        EvaluatorRegistry r2 = new EvaluatorRegistry(IERC20(address(usdc)), registry.config(), owner, none, 1 hours);
         assertEq(r2.slasherTimelock(), 1 hours);
         vm.prank(owner);
         r2.proposeSlasher(outsider, true);

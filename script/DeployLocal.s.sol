@@ -65,10 +65,7 @@ contract DeployLocal is Script {
         _write(treasury);
     }
 
-    function _escrow(address treasury, address owner)
-        internal
-        returns (JobEscrow)
-    {
+    function _escrow(address treasury, address owner) internal returns (JobEscrow) {
         return new JobEscrow(
             IERC20(address(usdc)),
             IEvaluatorRegistry(address(registry)),
@@ -79,10 +76,7 @@ contract DeployLocal is Script {
         );
     }
 
-    function _adapter(address treasury, address owner)
-        internal
-        returns (ERC8183EvaluatorAdapter)
-    {
+    function _adapter(address treasury, address owner) internal returns (ERC8183EvaluatorAdapter) {
         return new ERC8183EvaluatorAdapter(
             IERC20(address(usdc)),
             IEvaluatorRegistry(address(registry)),

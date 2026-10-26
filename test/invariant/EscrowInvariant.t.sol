@@ -141,9 +141,22 @@ contract EscrowInvariantTest is Test {
     /// deep states (rulings, stale disputes, sweeps), not just reverting calls.
     function afterInvariant() public view {
         string[16] memory names = [
-            "createAndFund", "submit", "verdict", "challenge", "giveRuling", "resolveStaleDispute", "finalize",
-            "timeoutRelease", "cancel", "claimRefund", "postProviderBond", "routePay", "settlePending", "startSweep",
-            "sweep", "fund"
+            "createAndFund",
+            "submit",
+            "verdict",
+            "challenge",
+            "giveRuling",
+            "resolveStaleDispute",
+            "finalize",
+            "timeoutRelease",
+            "cancel",
+            "claimRefund",
+            "postProviderBond",
+            "routePay",
+            "settlePending",
+            "startSweep",
+            "sweep",
+            "fund"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {

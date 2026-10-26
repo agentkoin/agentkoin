@@ -139,9 +139,12 @@ contract EscrowDepositRoute is ReentrancyGuard {
             bytes32 digest = keccak256(abi.encodePacked("\x19\x01", t.DOMAIN_SEPARATOR(), structHash));
             if (!SignatureChecker.isValidSignatureNow(from, digest, signature)) revert InvalidSignature();
             if (token.balanceOf(address(this)) < value) revert InsufficientRouteBalance();
-            try IJobEscrowFor(escrow).createAndFundFor(
-                from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash
-            ) returns (uint256 id) {
+            try IJobEscrowFor(escrow)
+                .createAndFundFor(
+                    from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash
+                ) returns (
+                uint256 id
+            ) {
                 jobId = id;
                 emit DepositSettled(from, nonce, jobId, true);
             } catch {
@@ -177,9 +180,8 @@ contract EscrowDepositRoute is ReentrancyGuard {
     }
 
     function _open(address from) internal returns (uint256) {
-        return IJobEscrowFor(escrow).createAndFundFor(
-            from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash
-        );
+        return IJobEscrowFor(escrow)
+            .createAndFundFor(from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash);
     }
 }
 
@@ -200,7 +202,14 @@ contract EscrowDepositRouteFactory {
     /// @notice Seconds between startSweep() and sweep() on every route of this factory (A-1a).
     uint64 public immutable sweepDelay;
 
-    event RouteDeployed(address indexed route, address indexed provider, address indexed evaluator, uint256 amount, uint64 deadlineSeconds, bytes32 specHash);
+    event RouteDeployed(
+        address indexed route,
+        address indexed provider,
+        address indexed evaluator,
+        uint256 amount,
+        uint64 deadlineSeconds,
+        bytes32 specHash
+    );
 
     error InvalidSweepDelay();
 

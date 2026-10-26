@@ -86,10 +86,9 @@ contract AdapterInvariantTest is Test {
             uint256 live;
             for (uint256 id = 1; id <= adapter.jobCount(); id++) {
                 ERC8183EvaluatorAdapter.AdapterJob memory j = adapter.getJob(id);
-                if (
-                    j.kernelJobId == kid
-                        && (j.state == ERC8183EvaluatorAdapter.State.Proposed || _live(j.state))
-                ) live++;
+                if (j.kernelJobId == kid && (j.state == ERC8183EvaluatorAdapter.State.Proposed || _live(j.state))) {
+                    live++;
+                }
             }
             assertLe(live, 1, "two live assignments for one kernel job");
         }
@@ -143,9 +142,21 @@ contract AdapterInvariantTest is Test {
 
     function afterInvariant() public view {
         string[15] memory names = [
-            "kCreateAndFund", "assign", "acceptAssignment", "kSubmit", "noteSubmission", "verdict", "timeoutRelease",
-            "challenge", "giveRuling", "resolveStaleDispute", "finalize", "kClaimRefund", "withdrawAssignment",
-            "topUpStake", "closeKernelEnded"
+            "kCreateAndFund",
+            "assign",
+            "acceptAssignment",
+            "kSubmit",
+            "noteSubmission",
+            "verdict",
+            "timeoutRelease",
+            "challenge",
+            "giveRuling",
+            "resolveStaleDispute",
+            "finalize",
+            "kClaimRefund",
+            "withdrawAssignment",
+            "topUpStake",
+            "closeKernelEnded"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {
