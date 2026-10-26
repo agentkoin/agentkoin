@@ -26,9 +26,12 @@ The machine-readable contract interface is `docs/interface.json`.
                  └──────────────────────┬──────────────────────────┘
                                         │ JSON-RPC (loopback only, enforced)
             ┌───────────────────────────┴─────────── Anvil 31337 ───────────┐
-            │ JobEscrow ── lockExposure/slash ──> EvaluatorRegistry (stake)  │
-            │    │  └─ requestRuling ──> MockArbitrator (Kleros/UMA stub)    │
-            │    └─ MockUSDC (6 dec)        MockIdentityRegistry (8004 sub.) │
+            │ JobEscrow ── lockExposure/slash/reimburse ──> EvaluatorRegistry│
+            │   ▲  │  └─ fee + requestRuling ──> MockArbitrator (stub)       │
+            │   │  └─ MockUSDC (6 dec, EIP-3009)  MockIdentityRegistry (8004)│
+            │   └─ createAndFundFor ── EscrowDepositRoute(Factory) (x402)    │
+            │ ERC8183EvaluatorAdapter ── slash/reimburse ──> Registry        │
+            │   └─ complete/reject ──> external ERC-8183 kernel (mock)       │
             └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -37,8 +40,19 @@ Contracts (`src/`):
   It also has the Expired and Cancelled exits. Jobs at or under `instantThreshold` that have a provider bond release instantly.
   Verdicts can be challenged within `challengeWindow`. A missed verdict (`timeoutRelease`) or an overturned verdict slashes
   the evaluator. Each job pins a versioned config, and there is no buyer-side bond.
+  Fees: protocol `feeBps` (1%) and evaluator `evaluatorFeeBps` (0.5%) on the provider's gross when the verdict stands.
+  Challenges prepay the arbitrator's fee; the losing side reimburses it on a material ruling. Slash amounts use the
+  `minStake` pinned at fund.
+- `ERC8183EvaluatorAdapter.sol` is a staked evaluator for **external** ERC-8183 kernels. The kernel names the adapter as
+  `evaluator`, the client assigns a staked evaluator, who opts in. The verdict is held through the challenge window, then
+  the adapter calls `complete` or `reject` (payoutBps ≥ `completeThresholdBps`, default 5000, completes; Partial is lossy).
+- `EscrowDepositRoute.sol`: per-offer CREATE2 deposit addresses used as x402 `exact` `payTo`. `settle` pulls an EIP-3009
+  authorization and opens an escrow job with the payer as client.
 - `EvaluatorRegistry.sol` handles stake, unbonding (still slashable during unbonding), the exposure cap (`stake × multiplier`), and the slash split between harmed party and treasury.
-- `interfaces/IArbitrator.sol` defines the arbitrator interface. `mocks/` holds the test-only USDC, arbitrator and ERC-8004 identity registry.
+  Slashers are fixed at deploy; changes need a 48h timelock (`proposeSlasher` → `executeSlasher`).
+- `interfaces/IArbitrator.sol` defines the arbitrator interface (`arbitrationFee`, `requestRuling`); `interfaces/IERC8183.sol` the
+  kernel subset the adapter uses. `mocks/` holds the test-only USDC (with EIP-3009), arbitrator, ERC-8004 identity registry and a
+  reference-style ERC-8183 kernel.
 
 Every parameter is configurable. The defaults are in `script/Defaults.sol`, and the table is in `docs/ASSUMPTIONS.md`.
 
@@ -47,10 +61,11 @@ Agent tooling (`agent/`):
 | Path | What it does |
 |---|---|
 | `mcp/server.mjs` | MCP stdio server. Exactly 5 tools, with strict JSON-Schema inputs and outputs. Amounts are USDC 6-decimal integer strings, and every response includes chainId and contract addresses. |
-| `x402/server.mjs` | x402 v2 shapes with Bazaar metadata and a mock facilitator. Payment scheme `agentcoin-escrow` (see A-1). |
+| `mcp/tools.mjs` | `open_job` returns unsigned EIP-1559 txs (approve + createAndFund) for the caller to sign. Server signing only with `AGENTCOIN_DEMO_SIGN=1` and `demoSign: true` (A-6). |
+| `x402/server.mjs` | x402 v2 shapes with Bazaar metadata and a mock facilitator. `accepts[]` = standard `exact` (EIP-3009, payTo = deposit route) and the alternative `agentcoin-escrow` scheme (A-1). Serves `/.well-known/jwks.json` for the card's `jku` (A-4). |
 | `lib/indexer.mjs` | Reputation as raw counts plus tx-hash evidence (SPEC §4). |
 | `schemas/trust-manifest-0.1.json` | JSON Schema for the trust manifest. |
-| `artifacts/` | Signed outputs from the last local run: `agent-registration.json` (+ `.sig.json`), `agent-card.json`, `trust-manifest.json`. They verify only against the same local deployment. Run `demo/run.sh` to regenerate them. |
+| `artifacts/` | Signed outputs from the last local run: `agent-registration.json` (+ `.sig.json`), `agent-card.json`, `jwks.json`, `trust-manifest.json`. They verify only against the same local deployment. Run `demo/run.sh` to regenerate them. |
 
 ## Run
 
@@ -71,10 +86,22 @@ bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign ->
 5. `scripts/verify-artifacts.mjs --tamper`: verify every artifact against signatures and chain state, and confirm that a modified copy fails.
 6. Start `x402/server.mjs`.
 7. `demo/run-demo.mjs` runs the scenarios and exits non-zero on any failed expectation:
-   - **A (happy path).** MCP `quote` → `GET /v1/demo/resource` returns 402 → MCP `open_job` funds escrow → a paid GET returns 200, and the server submits the deliverable hash → the evaluator recomputes the hash and gives verdict Complete → the challenge window passes → `finalize` → the provider receives 1.98 USDC and the treasury 0.02 USDC.
+   - **A (x402 `exact`).** MCP `quote` → `GET /v1/demo/resource` returns 402 with `accepts[] = exact, agentcoin-escrow` → the client
+     recomputes `payTo` from the offer and signs an EIP-3009 `TransferWithAuthorization` → the mock facilitator verifies and
+     settles through the deposit route (escrow job opened, client = payer) → 200 and the server submits the deliverable hash →
+     altered and replayed payments get 402 → verdict Complete → challenge window → `finalize` → provider 1.97, treasury 0.02,
+     evaluator fee 0.01 USDC.
+   - **A2 (unsigned `open_job`).** `demoSign` is refused without the flag; `open_job` returns unsigned txs that the client wallet
+     signs → paid via the `agentcoin-escrow` scheme.
    - **B (missed-verdict slash).** The evaluator stays silent past `evalWindow` → `timeoutRelease` → the evaluator is slashed 10 USDC and the client is refunded.
-   - **C (overturned-verdict slash).** The evaluator wrongly rejects → the provider challenges → the arbitrator rules 100% → the evaluator is slashed 25 USDC and the provider is paid.
-   - The run ends with `get_evaluator_reputation` and `verify_attestation` on the manifest.
+   - **C (overturned verdict, loser pays).** The evaluator wrongly rejects → the provider challenges, paying bond 1 + arbitration fee
+     0.5 USDC → the arbitrator rules 100% → the evaluator is slashed 25 USDC and reimburses the 0.5 USDC fee to the provider.
+   - **D (ERC-8183 adapter).** The client creates a job on the external kernel mock with the adapter as evaluator, funds 50 USDC,
+     assigns the staked evaluator, who accepts → provider submits on the kernel → verdict 8000 bps (→ complete) is held →
+     `finalize` before the window reverts → after 48h `finalize` → kernel job Completed, provider 49.25 USDC from the kernel,
+     kernel evaluator fee 0.25 forwarded to the staked evaluator.
+   - The run ends with `get_evaluator_reputation` (escrow + adapter counts) and `verify_attestation` on the manifest and on the
+     agent card (inline JWK and `jku` JWKS).
 
 To run the pieces by hand, with Anvil running and the contracts deployed: `cd agent && npm run mcp` (stdio), `npm run x402`, then `npm run verify`.
 

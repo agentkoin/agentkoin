@@ -8,6 +8,8 @@ in `script/Defaults.sol`. `JobEscrow` configs are **versioned**: a job pins the 
 creation, so later changes never alter an open job.
 
 Entries marked **OPEN QUESTION** are choices the spec does not settle; they need a decision from Research.
+Entries marked **DECIDED (Research, 2026-10-26)** record the Research decision and how it is implemented.
+"Kept as-is" means Research confirmed the v0 behaviour.
 
 ## Parameters (v0 defaults, all settable)
 
@@ -25,22 +27,57 @@ Entries marked **OPEN QUESTION** are choices the spec does not settle; they need
 | wrongVerdictSlashBps | Escrow | 2500 of minStake | spec |
 | materialDiffBps | Escrow | 2000 | spec |
 | feeBps | Escrow | 100 | spec |
+| evaluatorFeeBps | Escrow | 50 (0.5% of provider gross) | Research E-18 |
 | arbitrationTimeout | Escrow | 30 days | **not in spec** (E-15) |
 | failedChallengeEvaluatorShareBps | Escrow | 5000 | **not in spec** (E-10) |
-| instantBondCoverBps | Escrow | 10000 | **not in spec** (E-6) |
+| instantBondCoverBps | Escrow | 10000 | **not in spec** (E-6, kept) |
+| slasherTimelock | Registry (constructor, immutable) | 48h | Research R-5 |
+| arbitration fee | MockArbitrator (`setFee`) | 0.5 USDC flat | Research E-17 (mock value) |
+| evalWindow / challengeWindow / arbitrationTimeout | Adapter | 24h / 48h / 30d | mirrors Escrow |
+| minExpiryMargin | Adapter | 72h | **not in spec** (E-1) |
+| challengeBondBps / minChallengeBond | Adapter | 500 / 1 USDC | mirrors Escrow |
+| missedVerdictSlashBps / wrongVerdictSlashBps | Adapter | 1000 / 2500 of pinned minStake | mirrors Escrow |
+| failedChallengeEvaluatorShareBps | Adapter | 5000 | mirrors Escrow |
+| completeThresholdBps | Adapter | 5000 (payoutBps >= 5000 -> complete) | Research E-1 |
+
+Adapter configs are versioned and pinned per adapter job, like Escrow configs.
 
 ## ERC-8183 relationship
 
-- **E-1 OPEN QUESTION: kernel vs. evaluator contract.** The research strategy says "ship a permissionless
-  ERC-8183 *evaluator* contract that any ACP v2 / APEX job can name". The spec instead defines our own
-  `JobEscrow` (a kernel) with Partial verdicts and a challenge window. Plain ERC-8183 cannot express either:
-  `complete`/`reject` are terminal and binary, and the kernel has no dispute path. v0 builds the spec's
-  `JobEscrow`, using ERC-8183 names where they overlap (`createJob`, `fund`, `submit`, `complete`, `reject`,
-  `claimRefund`; events `JobCreated`, `JobFunded`, `JobSubmitted`, `JobExpired`, `PaymentReleased`,
-  `Refunded`). It is ERC-8183-*shaped*, not ERC-8183-*compliant*. Plugging into external ERC-8183 kernels
-  would need a separate adapter contract named as `evaluator` that holds the verdict for the challenge window
-  and then calls `complete`/`reject`. Partial cannot be represented there (it would have to be rounded to
-  complete or reject). Not built in v0.
+- **E-1 DECIDED (Research, 2026-10-26): keep `JobEscrow` as the full kernel and add `ERC8183EvaluatorAdapter`.**
+  `JobEscrow` is unchanged in role (ERC-8183-*shaped*, with Partial and a challenge window). `src/ERC8183EvaluatorAdapter.sol`
+  is the address an external ERC-8183 kernel names as `evaluator`. Flow: kernel client `createJob(provider, adapter, …)`,
+  `setBudget`, `fund` → client `adapter.assign(kernel, jobId, stakedEvaluator)` → evaluator `acceptAssignment` → provider
+  `submit` on the kernel → evaluator `adapter.verdict(id, payoutBps, reasonHash)` → the verdict is **held** for
+  `challengeWindow` → `finalize` (or `rule` / `resolveStaleDispute`) → adapter calls `kernel.complete` or `kernel.reject`.
+  Tested against `src/mocks/MockERC8183Kernel.sol`, a minimal non-hooked kernel that uses the spec's function and event names.
+  Implementation choices (not specified by Research):
+  - **Partial is lossy.** `payoutBps >= completeThresholdBps` (default 5000) → `complete` (provider gets the full budget minus kernel
+    fees), otherwise `reject` (client refunded in full). Threshold is configurable and pinned per job.
+  - **Overturn is judged on the mapped binary outcome**, not on `materialDiffBps`: a challenge succeeds only if the arbitrator's
+    ruling maps to the other side of the threshold. Otherwise the kernel outcome would be identical and nobody was harmed.
+  - **Evaluator opt-in.** `assign` only proposes; the evaluator must call `acceptAssignment`. Without opt-in, anyone could deploy a
+    fake kernel and attach slashing liability (timeoutRelease) to an evaluator who never agreed. Exposure is locked at accept.
+  - **Eval window start.** ERC-8183 kernels do not store a submission timestamp. The window starts when the adapter first observes
+    `Submitted` (`acceptAssignment`, `noteSubmission` — callable by anyone — or `verdict`).
+  - **Expiry margin.** `assign` requires `kernel.expiredAt >= now + minExpiryMargin` (default 72h = 24h eval + 48h challenge).
+  - **Kernel evaluator fee.** The kernel pays its `evaluatorFeeBP` to `job.evaluator` = the adapter. The adapter forwards the
+    amount (measured as its balance delta) to the staked evaluator.
+  - **Missed verdict:** `timeoutRelease` slashes `slashBase * missedVerdictSlashBps` (harmed party = provider, as E-12) and calls
+    `kernel.reject`.
+  - **Kernel call failure.** `_execute` sets state before the external call and uses try/catch; a revert leaves the adapter job in
+    `KernelCallFailed` (exposure released; slashes/bonds already settled). The kernel's own `claimRefund` remains the exit.
+  - Adapter job ids and escrow job ids are separate namespaces; registry `Slashed`/`Reimbursed` events carry the `slasher`
+    address to disambiguate.
+  - **OPEN QUESTION (E-1a): kernel expiry vs. dispute liveness.** ERC-8183 lets anyone `claimRefund` after `expiredAt` from
+    Funded/Submitted, and this is not hookable. If a dispute (or a slow arbitrator, up to `arbitrationTimeout` = 30d) outlives
+    `expiredAt`, the client can take the refund on the kernel regardless of the held verdict; the adapter's later call then fails
+    (`KernelCallFailed`). The adapter cannot prevent this. Options: require `expiredAt >= now + evalWindow + challengeWindow +
+    arbitrationTimeout` at assign (≈ 33 days), or accept the risk. Default today: 72h margin (covers the undisputed path only).
+  - **OPEN QUESTION (E-1b): spec conflict, `fund` signature.** The ERC-8183 normative text has `fund(jobId, expectedBudget, optParams)`;
+    the reference implementation we read has no `expectedBudget`. The mock follows the normative text. The adapter never calls `fund`,
+    so this only affects the mock.
+  - The adapter does not support hooked kernels (the mock reverts `HookNotSupported`); hooks are out of scope (unchanged).
 - **E-2** Our `createJob` signature follows the spec (`provider, evaluator, amount, deadline, specHash`), not
   ERC-8183 (`provider, evaluator, expiredAt, description, hook`). No `setBudget`/`setProvider`/hooks:
   price is fixed at creation and the provider must be non-zero.
@@ -49,13 +86,13 @@ Entries marked **OPEN QUESTION** are choices the spec does not settle; they need
 - **E-4** ERC-8183 allows `claimRefund` in Submitted after expiry. v0 does not: once submitted, the evalWindow
   governs, and `timeoutRelease` is the only exit when there is no verdict. This stops a client from racing the
   deadline against a slow verdict.
-- **E-5 OPEN QUESTION** We forbid `evaluator == client`, `evaluator == provider` and `provider == client`.
+- **E-5 (kept as-is)** We forbid `evaluator == client`, `evaluator == provider` and `provider == client`.
   ERC-8183 explicitly allows `evaluator = client`. We forbid it because the evaluator must be a staked third
   party for slashing to mean anything.
 
 ## Escrow lifecycle
 
-- **E-6 OPEN QUESTION: instant path eligibility.** The spec says amount <= instantThreshold auto-releases on
+- **E-6 (kept as-is, 100% cover): instant path eligibility.** The spec says amount <= instantThreshold auto-releases on
   submit, "challengeable via provider bond only". If there is no bond, a challenge has nothing to pay from.
   v0 requires `providerBond >= amount * instantBondCoverBps / 10000` (default: 100% cover) for the instant
   path; otherwise the job uses the normal verdict path. Set `instantBondCoverBps = 0` to get the spec's literal
@@ -63,48 +100,63 @@ Entries marked **OPEN QUESTION** are choices the spec does not settle; they need
 - **E-7** The instant path records `outcome=Complete, payoutBps=10000` as the implicit verdict, so the
   challenge-window and materiality logic is shared. Only the **client** may challenge an instant release.
   The protocol fee is taken at release and is not refunded if a later challenge succeeds.
-- **E-8 OPEN QUESTION: instant-path dispute compensation.** The client receives
+- **E-8 (kept as-is): instant-path dispute compensation.** The client receives
   `min(providerBond, amount * (10000 - rulingBps) / 10000)` from the provider bond, whether or not the
   ruling is "material". No evaluator is slashed (there was no verdict).
 - **E-9** "Provider has not accepted": the spec mentions acceptance but defines no function. v0 adds
   `accept(jobId)` (provider). `submit` also sets accepted. The client may cancel a Funded job with a full
   refund while `!accepted`. After acceptance, the client can exit only after the deadline, with no submission.
-- **E-10 OPEN QUESTION: failed challenge bond split.** The spec says the bond "goes to evaluator + protocol"
+- **E-10 (kept as-is): failed challenge bond split.** The spec says the bond "goes to evaluator + protocol"
   without giving shares. v0: `failedChallengeEvaluatorShareBps = 5000` to the evaluator, rest to the treasury.
   On instant jobs (no evaluator verdict), the evaluator share goes to the provider instead.
 - **E-11 Ruling is always applied.** After a dispute, funds are distributed per the arbitrator's
   `payoutBps`, even when the difference is not "material". Materiality (`> materialDiffBps`) only decides who
   is penalised: evaluator slash + challenge bond refund (material), or challenge bond forfeited (not material).
-- **E-12 OPEN QUESTION: harmed party for a missed verdict.** The spec routes 50% of each slash to "the harmed
+- **E-12 (kept as-is): harmed party for a missed verdict.** The spec routes 50% of each slash to "the harmed
   party" without naming it for missed verdicts. Because the fallback refunds the client in full, v0 treats
   the **provider** (who delivered and was not paid) as harmed.
-- **E-13 OPEN QUESTION: provider bond slashing.** The spec says the provider bond is "slashable on a lost
+- **E-13 (kept as-is): provider bond slashing.** The spec says the provider bond is "slashable on a lost
   dispute" without giving an amount. v0 slashes it only when a dispute is **material** and the ruling lowers
   the provider's payout below the verdict: `providerBond * (verdictBps - rulingBps) / 10000`, all of it to the
   client. A provider who challenges and loses forfeits its challenge bond only, not its provider bond. A plain
   evaluator Reject with no challenge never touches the bond.
 - **E-14** Overturned-verdict slash: harmed party = the challenger (it receives 50%).
-- **E-15 OPEN QUESTION: arbitrator liveness.** The spec has no rule for an arbitrator that never rules.
+- **E-15 (kept as-is, 30d): arbitrator liveness.** The spec has no rule for an arbitrator that never rules.
   v0: after `arbitrationTimeout` (default 30d), anyone may call `resolveStaleDispute`. This settles per the
   original verdict and returns the challenge bond in full. A ruling that arrives later reverts.
 - **E-16** The arbitrator address is snapshotted per dispute. Changing it affects only future challenges.
-- **E-17** No arbitration fee is modelled (Kleros/UMA both charge one). The `IArbitrator` stub has no
-  fee function. **OPEN QUESTION**: who pays the arbitration fee, and when?
-- **E-18** No evaluator fee. The spec does not mention evaluator compensation. ERC-8183's reference
-  implementation and Virtuals ACP have one (`evaluatorFeeBP`). **OPEN QUESTION**: without one, evaluators
-  earn only from failed-challenge bonds.
+- **E-17 DECIDED (Research, 2026-10-26): loser-pays arbitration.** `IArbitrator` gains
+  `arbitrationFee(address arbitrable, uint256 amount) view returns (uint256)`. `challenge` pulls `bond + fee` from the challenger,
+  transfers the fee to the arbitrator, then calls `requestRuling` (the arbitrator keeps the fee in every case). If the ruling is
+  **material** (escrow: `|ruling - verdict| > materialDiffBps`; adapter: mapped outcome differs) the challenger is reimbursed the fee
+  from the losing side:
+  - verdict path (escrow and adapter): the evaluator, via the new `EvaluatorRegistry.reimburse(evaluator, jobId, amount, to)`,
+    which pays 100% to the challenger, is capped at remaining stake and counts toward `slashedTotal` (event `Reimbursed`);
+  - instant path (escrow, no evaluator): the provider bond, after the client's compensation, capped at what remains (may be 0).
+  A non-material challenge forfeits the fee. `quote` returns `arbitrationFee` and the MCP quote adds `challengeUpfrontTotal`.
+  Events: `ArbitrationFeePaid`, `ArbitrationFeeReimbursed`.
+  - **OPEN QUESTION (E-17a): stale disputes.** If the arbitrator never rules and `resolveStaleDispute` runs (E-15), the bond is returned
+    but the fee already sits with the arbitrator and is not recovered. A real arbitrator integration should refund it; the mock does not.
+  - **OPEN QUESTION (E-17b): fee shape.** The mock charges a flat fee (0.5 USDC). Kleros fees depend on court/jurors; UMA uses a
+    bond + final fee. The interface allows amount-dependent fees; whether the fee should be quoted in the job's token is assumed (yes).
+- **E-18 DECIDED (Research, 2026-10-26): `evaluatorFeeBps`, default 50.** Paid to the evaluator from the provider's gross on settled
+  Complete/Partial, separate from the protocol fee (`provider net = gross - gross*feeBps - gross*evaluatorFeeBps`). Config validation:
+  `feeBps + evaluatorFeeBps <= 10000`. Implementation choices: paid only when the verdict **stands** (finalize, non-material ruling,
+  stale dispute); **not** paid on Reject, on an overturned verdict, or on the instant path (no evaluator verdict). Event `EvaluatorFeePaid`.
+  On the adapter path the evaluator fee is whatever the external kernel pays (`evaluatorFeeBP`), forwarded by the adapter.
 - **E-19** The fee applies to the provider's gross on Complete/Partial (ERC-8183: fee only on completion, never
   on refunds).
 - **E-20** `deadline` is the submission deadline. The evalWindow may extend past it.
 - **E-21** Rounding: all bps maths floors. Dust goes to the client refund (refund = amount - gross).
-- **E-22** A config change bumps `currentConfigVersion`. Jobs use their pinned version for windows, bond sizing,
-  slash bps and fee. Slash *amounts* use the registry's `minStake` at slash time (not pinned).
-  **OPEN QUESTION** if pinning is wanted there too.
+- **E-22 DECIDED (Research, 2026-10-26): pin the slash base per job at fund.** A config change bumps `currentConfigVersion`; jobs use
+  their pinned version for windows, bond sizing, slash bps and fees. In addition `Job.slashBase = registry.minStake()` is stored at
+  `fund` (adapter: at `acceptAssignment`), and missed/wrong-verdict slashes use `slashBase * bps / 10000` (still capped at remaining
+  stake). Exposed in `get_job_status` as `slashBase`.
 - **E-23** Single payment token per escrow (ERC-8183 minimum). Same token for evaluator stake.
 
 ## Evaluator registry
 
-- **R-1 OPEN QUESTION: unstake vs. open jobs.** The spec says "cannot unstake with open jobs" and that unbonding
+- **R-1 (kept as-is): unstake vs. open jobs.** The spec says "cannot unstake with open jobs" and that unbonding
   stake is "still slashable". v0 reads this as: `requestUnstake` is allowed at any time. It removes the
   evaluator from new assignments immediately (and `fund` reverts for jobs naming it). `withdraw` needs both
   the unbonding period to have passed **and** zero open jobs. Open jobs stay slashable throughout.
@@ -114,8 +166,13 @@ Entries marked **OPEN QUESTION** are choices the spec does not settle; they need
 - **R-3** Slash amount = `minStake * bps / 10000`, capped at the remaining stake. A slash can push stake
   below `minStake`, and the evaluator then becomes inactive until it tops up.
 - **R-4** Withdraw is all-or-nothing (no partial unstake). No cancelUnstake in v0.
-- **R-5** Trust: the registry owner chooses which escrow contracts may slash (`setSlasher`). This is a
-  centralised control point. **OPEN QUESTION**: whether to make slashers immutable or governance-controlled.
+- **R-5 DECIDED (Research, 2026-10-26): no arbitrary `setSlasher`.** `setSlasher` is removed. Slashers are passed to the registry
+  constructor (`initialSlashers`); `DeployLocal` predicts the escrow and adapter addresses with `vm.computeCreateAddress` and reverts
+  `PredictionMismatch` if they differ. Later changes go through `proposeSlasher(slasher, allowed)` (owner) → wait `slasherTimelock`
+  (default 48h, set at deploy, immutable) → `executeSlasher` (anyone); `cancelSlasher` (owner) aborts. Events `SlasherSet`,
+  `SlasherChangeProposed`, `SlasherChangeCancelled`. Implementation choice: **removals are timelocked too**, because removing a slasher
+  instantly would freeze every open job on that contract (its slash/release calls would revert). The owner is still a single key;
+  making the owner a multisig/governance contract is deployment policy, not code.
 - **R-6** Quorum: one evaluator per job (spec). `IEvaluatorQuorum` exists only as an interface placeholder.
   An N-of-M panel contract can later be staked and named as the evaluator without changing `JobEscrow`.
 
@@ -137,47 +194,76 @@ Agent-side parameters are all set through environment variables. The defaults ar
 | `X402_PORT` | port of the base URL | HTTP listen port, bound to 127.0.0.1 |
 | `DEMO_PRICE` | `2000000` (2 USDC) | price of the paid demo resource; above instantThreshold, so it takes the evaluator path |
 | `DEMO_DEADLINE_SECONDS` | `3600` | submission deadline the 402 response advertises |
-| `AGENTCOIN_CLIENT_KEY` | Anvil key #1 | key MCP `open_job` signs with |
+| `AGENTCOIN_DEMO_SIGN` | unset | `1` lets MCP `open_job` sign server-side when called with `demoSign: true` (local demo only) |
+| `AGENTCOIN_CLIENT_KEY` | Anvil key #1 | key used only for `demoSign` |
+| `AGENTCOIN_FACILITATOR_KEY` | Anvil key #0 | mock facilitator relayer that submits `EscrowDepositRouteFactory.settle` |
 | `AGENTCOIN_PROVIDER_KEY` | Anvil key #2 | key the x402 server uses to `submit` deliverables |
 | `AGENTCOIN_EVALUATOR` | Anvil account #3 | evaluator named in 402 responses |
 
-- **A-1 OPEN QUESTION: x402 payment scheme.** x402 `exact` on EVM needs EIP-3009
-  `transferWithAuthorization`. That pays `payTo` directly, so it bypasses escrow. MockUSDC does not implement EIP-3009.
-  The prototype uses a non-standard scheme, `agentcoin-escrow`: the buyer funds an escrow job
-  (provider = `payTo`) and sends `{jobId, txHash}` in `PAYMENT-SIGNATURE`. A mock in-process facilitator checks
-  the job on chain: Funded, provider, evaluator, amount and specHash. It also rejects replay. Still to decide: register a
-  real x402 scheme, or use `exact` plus a payTo that is a per-job escrow-deposit contract (the ERC-8183
-  "x402 compatibility" route via ERC-2771/permit). The x402 message shapes (v2 `PaymentRequired`, `accepts[]`,
-  `PAYMENT-REQUIRED`/`PAYMENT-SIGNATURE`/`PAYMENT-RESPONSE` headers, `extensions.bazaar`, `/discovery/resources`)
-  follow x402 v2.
+- **A-1 DECIDED (Research, 2026-10-26): standard x402 `exact` + per-job escrow-deposit route; `agentcoin-escrow` kept as an alternative.**
+  - `MockUSDC` implements EIP-3009 (`transferWithAuthorization`, `receiveWithAuthorization`, `cancelAuthorization`,
+    `authorizationState`, EIP-712 domain `("Mock USDC (test only)", "2")`, EOA + ERC-1271 signatures).
+  - `accepts[0]` is `scheme: "exact"`, `extra: {name, version, assetTransferMethod: "eip3009", agentcoin: {...}}`. `payTo` is
+    `EscrowDepositRouteFactory.routeFor(offer)`, a CREATE2 address whose salt is the offer (provider, evaluator, amount,
+    deadlineSeconds, specHash), so the buyer's signature commits to the escrow terms and a facilitator cannot redirect it.
+    The buyer can recompute `payTo` from `extra.agentcoin.offer`.
+  - Settlement: the mock facilitator verifies (EIP-712 signature, recipient, value, validity window, unused nonce, balance) and
+    calls `factory.settle(offer, from, value, validAfter, validBefore, nonce, signature)`. That deploys the route if needed, which calls
+    `transferWithAuthorization(from → route)` and `escrow.createAndFundFor(client = from, …)` in the same tx. A failure reverts the
+    whole tx (payer not charged). Funds sit in escrow, not with the provider, until verdict + challenge window.
+  - Server order: verify → settle → produce resource → provider `submit` → respond with `PAYMENT-RESPONSE`. Settle happens before
+    the resource is produced because the deliverable references the escrow `jobId`; the response is still only sent after settle succeeds.
+  - Front-running: if someone submits the authorization directly to the token, funds land in the route. A later `settle` verifies the
+    signature locally and the route balance, then opens the job, or refunds `from` if the job cannot be opened.
+  - `accepts[1]` is the non-standard `agentcoin-escrow` scheme (buyer funds the job and sends `{jobId, txHash}`), unchanged.
+  - **OPEN QUESTION (A-1a): route nonce scope.** A route tracks `settled[from][nonce]`; one route serves many buyers of the same offer.
+    Two concurrent authorizations for the same route from the same buyer with different nonces both settle (two jobs). That is
+    intended; but leftover funds sent to a route outside `settle` (plain `transfer`) are stuck — there is no sweep.
+  - **OPEN QUESTION (A-1b): real facilitators.** Public x402 facilitators settle `exact` by calling `transferWithAuthorization` on the
+    token directly, not `factory.settle`. With such a facilitator the funds reach the route (the front-run path) and someone must
+    still call `settle` to open the job. Supporting third-party facilitators needs either an ERC-8183 / x402 settlement hook or
+    a keeper that calls `settle`. Our mock facilitator calls `settle` directly.
 - **A-2** The SPEC §5 402 fields `price, escrowContract, evaluator, evaluatorStake, instantThreshold, feeBps,
   trustManifestUrl` sit in `accepts[0].extra`, the x402 slot for scheme-specific data. `asset` and `payTo`
   are core fields. `price` duplicates `amount` so that the spec field name exists.
-- **A-3 OPEN QUESTION: trust-manifest signature.** SPEC allows EIP-191 or EIP-712. We chose EIP-191 `personal_sign` over
+- **A-3 (kept as-is, EIP-191): trust-manifest signature.** SPEC allows EIP-191 or EIP-712. We chose EIP-191 `personal_sign` over
   `keccak256(RFC 8785 JSON without "signature")`. EIP-712 would need a typed schema for nested arrays. Each entry
   in `attestations[]` is its own EIP-191-signed claim (`evaluator-stake` at a block, `contract-code` hash). There is no EAS dependency.
-- **A-4** A2A card signing follows A2A v1.0 §8.4: JWS over the RFC 8785 card with `signatures` excluded. We use alg `ES256K`
-  (RFC 8812, secp256k1), so the same throwaway key signs every artifact. The public JWK is carried
-  in the unprotected `header.jwk`. `kid` = `did:pkh:eip155:31337:<address>#secp256k1`. The verifier checks that the JWK hashes
-  to that address. **OPEN QUESTION**: publish a JWKS (`jku`) instead of an inline JWK, and decide whether A2A consumers
-  that only implement ES256/RS256 need to be supported.
-- **A-5 OPEN QUESTION: signing the ERC-8004 registration.** ERC-8004 defines no signature on the registration file. Its binding
+- **A-4 DECIDED (Research, 2026-10-26): keep ES256K with inline JWK, also serve a JWKS (`jku`).** A2A card signing follows A2A v1.0
+  §8.4: JWS over the RFC 8785 card with `signatures` excluded, alg `ES256K` (RFC 8812, secp256k1), the same throwaway key as the other
+  artifacts. The public JWK stays in the unprotected `header.jwk`; the protected header now also carries
+  `jku: <base>/.well-known/jwks.json`, served by the x402 server (`agent/artifacts/jwks.json`, `{keys:[{kty, crv, x, y, kid, alg:"ES256K",
+  use:"sig"}]}`). `kid` = `did:pkh:eip155:31337:<address>#secp256k1`. The verifier checks the JWK hashes to that address and, when a
+  `jku` is present, that the JWKS entry with that `kid` is the same key (it fetches `jku` only for loopback URLs; `verify-artifacts`
+  uses the local file). **ES256 / RS256 are not implemented** (the operator key is secp256k1); A2A consumers that only support
+  those algorithms cannot verify the card.
+- **A-5 (kept as-is, sidecar + ownerOf): signing the ERC-8004 registration.** ERC-8004 defines no signature on the registration file. Its binding
   is the on-chain `tokenURI` owned by the agent. We add a sidecar `agent-registration.sig.json` (EIP-191, same
   scheme as the manifest). The verifier also checks `ownerOf(agentId) == signer` on the local
   `MockIdentityRegistry`, a minimal ERC-8004 subset (`register`, `setAgentURI`, `tokenURI`) that is not the 8004 singleton.
-- **A-6** The MCP server uses stdio transport. `outputSchema` is strict (no extra properties), and the SDK client validates
-  `structuredContent` against it. `open_job` is the only tool that writes. It signs with the server's configured
-  client key, which is a local-demo simplification. **OPEN QUESTION**: whether production should return unsigned calldata for
-  the caller's wallet to sign instead.
+- **A-6 DECIDED (Research, 2026-10-26): `open_job` returns unsigned transactions by default.** The MCP server uses stdio transport;
+  `outputSchema` is strict and the SDK client validates `structuredContent`. `open_job` takes `client` and returns
+  `mode: "unsigned"` with two EIP-1559 tx requests (`MockUSDC.approve(escrow, amount)`, `JobEscrow.createAndFund(...)`): `chainId`,
+  `from`, `to`, `data`, `value`, `nonce` (pending nonce, +1 for step 2), `gas` (estimate for step 1; `null` for step 2 because it depends
+  on the approval), fee fields, the absolute `deadline` encoded in the calldata, and `expectedJobId` (non-binding). The caller signs
+  and broadcasts. Server-side signing happens only when the server runs with `AGENTCOIN_DEMO_SIGN=1` **and** the call sets
+  `demoSign: true` (`mode: "demo-signed"`, returns `jobId` and tx hashes). The demo uses the unsigned path. The tool keeps
+  `readOnlyHint: false` because `demoSign` can write.
 - **A-7** The A2A HTTP+JSON endpoint (`POST /a2a/v1/message:send`) accepts one data part `{skill, input}`
   and answers with a `ROLE_AGENT` message holding a data part. Only the 4 read skills are offered there,
   and `open_job` is MCP-only. Tasks, streaming and push are not implemented, and the card says
   `streaming:false, pushNotifications:false`.
-- **A-8** The reputation indexer rescans escrow and registry logs from `deployBlock` on every call. There is no cache. That is fine
+- **A-8** The reputation indexer rescans escrow, registry and adapter logs from `deployBlock` on every call. There is no cache. That is fine
   for Anvil but needs a persistent index for real chains.
 - **A-9** `sla.quoteP95Ms` is `null` (not measured) rather than an estimate.
+- **A-10** Reputation now also reports `counts.adapter` (accepted, verdicts, overturned, missed) from adapter events, slash evidence
+  tagged with `source` (`escrow` / `erc8183Adapter`) from the registry `slasher` field, and `arbitrationFeeReimbursements`.
+- **A-11** The trust manifest lists `evaluatorAdapter` and `depositRouteFactory` (with code hashes), `fees.evaluatorFeeBps`,
+  `fees.arbitrationFee`, `adapterConfig` and `registryConfig.slasherTimelockSeconds`; the verifier re-reads each from chain.
+  `MockERC8183Kernel` is a test fixture and is not listed.
 
 ## Out of scope / not built
-- ERC-2771 meta-transactions and ERC-2612 permit (ERC-8183 recommends them for x402 compatibility).
+- ERC-2771 meta-transactions and ERC-2612 permit (ERC-8183 recommends them for x402 compatibility). EIP-3009 is implemented in
+  MockUSDC instead (A-1).
 - Hooks (ERC-8183 optional).
 - Upgradeability: contracts are immutable. Config is the only mutable surface.
