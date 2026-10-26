@@ -25,7 +25,7 @@ export async function evaluatorReputation(evaluatorAddr) {
     return blockTs.get(bn);
   };
 
-  const evidence = { jobsAssigned: [], verdicts: [], jobsCompleted: [], jobsDisputed: [], verdictsOverturned: [], missedVerdicts: [], slashes: [] };
+  const evidence = { jobsAssigned: [], verdicts: [], jobsCompleted: [], jobsDisputed: [], verdictsOverturned: [], missedVerdicts: [], slashes: [], arbitrationFeeReimbursements: [] };
   let totalVolume = 0n;
   const outcomeCounts = { Complete: 0, Reject: 0, Partial: 0 };
   const submittedAt = new Map();
@@ -69,7 +69,28 @@ export async function evaluatorReputation(evaluatorAddr) {
         break;
     }
   }
-  for (const l of regLogs) if (l.eventName === "Slashed") evidence.slashes.push({ ...ev(l), reason: Number(l.args.reason), amount: s(l.args.amount) });
+  // Registry Slashed/Reimbursed carry the calling slasher; jobIds are per-slasher namespaces (escrow jobId vs adapter id).
+  const sourceOf = (a) => (getAddress(a) === getAddress(c.escrow.address) ? "escrow" : c.adapter.address && getAddress(a) === getAddress(c.adapter.address) ? "erc8183Adapter" : "other");
+  for (const l of regLogs) {
+    if (l.eventName === "Slashed") evidence.slashes.push({ ...ev(l), reason: Number(l.args.reason), amount: s(l.args.amount), slasher: l.args.slasher, source: sourceOf(l.args.slasher) });
+    if (l.eventName === "Reimbursed") evidence.arbitrationFeeReimbursements.push({ ...ev(l), amount: s(l.args.amount), to: l.args.to, slasher: l.args.slasher, source: sourceOf(l.args.slasher) });
+  }
+
+  // ERC-8183 adapter jobs (external kernels naming the adapter as evaluator).
+  const adapter = { jobsAccepted: [], verdicts: [], verdictsOverturned: [], missedVerdicts: [] };
+  if (c.adapter.address) {
+    const alogs = await publicClient.getContractEvents({ ...c.adapter, fromBlock, toBlock });
+    const ids = new Set(alogs.filter((l) => l.eventName === "AssignmentAccepted" && getAddress(l.args.evaluator) === evaluator).map((l) => l.args.id));
+    const aev = (l) => ({ event: l.eventName, id: s(l.args.id), txHash: l.transactionHash, blockNumber: s(l.blockNumber) });
+    for (const l of alogs) {
+      if (l.args.id === undefined || !ids.has(l.args.id)) continue;
+      if (l.eventName === "AssignmentAccepted") adapter.jobsAccepted.push(aev(l));
+      if (l.eventName === "VerdictHeld") adapter.verdicts.push({ ...aev(l), payoutBps: Number(l.args.payoutBps), completes: l.args.completes });
+      if (l.eventName === "Ruled" && l.args.overturned) adapter.verdictsOverturned.push(aev(l));
+      if (l.eventName === "VerdictTimedOut") adapter.missedVerdicts.push(aev(l));
+    }
+  }
+  evidence.adapter = adapter;
 
   const info = await read(c.registry, "evaluatorInfo", [evaluator]);
   const active = await read(c.registry, "isActive", [evaluator]);
@@ -88,6 +109,12 @@ export async function evaluatorReputation(evaluatorAddr) {
       disputesLost: evidence.verdictsOverturned.length,
       verdictsOverturned: evidence.verdictsOverturned.length,
       missedVerdicts: evidence.missedVerdicts.length,
+      adapter: {
+        jobsAccepted: adapter.jobsAccepted.length,
+        verdicts: adapter.verdicts.length,
+        verdictsOverturned: adapter.verdictsOverturned.length,
+        missedVerdicts: adapter.missedVerdicts.length,
+      },
     },
     totalVolume: s(totalVolume),
     currentStake: s(info.stake),

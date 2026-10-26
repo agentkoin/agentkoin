@@ -19,6 +19,8 @@ export function envelope(c, blockNumber) {
       token: c.usdc.address,
       arbitrator: c.arbitrator.address,
       identityRegistry: c.identity.address,
+      evaluatorAdapter: c.adapter.address,
+      depositRouteFactory: c.routeFactory.address,
     },
   };
 }
@@ -55,7 +57,7 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     read(c.escrow, "currentConfig"),
     read(c.registry, "config"),
   ]);
-  const [fee, net, challengeBond, instantEligible, configVersion] = q;
+  const [fee, evaluatorFee, net, challengeBond, arbitrationFee, instantEligible, configVersion] = q;
   const out = {
     ...envelope(c, blockNumber),
     unit: "USDC base units (6 decimals)",
@@ -65,7 +67,13 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     feeAtFullPayout: s(fee),
     providerNetAtFullPayout: s(net),
     feeChargedOn: "payout to provider only; 0 on reject/refund",
+    evaluatorFeeBps: Number(cfg.evaluatorFeeBps),
+    evaluatorFeeAtFullPayout: s(evaluatorFee),
+    evaluatorFeeChargedOn: "provider gross on settled Complete/Partial when the verdict stands; 0 on reject, overturn, instant release",
     challengeBond: s(challengeBond),
+    arbitrationFee: s(arbitrationFee),
+    challengeUpfrontTotal: s(challengeBond + arbitrationFee),
+    arbitrationFeeModel: "prepaid by challenger; reimbursed from the losing side if the ruling is material; forfeited if not",
     instantThreshold: s(cfg.instantThreshold),
     instantBondCoverBps: Number(cfg.instantBondCoverBps),
     instantEligible,
@@ -103,6 +111,7 @@ export async function jobStatus(jobId) {
     evaluator: j.evaluator,
     amount: s(j.amount),
     providerBond: s(j.providerBond),
+    slashBase: s(j.slashBase),
     payoutBps: Number(j.payoutBps),
     instant: j.instant,
     accepted: j.accepted,
@@ -119,7 +128,7 @@ export async function jobStatus(jobId) {
     dispute:
       d.challenger === "0x0000000000000000000000000000000000000000"
         ? null
-        : { challenger: d.challenger, arbitrator: d.arbitrator, bond: s(d.bond), disputeId: s(d.disputeId), reasonHash: d.reasonHash },
+        : { challenger: d.challenger, arbitrator: d.arbitrator, bond: s(d.bond), arbitrationFee: s(d.arbFee), disputeId: s(d.disputeId), reasonHash: d.reasonHash },
   };
   return {
     ...envelope(c, blockNumber),
@@ -131,9 +140,41 @@ export async function jobStatus(jobId) {
 /** Bytecode hash of each deployed contract (keccak256 of eth_getCode). Lets a verifier check the manifest addresses. */
 export async function codeHashes(c) {
   const out = {};
-  for (const [k, v] of Object.entries({ escrow: c.escrow, evaluatorRegistry: c.registry, token: c.usdc, arbitrator: c.arbitrator, identityRegistry: c.identity })) {
+  for (const [k, v] of Object.entries(manifestContracts(c))) {
     const code = await publicClient.getCode({ address: v.address });
     out[k] = code ? keccak256(code) : null;
   }
   return out;
+}
+
+/** Contracts listed (with code hashes) in the trust manifest. externalKernel is a test mock and is excluded. */
+export const manifestContracts = (c) => ({
+  escrow: c.escrow,
+  evaluatorRegistry: c.registry,
+  token: c.usdc,
+  arbitrator: c.arbitrator,
+  identityRegistry: c.identity,
+  evaluatorAdapter: c.adapter,
+  depositRouteFactory: c.routeFactory,
+});
+
+/** Adapter (ERC-8183 evaluator) job view. */
+export async function adapterJob(id) {
+  const { ADAPTER_STATES } = await import("./config.mjs");
+  const c = contracts();
+  const blockNumber = await publicClient.getBlockNumber();
+  const [j, d] = await Promise.all([read(c.adapter, "getJob", [BigInt(id)]), read(c.adapter, "getDispute", [BigInt(id)])]);
+  return {
+    ...envelope(c, blockNumber),
+    id: s(BigInt(id)),
+    kernel: j.kernel,
+    kernelJobId: s(j.kernelJobId),
+    state: ADAPTER_STATES[j.state],
+    completes: j.completes,
+    payoutBps: Number(j.payoutBps),
+    budget: s(j.budget),
+    slashBase: s(j.slashBase),
+    evaluator: j.evaluator,
+    dispute: d.challenger === "0x0000000000000000000000000000000000000000" ? null : { challenger: d.challenger, bond: s(d.bond), arbitrationFee: s(d.arbFee) },
+  };
 }

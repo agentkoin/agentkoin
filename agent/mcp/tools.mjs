@@ -2,9 +2,9 @@
 // Descriptions are factual, <= 300 chars, no instructions to the calling model.
 // Units: token amounts are USDC 6-decimal integer strings. Every output carries chainId + contract addresses.
 import { z } from "zod";
-import { keccak256, toBytes, getAddress, parseEventLogs } from "viem";
+import { keccak256, toBytes, getAddress, parseEventLogs, encodeFunctionData } from "viem";
 import { contracts, wallet, send, read, publicClient } from "../lib/chain.mjs";
-import { ANVIL_KEYS } from "../lib/config.mjs";
+import { ANVIL_KEYS, DEMO_SIGN, LOCAL_CHAIN_ID, STATES } from "../lib/config.mjs";
 import { quote, jobStatus, envelope } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
@@ -18,7 +18,7 @@ const env = {
   chainId: z.number().int(),
   network: z.string(),
   blockNumber: uint,
-  contracts: z.object({ escrow: address, evaluatorRegistry: address, token: address, arbitrator: address, identityRegistry: address }),
+  contracts: z.object({ escrow: address, evaluatorRegistry: address, token: address, arbitrator: address, identityRegistry: address, evaluatorAdapter: address, depositRouteFactory: address }),
 };
 
 export const TOOLS = [
@@ -27,7 +27,7 @@ export const TOOLS = [
     config: {
       title: "Quote escrow terms",
       description:
-        "Returns fee, provider net, challenge bond, instant-release eligibility, windows and config version for an escrow amount; optionally evaluator stake and remaining exposure capacity. Read-only call to the escrow contract.",
+        "Returns protocol fee, evaluator fee, provider net, challenge bond, arbitration fee, instant-release eligibility, windows and config version for an escrow amount; optionally evaluator stake and exposure capacity. Read-only.",
       inputSchema: { amount: usdc, providerBond: usdc.optional(), evaluator: address.optional() },
       outputSchema: {
         ...env,
@@ -40,7 +40,13 @@ export const TOOLS = [
         exposureMultiplier: z.number().int(),
         feeAtFullPayout: usdc,
         providerNetAtFullPayout: usdc,
+        evaluatorFeeBps: z.number().int(),
+        evaluatorFeeAtFullPayout: usdc,
+        evaluatorFeeChargedOn: z.string(),
         challengeBond: usdc,
+        arbitrationFee: usdc,
+        challengeUpfrontTotal: usdc.describe("challengeBond + arbitrationFee, pulled from the challenger"),
+        arbitrationFeeModel: z.string(),
         instantThreshold: usdc,
         instantEligible: z.boolean(),
         requiredProviderBondForInstant: usdc.nullable().describe("null when amount > instantThreshold"),
@@ -58,43 +64,52 @@ export const TOOLS = [
   {
     name: "open_job",
     config: {
-      title: "Open and fund escrow job",
+      title: "Build escrow job transactions",
       description:
-        "Approves USDC and calls createAndFund on the escrow from the server's configured client key. Requires provider, evaluator, amount, deadline and a spec (hash or text). Returns jobId, state and tx hashes. Writes to chain.",
+        "Builds unsigned EIP-1559 transactions (USDC approve, then escrow createAndFund) for the given client, provider, evaluator, amount, deadline and spec. Nothing is signed or sent; the client signs and broadcasts. Returns calldata, nonces and the absolute deadline.",
       inputSchema: {
+        client: address.optional().describe("address that signs and pays; required unless demoSign"),
         provider: address,
         evaluator: address,
         amount: usdc,
-        deadlineSeconds: z.number().int().positive().describe("seconds from now until the submission deadline"),
+        deadlineSeconds: z.number().int().positive().describe("seconds from the latest block until the submission deadline"),
         specHash: bytes32.optional().describe("keccak256 of the job spec; required unless spec is given"),
         spec: z.string().max(10000).optional().describe("job spec text; hashed with keccak256 if specHash is absent"),
+        demoSign: z.boolean().optional().describe("sign and send with the server key; accepted only when the server runs with AGENTCOIN_DEMO_SIGN=1 (local demo)"),
       },
-      outputSchema: { ...env, jobId: uint, state: z.string(), client: address, specHash: bytes32, deadline: uint, txHashes: z.object({ approve: bytes32, createAndFund: bytes32 }) },
+      outputSchema: {
+        ...env,
+        mode: z.enum(["unsigned", "demo-signed"]),
+        client: address,
+        provider: address,
+        evaluator: address,
+        amount: usdc,
+        specHash: bytes32,
+        deadline: uint.describe("absolute unix time encoded in the createAndFund calldata"),
+        transactions: z.array(
+          z.object({
+            step: z.number().int(),
+            label: z.string(),
+            type: z.literal("eip1559"),
+            chainId: z.number().int(),
+            from: address,
+            to: address,
+            data: z.string().regex(/^0x[0-9a-fA-F]*$/),
+            value: uint,
+            nonce: z.number().int(),
+            gas: uint.nullable().describe("estimate; null when it depends on a prior step"),
+            maxFeePerGas: uint,
+            maxPriorityFeePerGas: uint,
+          }),
+        ),
+        expectedJobId: uint.describe("jobCount+1 at build time; differs if another job is created first"),
+        jobId: uint.optional(),
+        state: z.string().optional(),
+        txHashes: z.object({ approve: bytes32, createAndFund: bytes32 }).optional(),
+      },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    handler: async (a) => {
-      const c = contracts();
-      const specHash = a.specHash ?? (a.spec ? keccak256(toBytes(a.spec)) : null);
-      if (!specHash) throw new Error("specHash or spec required");
-      const w = wallet(process.env.AGENTCOIN_CLIENT_KEY ?? ANVIL_KEYS.client);
-      const amount = BigInt(a.amount);
-      const now = (await publicClient.getBlock()).timestamp;
-      const deadline = now + BigInt(a.deadlineSeconds);
-      const approve = await send(w, c.usdc, "approve", [c.escrow.address, amount]);
-      const created = await send(w, c.escrow, "createAndFund", [getAddress(a.provider), getAddress(a.evaluator), amount, deadline, specHash]);
-      const jobId = parseEventLogs({ abi: c.escrow.abi, logs: created.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
-      const st = await read(c.escrow, "getJob", [jobId]);
-      const { STATES } = await import("../lib/config.mjs");
-      return {
-        ...envelope(c, created.receipt.blockNumber),
-        jobId: jobId.toString(),
-        state: STATES[st.state],
-        client: w.account.address,
-        specHash,
-        deadline: deadline.toString(),
-        txHashes: { approve: approve.hash, createAndFund: created.hash },
-      };
-    },
+    handler: async (a) => openJob(a),
   },
   {
     name: "get_job_status",
@@ -127,7 +142,8 @@ export const TOOLS = [
         reasonHash: bytes32.optional(),
         verdictDeadline: uint.nullable().optional(),
         challengeDeadline: uint.nullable().optional(),
-        dispute: z.looseObject({ challenger: address, arbitrator: address, bond: usdc }).nullable().optional(),
+        slashBase: usdc.optional().describe("registry minStake pinned at fund; slash amounts are bps of this"),
+        dispute: z.looseObject({ challenger: address, arbitrator: address, bond: usdc, arbitrationFee: usdc }).nullable().optional(),
         evidence: evidence.optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -156,13 +172,14 @@ export const TOOLS = [
           disputesLost: z.number().int(),
           verdictsOverturned: z.number().int(),
           missedVerdicts: z.number().int(),
+          adapter: z.object({ jobsAccepted: z.number().int(), verdicts: z.number().int(), verdictsOverturned: z.number().int(), missedVerdicts: z.number().int() }),
         }),
         totalVolume: usdc,
         currentStake: usdc,
         active: z.boolean(),
         slashedTotal: usdc,
         avgTimeToVerdictSeconds: uint.nullable(),
-        evidence: z.record(z.string(), evidence),
+        evidence: z.record(z.string(), z.union([evidence, z.record(z.string(), evidence)])),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -192,3 +209,47 @@ export const TOOLS = [
     },
   },
 ];
+
+/** A-6: build unsigned approve + createAndFund txs. Server-side signing only behind AGENTCOIN_DEMO_SIGN=1. */
+export async function openJob(a) {
+  const c = contracts();
+  const specHash = a.specHash ?? (a.spec ? keccak256(toBytes(a.spec)) : null);
+  if (!specHash) throw new Error("specHash or spec required");
+  if (a.demoSign && !DEMO_SIGN) throw new Error("demoSign requires the server to run with AGENTCOIN_DEMO_SIGN=1");
+  const w = a.demoSign ? wallet(process.env.AGENTCOIN_CLIENT_KEY ?? ANVIL_KEYS.client) : null;
+  const client = getAddress(w ? w.account.address : a.client ?? "");
+  if (a.client && w && getAddress(a.client) !== client) throw new Error("client != server demo key address");
+  const provider = getAddress(a.provider);
+  const evaluator = getAddress(a.evaluator);
+  const amount = BigInt(a.amount);
+  const block = await publicClient.getBlock();
+  const deadline = block.timestamp + BigInt(a.deadlineSeconds);
+  const [nonce, fees, jobCount] = await Promise.all([
+    publicClient.getTransactionCount({ address: client, blockTag: "pending" }),
+    publicClient.estimateFeesPerGas(),
+    read(c.escrow, "jobCount"),
+  ]);
+  const approveData = encodeFunctionData({ abi: c.usdc.abi, functionName: "approve", args: [c.escrow.address, amount] });
+  const createData = encodeFunctionData({ abi: c.escrow.abi, functionName: "createAndFund", args: [provider, evaluator, amount, deadline, specHash] });
+  const approveGas = await publicClient.estimateGas({ account: client, to: c.usdc.address, data: approveData }).catch(() => null);
+  const tx = (step, label, to, data, gas) => ({
+    step, label, type: "eip1559", chainId: LOCAL_CHAIN_ID, from: client, to, data, value: "0", nonce: nonce + step - 1,
+    gas: gas === null ? null : gas.toString(), maxFeePerGas: fees.maxFeePerGas.toString(), maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString(),
+  });
+  const out = {
+    ...envelope(c, block.number),
+    mode: "unsigned",
+    client, provider, evaluator,
+    amount: amount.toString(),
+    specHash,
+    deadline: deadline.toString(),
+    transactions: [tx(1, "MockUSDC.approve(escrow, amount)", c.usdc.address, approveData, approveGas), tx(2, "JobEscrow.createAndFund(provider, evaluator, amount, deadline, specHash)", c.escrow.address, createData, null)],
+    expectedJobId: (jobCount + 1n).toString(),
+  };
+  if (!w) return out;
+  const approve = await send(w, c.usdc, "approve", [c.escrow.address, amount]);
+  const created = await send(w, c.escrow, "createAndFund", [provider, evaluator, amount, deadline, specHash]);
+  const jobId = parseEventLogs({ abi: c.escrow.abi, logs: created.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
+  const st = await read(c.escrow, "getJob", [jobId]);
+  return { ...out, ...envelope(c, created.receipt.blockNumber), mode: "demo-signed", jobId: jobId.toString(), state: STATES[st.state], txHashes: { approve: approve.hash, createAndFund: created.hash } };
+}

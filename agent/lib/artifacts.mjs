@@ -5,15 +5,16 @@ import path from "node:path";
 import { getAddress } from "viem";
 import { publicClient, contracts, read } from "./chain.mjs";
 import { ROOT, LOCAL_CHAIN_ID, PUBLIC_BASE_URL } from "./config.mjs";
-import { configToJson, evaluatorSnapshot, codeHashes } from "./protocol.mjs";
+import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts } from "./protocol.mjs";
 import { sha256Hex } from "./canonical.mjs";
-import { signEip191, signAgentCard } from "./sign.mjs";
+import { signEip191, signAgentCard, jwksFor } from "./sign.mjs";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 
 export const URLS = {
   base: PUBLIC_BASE_URL,
   registration: `${PUBLIC_BASE_URL}/.well-known/agent-registration.json`,
   agentCard: `${PUBLIC_BASE_URL}/.well-known/agent-card.json`,
+  jwks: `${PUBLIC_BASE_URL}/.well-known/jwks.json`,
   trustManifest: `${PUBLIC_BASE_URL}/.well-known/agentcoin-trust.json`,
   trustManifestSchema: `${PUBLIC_BASE_URL}/schemas/trust-manifest-0.1.json`,
   quote: `${PUBLIC_BASE_URL}/v1/quote`,
@@ -32,6 +33,12 @@ export async function attestation(claim, privateKey) {
 export async function buildTrustManifest({ operator, agentId, evaluators }) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
+  const [adapterCfgVersion, adapterCfg, arbFee, slasherTimelock] = await Promise.all([
+    read(c.adapter, "currentConfigVersion"),
+    read(c.adapter, "currentConfig"),
+    read(c.arbitrator, "arbitrationFee", [c.escrow.address, 0n]),
+    read(c.registry, "slasherTimelock"),
+  ]);
   const [cfgVersion, escrowCfg, regCfg, treasury, arbitrator] = await Promise.all([
     read(c.escrow, "currentConfigVersion"),
     read(c.escrow, "currentConfig"),
@@ -50,7 +57,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     );
   }
   for (const [name, codeHash] of Object.entries(hashes)) {
-    const address = { escrow: c.escrow, evaluatorRegistry: c.registry, token: c.usdc, arbitrator: c.arbitrator, identityRegistry: c.identity }[name].address;
+    const address = manifestContracts(c)[name].address;
     atts.push(await attestation({ type: "contract-code", subject: address, blockNumber: blockNumber.toString(), claim: { name, codeHash } }, operator.privateKey));
   }
   const manifest = {
@@ -68,11 +75,22 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       token: { address: c.usdc.address, codeHash: hashes.token, symbol: "mUSDC", decimals: 6, note: "MockUSDC test token, not Circle USDC" },
       arbitrator: { address: arbitrator, codeHash: hashes.arbitrator, kind: "MockArbitrator (owner-ruled stub for Kleros/UMA)" },
       identityRegistry: { address: c.identity.address, codeHash: hashes.identityRegistry, kind: "MockIdentityRegistry (ERC-8004 subset, local)" },
+      evaluatorAdapter: { address: c.adapter.address, codeHash: hashes.evaluatorAdapter, kind: "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)" },
+      depositRouteFactory: { address: c.routeFactory.address, codeHash: hashes.depositRouteFactory, kind: "EscrowDepositRouteFactory (x402 exact payTo routes)" },
       treasury,
     },
-    fees: { feeBps: Number(escrowCfg.feeBps), chargedOn: "provider payout (settlement or instant release); 0 on reject or refund", buyerBond: "none" },
+    fees: {
+      feeBps: Number(escrowCfg.feeBps),
+      chargedOn: "provider payout (settlement or instant release); 0 on reject or refund",
+      evaluatorFeeBps: Number(escrowCfg.evaluatorFeeBps),
+      evaluatorFeeChargedOn: "provider gross on settled Complete/Partial when the verdict stands",
+      arbitrationFee: arbFee.toString(),
+      arbitrationFeeModel: "challenger prepays; losing side reimburses on a material ruling",
+      buyerBond: "none",
+    },
     escrowConfig: { version: Number(cfgVersion), ...configToJson(escrowCfg) },
-    registryConfig: configToJson(regCfg),
+    adapterConfig: { version: Number(adapterCfgVersion), ...configToJson(adapterCfg) },
+    registryConfig: { ...configToJson(regCfg), slasherTimelockSeconds: slasherTimelock.toString() },
     evaluators: evs,
     sla: { quoteP95Ms: null, note: "not measured" },
     disputeRules: [fileHash("specs/SPEC-v0.md"), fileHash("docs/ASSUMPTIONS.md")],
@@ -131,4 +149,6 @@ export function buildAgentCard() {
   };
 }
 
-export const signCard = (card, operator) => signAgentCard(card, operator.privateKey, `did:pkh:eip155:${LOCAL_CHAIN_ID}:${getAddress(operator.address)}#secp256k1`);
+export const cardKid = (operator) => `did:pkh:eip155:${LOCAL_CHAIN_ID}:${getAddress(operator.address)}#secp256k1`;
+export const signCard = (card, operator) => signAgentCard(card, operator.privateKey, cardKid(operator), { jku: URLS.jwks });
+export const buildJwks = (operator) => jwksFor(operator.privateKey, cardKid(operator));

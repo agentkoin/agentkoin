@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// LOCAL x402 prototype (binds 127.0.0.1 only). x402 v2 message shapes; payment scheme "agentcoin-escrow"
-// (non-standard): the buyer pays by funding an escrow job naming payTo as provider; a mock in-process
-// facilitator verifies the job on the local chain. No real facilitator or network is contacted.
+// LOCAL x402 prototype (binds 127.0.0.1 only). x402 v2 message shapes. accepts[] lists two schemes:
+//  1. "exact" (standard, EVM, assetTransferMethod eip3009): payTo is a per-offer EscrowDepositRoute (CREATE2).
+//     The buyer signs a TransferWithAuthorization to payTo; the mock facilitator verifies the EIP-712 signature
+//     and settles via EscrowDepositRouteFactory.settle, which pulls the funds and opens an escrow job with
+//     client = payer. Funds are held in escrow (not paid to the provider) until the evaluator verdict.
+//  2. "agentcoin-escrow" (non-standard alternative): the buyer funds an escrow job itself and sends {jobId, txHash}.
+// The facilitator is in-process and talks only to the local Anvil chain. No real facilitator or network is contacted.
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { keccak256, toBytes, getAddress } from "viem";
+import { keccak256, toBytes, getAddress, verifyTypedData, parseEventLogs } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, read, publicClient, assertChain } from "../lib/chain.mjs";
-import { ANVIL_KEYS, AGENT_DIR, ROOT, LOCAL_CHAIN_ID, STATES, PUBLIC_BASE_URL } from "../lib/config.mjs";
+import { ANVIL_KEYS, AGENT_DIR, ROOT, LOCAL_CHAIN_ID, STATES, PUBLIC_BASE_URL, TOKEN_EIP712, ABI } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
@@ -21,6 +25,8 @@ const DEADLINE_SECONDS = Number(process.env.DEMO_DEADLINE_SECONDS ?? 3600);
 const PROVIDER_KEY = process.env.AGENTCOIN_PROVIDER_KEY ?? ANVIL_KEYS.provider;
 const EVALUATOR = getAddress(process.env.AGENTCOIN_EVALUATOR ?? privateKeyToAccount(ANVIL_KEYS.evaluator).address);
 const provider = wallet(PROVIDER_KEY);
+// Mock facilitator relayer (pays local gas for settle). Anvil dev key; local only.
+const facilitator = wallet(process.env.AGENTCOIN_FACILITATOR_KEY ?? ANVIL_KEYS.deployer);
 const SPEC_TEXT = "agentcoin-demo-resource/v1: JSON object with fields resource, jobId, payload";
 const SPEC_HASH = keccak256(toBytes(SPEC_TEXT));
 const usedJobs = new Set();
@@ -29,7 +35,49 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 const artifact = (f) => JSON.parse(readFileSync(path.join(AGENT_DIR, "artifacts", f), "utf8"));
 
-async function paymentRequirements() {
+export const offer = () => ({ provider: provider.account.address, evaluator: EVALUATOR, amount: PRICE, deadlineSeconds: BigInt(DEADLINE_SECONDS), specHash: SPEC_HASH });
+const offerJson = (o) => ({ provider: o.provider, evaluator: o.evaluator, amount: o.amount.toString(), deadlineSeconds: Number(o.deadlineSeconds), specHash: o.specHash });
+
+async function exactRequirements() {
+  const c = contracts();
+  const o = offer();
+  const [payTo, cfg, ev, q] = await Promise.all([
+    read(c.routeFactory, "routeFor", [o]),
+    read(c.escrow, "currentConfig"),
+    evaluatorSnapshot(c, EVALUATOR),
+    read(c.escrow, "quote", [PRICE, 0n]),
+  ]);
+  return {
+    scheme: "exact",
+    network: `eip155:${LOCAL_CHAIN_ID}`,
+    amount: PRICE.toString(),
+    asset: c.usdc.address,
+    payTo,
+    maxTimeoutSeconds: 300,
+    extra: {
+      name: TOKEN_EIP712.name,
+      version: TOKEN_EIP712.version,
+      assetTransferMethod: "eip3009",
+      agentcoin: {
+        payToKind: "EscrowDepositRoute (CREATE2, offer-bound); settle opens an escrow job with client = authorization.from",
+        depositRouteFactory: c.routeFactory.address,
+        escrowContract: c.escrow.address,
+        offer: offerJson(o),
+        evaluatorStake: ev.stake,
+        evaluatorActive: ev.active,
+        feeBps: Number(cfg.feeBps),
+        evaluatorFeeBps: Number(cfg.evaluatorFeeBps),
+        challengeBond: q[3].toString(),
+        arbitrationFee: q[4].toString(),
+        configVersion: Number(q[6]),
+        spec: SPEC_TEXT,
+        trustManifestUrl: URLS.trustManifest,
+      },
+    },
+  };
+}
+
+async function escrowRequirements() {
   const c = contracts();
   const [cfg, ev] = await Promise.all([read(c.escrow, "currentConfig"), evaluatorSnapshot(c, EVALUATOR)]);
   const q = await read(c.escrow, "quote", [PRICE, 0n]);
@@ -49,8 +97,10 @@ async function paymentRequirements() {
       evaluatorActive: ev.active,
       instantThreshold: cfg.instantThreshold.toString(),
       feeBps: Number(cfg.feeBps),
-      challengeBond: q[2].toString(),
-      configVersion: Number(q[4]),
+      evaluatorFeeBps: Number(cfg.evaluatorFeeBps),
+      challengeBond: q[3].toString(),
+      arbitrationFee: q[4].toString(),
+      configVersion: Number(q[6]),
       specHash: SPEC_HASH,
       spec: SPEC_TEXT,
       deadlineSeconds: DEADLINE_SECONDS,
@@ -87,10 +137,65 @@ function bazaar() {
 }
 
 async function paymentRequired(error) {
-  return { x402Version: 2, error, resource: resourceInfo(), accepts: [await paymentRequirements()], extensions: { bazaar: bazaar() } };
+  return { x402Version: 2, error, resource: resourceInfo(), accepts: await paymentRequirements(), extensions: { bazaar: bazaar() } };
 }
 
-// ---------------- mock facilitator (in-process, local chain reads only) ----------------
+async function paymentRequirements() {
+  return [await exactRequirements(), await escrowRequirements()];
+}
+
+// ---------------- mock facilitator (in-process, local chain only) ----------------
+const AUTH_TYPES = {
+  TransferWithAuthorization: [
+    { name: "from", type: "address" },
+    { name: "to", type: "address" },
+    { name: "value", type: "uint256" },
+    { name: "validAfter", type: "uint256" },
+    { name: "validBefore", type: "uint256" },
+    { name: "nonce", type: "bytes32" },
+  ],
+};
+
+/** x402 `exact` (EVM, eip3009) verify: signature, recipient, value, validity window, nonce unused, balance. */
+export async function verifyExact(paymentPayload, requirements) {
+  const c = contracts();
+  const fail = (invalidReason, payer) => ({ isValid: false, invalidReason, payer });
+  if (paymentPayload?.x402Version !== 2) return fail("unsupported x402Version");
+  const acc = paymentPayload.accepted ?? {};
+  if (acc.scheme !== "exact" || acc.network !== requirements.network) return fail("invalid_scheme_or_network");
+  if (getAddress(acc.payTo ?? "0x0000000000000000000000000000000000000000") !== getAddress(requirements.payTo) || getAddress(acc.asset ?? "0x0000000000000000000000000000000000000000") !== getAddress(requirements.asset)) return fail("accepted payTo/asset != requirements");
+  const { signature, authorization: au } = paymentPayload.payload ?? {};
+  if (!signature || !au) return fail("payload.signature and payload.authorization required");
+  let msg;
+  try {
+    msg = { from: getAddress(au.from), to: getAddress(au.to), value: BigInt(au.value), validAfter: BigInt(au.validAfter), validBefore: BigInt(au.validBefore), nonce: au.nonce };
+  } catch {
+    return fail("malformed authorization");
+  }
+  if (msg.to !== getAddress(requirements.payTo)) return fail("invalid_exact_evm_payload_recipient_mismatch", msg.from);
+  if (msg.value !== BigInt(requirements.amount)) return fail("invalid_exact_evm_payload_authorization_value", msg.from);
+  const now = (await publicClient.getBlock()).timestamp;
+  if (msg.validBefore < now + 6n) return fail("invalid_exact_evm_payload_authorization_valid_before", msg.from);
+  if (msg.validAfter > now) return fail("invalid_exact_evm_payload_authorization_valid_after", msg.from);
+  const domain = { name: requirements.extra.name, version: requirements.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: getAddress(requirements.asset) };
+  const ok = await verifyTypedData({ address: msg.from, domain, types: AUTH_TYPES, primaryType: "TransferWithAuthorization", message: msg, signature }).catch(() => false);
+  if (!ok) return fail("invalid_exact_evm_payload_signature", msg.from);
+  if (await read(c.usdc, "authorizationState", [msg.from, msg.nonce])) return fail("authorization nonce already used", msg.from);
+  if ((await read(c.usdc, "balanceOf", [msg.from])) < msg.value) return fail("insufficient_funds", msg.from);
+  return { isValid: true, payer: msg.from };
+}
+
+/** x402 `exact` settle: EscrowDepositRouteFactory.settle -> transferWithAuthorization to the route + escrow job. */
+export async function settleExact(paymentPayload, requirements) {
+  const c = contracts();
+  const au = paymentPayload.payload.authorization;
+  const o = offer();
+  const { hash, receipt } = await send(facilitator, c.routeFactory, "settle", [o, getAddress(au.from), BigInt(au.value), BigInt(au.validAfter), BigInt(au.validBefore), au.nonce, paymentPayload.payload.signature]);
+  const created = parseEventLogs({ abi: ABI.escrow, logs: receipt.logs, eventName: "JobCreated" })[0];
+  if (!created) return { success: false, errorReason: "settle produced no escrow job", transaction: hash, network: requirements.network, payer: au.from };
+  return { success: true, transaction: hash, network: requirements.network, payer: getAddress(au.from), jobId: created.args.jobId };
+}
+
 export async function facilitatorVerify(paymentPayload, requirements) {
   const c = contracts();
   const fail = (invalidReason) => ({ isValid: false, invalidReason });
@@ -134,6 +239,7 @@ const STATIC = {
   "/.well-known/agent-registration.json": () => artifact("agent-registration.json"),
   "/.well-known/agent-registration.sig.json": () => artifact("agent-registration.sig.json"),
   "/.well-known/agent-card.json": () => artifact("agent-card.json"),
+  "/.well-known/jwks.json": () => artifact("jwks.json"),
   "/.well-known/agentcoin-trust.json": () => artifact("trust-manifest.json"),
   "/schemas/trust-manifest-0.1.json": () => JSON.parse(readFileSync(path.join(AGENT_DIR, "schemas", "trust-manifest-0.1.json"), "utf8")),
   "/docs/interface.json": () => JSON.parse(readFileSync(path.join(ROOT, "docs", "interface.json"), "utf8")),
@@ -162,7 +268,7 @@ export function createServer() {
       }
 
       if (req.method === "GET" && url.pathname === "/facilitator/supported") {
-        return json(res, 200, { kinds: [{ x402Version: 2, scheme: "agentcoin-escrow", network: `eip155:${LOCAL_CHAIN_ID}` }], extensions: ["bazaar"], note: "mock facilitator, local chain only" });
+        return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${LOCAL_CHAIN_ID}`, extra: { assetTransferMethod: "eip3009" } }, { x402Version: 2, scheme: "agentcoin-escrow", network: `eip155:${LOCAL_CHAIN_ID}` }], extensions: ["bazaar"], note: "mock facilitator, local chain only" });
       }
 
       if (req.method === "GET" && url.pathname === "/v1/demo/resource") {
@@ -173,19 +279,36 @@ export function createServer() {
         }
         let payload;
         try { payload = unb64(header); } catch { return json(res, 400, { error: "PAYMENT-SIGNATURE is not base64 JSON" }); }
-        const reqs = await paymentRequirements();
-        const v = await facilitatorVerify(payload, reqs);
-        if (!v.isValid) {
-          const pr = await paymentRequired(v.invalidReason);
+        const all = await paymentRequirements();
+        const scheme = payload?.accepted?.scheme;
+        const reqs = all.find((r) => r.scheme === scheme);
+        const reject = async (reason) => {
+          const pr = await paymentRequired(reason);
           return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(pr) });
-        }
-        usedJobs.add(String(payload.payload.jobId));
+        };
+        if (!reqs) return reject(`unsupported scheme ${scheme}`);
         const c = contracts();
+        let jobId, settle;
+        if (scheme === "exact") {
+          // verify -> settle (opens the escrow job; the deliverable references its jobId) -> resource -> submit
+          const v = await verifyExact(payload, reqs);
+          if (!v.isValid) return reject(v.invalidReason);
+          const st = await settleExact(payload, reqs).catch((e) => ({ success: false, errorReason: `settle failed: ${e.shortMessage ?? e.message}` }));
+          if (!st.success) return reject(st.errorReason);
+          jobId = st.jobId;
+          settle = { success: true, transaction: st.transaction, network: st.network, payer: st.payer, amount: reqs.amount };
+        } else {
+          const v = await facilitatorVerify(payload, reqs);
+          if (!v.isValid) return reject(v.invalidReason);
+          usedJobs.add(String(payload.payload.jobId));
+          jobId = BigInt(payload.payload.jobId);
+          settle = { success: true, transaction: payload.payload.txHash, network: `eip155:${LOCAL_CHAIN_ID}`, payer: v.payer, amount: reqs.amount };
+        }
         // Deliver, then submit the deliverable hash on chain as provider.
-        const content = { resource: "agentcoin-demo", jobId: String(payload.payload.jobId), payload: { n: Number(payload.payload.jobId), servedAt: new Date().toISOString() } };
+        const content = { resource: "agentcoin-demo", jobId: String(jobId), payload: { n: Number(jobId), servedAt: new Date().toISOString() } };
         const deliverableHash = keccak256(toBytes(jcs(content)));
-        const sub = await send(provider, c.escrow, "submit", [BigInt(payload.payload.jobId), deliverableHash]);
-        const settle = { success: true, transaction: payload.payload.txHash, network: `eip155:${LOCAL_CHAIN_ID}`, payer: v.payer, amount: reqs.amount, extensions: { agentcoin: { jobId: String(payload.payload.jobId), submitTx: sub.hash, deliverableHash, note: "funds held in escrow until evaluator verdict + challenge window" } } };
+        const sub = await send(provider, c.escrow, "submit", [jobId, deliverableHash]);
+        settle.extensions = { agentcoin: { scheme, jobId: String(jobId), escrowContract: c.escrow.address, submitTx: sub.hash, deliverableHash, note: "funds held in escrow until evaluator verdict + challenge window" } };
         return json(res, 200, { ...content, deliverableHash }, { "PAYMENT-RESPONSE": b64(settle) });
       }
 
@@ -207,5 +330,5 @@ export function createServer() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   await assertChain();
-  createServer().listen(PORT, "127.0.0.1", () => console.log(JSON.stringify({ listening: `http://127.0.0.1:${PORT}`, price: PRICE.toString(), payTo: provider.account.address, evaluator: EVALUATOR })));
+  createServer().listen(PORT, "127.0.0.1", () => console.log(JSON.stringify({ listening: `http://127.0.0.1:${PORT}`, price: PRICE.toString(), provider: provider.account.address, evaluator: EVALUATOR })));
 }

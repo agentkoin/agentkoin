@@ -89,8 +89,8 @@
   ],
   "signatures": [
     {
-      "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6MzEzMzc6MHhmMWIyN2I1QmQ2NTlEOUJmYjQ4MzU3NzdFNjRCOEY4ZTVDM2VDZjY4I3NlY3AyNTZrMSJ9",
-      "signature": "eAWqx-P5RC8Cql2c9lQbP-RCMlWJ25h1vHS9IdEkQj0z5TU29l4z5y6Dt4_FHK2a3Qe3lxDzCIKrX6LBNselKQ",
+      "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6MzEzMzc6MHhmMWIyN2I1QmQ2NTlEOUJmYjQ4MzU3NzdFNjRCOEY4ZTVDM2VDZjY4I3NlY3AyNTZrMSIsImprdSI6Imh0dHA6Ly8xMjcuMC4wLjE6NDAyMC8ud2VsbC1rbm93bi9qd2tzLmpzb24ifQ",
+      "signature": "8q1uyDNWOnooiIOs2jmUce0zog_UijRrvr5Y3_kektJzpit4LEF2TsN8_F5aaeN_YIk5BUPpMDch6neC5S5_xQ",
       "header": {
         "jwk": {
           "kty": "EC",

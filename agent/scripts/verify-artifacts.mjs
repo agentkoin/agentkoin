@@ -18,10 +18,13 @@ const docs = args.length
       ["trust-manifest.json", load(path.join(dir, "trust-manifest.json"))],
     ];
 
+// The card's jku points at the local server, which may not be running yet; use the JWKS file written next to it.
+const jwksPath = path.join(dir, "jwks.json");
+const localJwks = (() => { try { return load(jwksPath); } catch { return undefined; } })();
 let ok = true;
 const signers = new Set();
 for (const [name, doc] of docs) {
-  const r = await verifyDocument(doc);
+  const r = await verifyDocument(doc, { jwks: localJwks });
   ok &&= r.valid;
   signers.add(r.signer);
   console.log(`${r.valid ? "VALID  " : "INVALID"} ${name} (${r.kind}) signer=${r.signer}`);
@@ -32,7 +35,7 @@ for (const [name, doc] of docs) {
     if (t.document) t.document.description += " ";
     else if (t.fees) t.fees.feeBps = 0;
     else t.description += " ";
-    const rt = await verifyDocument(t);
+    const rt = await verifyDocument(t, { jwks: localJwks });
     console.log(`   tampered copy -> ${rt.valid ? "VALID (unexpected)" : "INVALID (expected)"}`);
     if (rt.valid) ok = false;
   }

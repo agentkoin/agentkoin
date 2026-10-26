@@ -41,7 +41,22 @@ async function checkAttestation(a, checks, prefix = "") {
   return sig.signer;
 }
 
-export async function verifyDocument(doc, { expectedSigner } = {}) {
+// Fetches the card's jku only when it is a loopback URL (LOCAL ONLY). Returns null otherwise or on failure.
+async function fetchLocalJwks(card) {
+  try {
+    const h = JSON.parse(Buffer.from(card.signatures?.[0]?.protected ?? "", "base64url").toString("utf8"));
+    if (!h.jku) return undefined;
+    const u = new URL(h.jku);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)) return null;
+    const res = await fetch(u, { signal: AbortSignal.timeout(2000) });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyDocument(doc, opts = {}) {
+  const { expectedSigner } = opts;
   const kind = detectKind(doc);
   const checks = [];
   const c = contracts();
@@ -69,6 +84,16 @@ export async function verifyDocument(doc, { expectedSigner } = {}) {
     const cur = await read(c.escrow, "currentConfigVersion");
     checks.push({ check: "escrowConfig is current (informational)", pass: true, detail: Number(cur) === doc.escrowConfig.version ? "current" : `chain current version ${cur}` });
     checks.push({ check: "fees.feeBps == escrowConfig.feeBps", pass: String(doc.fees.feeBps) === String(doc.escrowConfig.feeBps), detail: String(doc.fees.feeBps) });
+    if (doc.fees.evaluatorFeeBps !== undefined) checks.push({ check: "fees.evaluatorFeeBps == escrowConfig.evaluatorFeeBps", pass: String(doc.fees.evaluatorFeeBps) === String(doc.escrowConfig.evaluatorFeeBps), detail: String(doc.fees.evaluatorFeeBps) });
+    if (doc.adapterConfig && doc.contracts?.evaluatorAdapter) {
+      const acfg = await publicClient.readContract({ ...c.adapter, address: doc.contracts.evaluatorAdapter.address, functionName: "config", args: [doc.adapterConfig.version] }).catch(() => null);
+      const am = acfg ? Object.entries(acfg).filter(([k, v]) => String(v) !== String(doc.adapterConfig[k])).map(([k]) => k) : ["unreadable"];
+      checks.push({ check: `adapterConfig v${doc.adapterConfig.version}`, pass: am.length === 0, detail: am.length ? `mismatch: ${am.join(",")}` : "matches chain" });
+    }
+    if (doc.fees.arbitrationFee !== undefined) {
+      const fee = await publicClient.readContract({ ...c.arbitrator, address: doc.contracts.arbitrator.address, functionName: "arbitrationFee", args: [doc.contracts.escrow.address, 0n] }).catch(() => null);
+      checks.push({ check: "fees.arbitrationFee == arbitrator.arbitrationFee (at latest)", pass: fee !== null && String(fee) === String(doc.fees.arbitrationFee), detail: `chain ${fee}` });
+    }
     const [, , idAddr] = doc.agent.agentRegistry.split(":");
     const owner = await publicClient.readContract({ ...c.identity, address: idAddr, functionName: "ownerOf", args: [BigInt(doc.agent.agentId)] }).catch(() => null);
     checks.push({ check: "ERC-8004 agentId owner == issuer", pass: eq(owner, doc.issuer), detail: `owner ${owner}` });
@@ -82,9 +107,11 @@ export async function verifyDocument(doc, { expectedSigner } = {}) {
       checks.push({ check: `attestation[${i}] signer == issuer`, pass: eq(s2, doc.issuer), detail: s2 });
     }
   } else if (kind === "a2a-agent-card") {
-    const r = await verifyAgentCard(doc);
+    const jwks = opts.jwks ?? (await fetchLocalJwks(doc));
+    const r = await verifyAgentCard(doc, { jwks });
     signer = r.signerAddress;
     checks.push({ check: "jws signature (ES256K over RFC8785 card)", pass: r.valid, detail: r.valid ? `kid ${r.kid}` : r.reason });
+    if (r.jku) checks.push({ check: "jku JWKS contains kid with same key", pass: r.valid && r.jkuChecked === true, detail: r.jkuChecked ? r.jku : `JWKS not retrieved from ${r.jku}${jwks === null ? " (non-loopback URL not fetched: local only)" : ""}` });
     if (r.valid) checks.push({ check: "kid did:pkh matches jwk address", pass: eq(r.kid.split(":")[4]?.split("#")[0], r.signerAddress), detail: r.signerAddress });
   } else if (kind === "erc8004-registration") {
     // { document: <registration JSON>, signature: <eip191 sidecar> }

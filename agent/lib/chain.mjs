@@ -9,7 +9,8 @@ export const anvil = defineChain({
   rpcUrls: { default: { http: [RPC_URL] } },
 });
 
-export const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL) });
+// cacheTime 0: getBlockNumber must not return a cached (stale) head; indexer toBlock depends on it.
+export const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL), cacheTime: 0 });
 
 export async function assertChain() {
   const id = await publicClient.getChainId();
@@ -31,6 +32,9 @@ export function contracts() {
     usdc: { address: d.usdc, abi: ABI.usdc },
     arbitrator: { address: d.arbitrator, abi: ABI.arbitrator },
     identity: { address: d.identityRegistry, abi: ABI.identity },
+    adapter: { address: d.adapter, abi: ABI.adapter },
+    kernel: { address: d.externalKernel, abi: ABI.kernel },
+    routeFactory: { address: d.depositRouteFactory, abi: ABI.routeFactory },
   };
 }
 

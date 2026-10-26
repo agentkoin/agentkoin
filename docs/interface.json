@@ -212,6 +212,21 @@
           ]
         },
         {
+          "name": "createAndFundFor",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address client",
+            "address provider",
+            "address evaluator",
+            "uint256 amount",
+            "uint64 deadline",
+            "bytes32 specHash"
+          ],
+          "outputs": [
+            "uint256 jobId"
+          ]
+        },
+        {
           "name": "createJob",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -319,8 +334,10 @@
           ],
           "outputs": [
             "uint256 feeAtFullPayout",
+            "uint256 evaluatorFeeAtFullPayout",
             "uint256 providerNetAtFullPayout",
             "uint256 challengeBond",
+            "uint256 arbitrationFee",
             "bool instantEligible",
             "uint32 configVersion"
           ]
@@ -444,6 +461,24 @@
       ],
       "events": [
         {
+          "name": "ArbitrationFeePaid",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
+            "address indexed arbitrator",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "ArbitrationFeeReimbursed",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
+            "address indexed from",
+            "uint256 amount"
+          ]
+        },
+        {
           "name": "ArbitratorSet",
           "inputs": [
             "address arbitrator"
@@ -481,6 +516,14 @@
           "name": "DisputeTimedOut",
           "inputs": [
             "uint256 indexed jobId"
+          ]
+        },
+        {
+          "name": "EvaluatorFeePaid",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed evaluator",
+            "uint256 amount"
           ]
         },
         {
@@ -710,6 +753,14 @@
           ]
         },
         {
+          "name": "cancelSlasher",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address slasher"
+          ],
+          "outputs": []
+        },
+        {
           "name": "config",
           "stateMutability": "view",
           "inputs": [],
@@ -726,6 +777,14 @@
           "outputs": [
             "tuple"
           ]
+        },
+        {
+          "name": "executeSlasher",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address slasher"
+          ],
+          "outputs": []
         },
         {
           "name": "isActive",
@@ -782,6 +841,39 @@
           ]
         },
         {
+          "name": "pendingSlasher",
+          "stateMutability": "view",
+          "inputs": [
+            "address "
+          ],
+          "outputs": [
+            "bool allowed",
+            "uint64 eta"
+          ]
+        },
+        {
+          "name": "proposeSlasher",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address slasher",
+            "bool allowed"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "reimburse",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address evaluator",
+            "uint256 jobId",
+            "uint256 amount",
+            "address to"
+          ],
+          "outputs": [
+            "uint256 paid"
+          ]
+        },
+        {
           "name": "releaseExposure",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -812,15 +904,6 @@
           "outputs": []
         },
         {
-          "name": "setSlasher",
-          "stateMutability": "nonpayable",
-          "inputs": [
-            "address slasher",
-            "bool allowed"
-          ],
-          "outputs": []
-        },
-        {
           "name": "slash",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -832,6 +915,14 @@
           ],
           "outputs": [
             "uint256 slashed"
+          ]
+        },
+        {
+          "name": "slasherTimelock",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint64"
           ]
         },
         {
@@ -919,6 +1010,16 @@
           ]
         },
         {
+          "name": "Reimbursed",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 indexed jobId",
+            "address indexed to",
+            "uint256 amount",
+            "address slasher"
+          ]
+        },
+        {
           "name": "Slashed",
           "inputs": [
             "address indexed evaluator",
@@ -927,7 +1028,22 @@
             "uint256 amount",
             "address harmedParty",
             "uint256 toHarmedParty",
-            "uint256 toTreasury"
+            "uint256 toTreasury",
+            "address slasher"
+          ]
+        },
+        {
+          "name": "SlasherChangeCancelled",
+          "inputs": [
+            "address indexed slasher"
+          ]
+        },
+        {
+          "name": "SlasherChangeProposed",
+          "inputs": [
+            "address indexed slasher",
+            "bool allowed",
+            "uint64 eta"
           ]
         },
         {
@@ -967,12 +1083,14 @@
         "ExposureCapExceeded(uint256,uint256)",
         "HasOpenJobs(uint32)",
         "InvalidConfig()",
+        "NoPendingChange()",
         "NotSlasher()",
         "NotUnbonding()",
         "OwnableInvalidOwner(address)",
         "OwnableUnauthorizedAccount(address)",
         "ReentrancyGuardReentrantCall()",
         "SafeERC20FailedOperation(address)",
+        "TimelockNotElapsed(uint64)",
         "UnbondingNotElapsed(uint64)",
         "ZeroAddress()",
         "ZeroAmount()"

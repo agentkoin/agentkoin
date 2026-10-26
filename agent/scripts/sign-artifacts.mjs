@@ -7,7 +7,7 @@ import { parseEventLogs } from "viem";
 import { assertChain, contracts, wallet, send, read } from "../lib/chain.mjs";
 import { AGENT_DIR, ANVIL_KEYS } from "../lib/config.mjs";
 import { operatorKey } from "../lib/keys.mjs";
-import { URLS, buildRegistration, buildAgentCard, buildTrustManifest, signCard } from "../lib/artifacts.mjs";
+import { URLS, buildRegistration, buildAgentCard, buildTrustManifest, signCard, buildJwks } from "../lib/artifacts.mjs";
 import { signEip191 } from "../lib/sign.mjs";
 
 await assertChain();
@@ -37,10 +37,11 @@ write("agent-registration.sig.json", { document: "agent-registration.json", sign
 // 3. A2A card.
 const card = await signCard(buildAgentCard(), operator);
 write("agent-card.json", card);
+write("jwks.json", buildJwks(operator)); // served at /.well-known/jwks.json (jku in the card's protected header)
 
 // 4. Trust manifest.
 const evaluator = privateKeyToAccount(ANVIL_KEYS.evaluator).address;
 const manifest = await buildTrustManifest({ operator, agentId, evaluators: [evaluator] });
 write("trust-manifest.json", manifest);
 
-console.log(JSON.stringify({ operator: operator.address, agentId: agentId.toString(), files: ["agent-registration.json", "agent-registration.sig.json", "agent-card.json", "trust-manifest.json"].map((f) => `agent/artifacts/${f}`) }, null, 2));
+console.log(JSON.stringify({ operator: operator.address, agentId: agentId.toString(), files: ["agent-registration.json", "agent-registration.sig.json", "agent-card.json", "jwks.json", "trust-manifest.json"].map((f) => `agent/artifacts/${f}`) }, null, 2));

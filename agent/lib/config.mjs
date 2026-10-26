@@ -35,11 +35,24 @@ export const ABI = {
   usdc: abiOf("MockUSDC.sol", "MockUSDC"),
   arbitrator: abiOf("MockArbitrator.sol", "MockArbitrator"),
   identity: abiOf("MockIdentityRegistry.sol", "MockIdentityRegistry"),
+  adapter: abiOf("ERC8183EvaluatorAdapter.sol", "ERC8183EvaluatorAdapter"),
+  kernel: abiOf("MockERC8183Kernel.sol", "MockERC8183Kernel"),
+  routeFactory: abiOf("EscrowDepositRoute.sol", "EscrowDepositRouteFactory"),
+  route: abiOf("EscrowDepositRoute.sol", "EscrowDepositRoute"),
 };
 
 // Enum orderings mirror src/JobEscrow.sol.
 export const STATES = ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"];
 export const OUTCOMES = ["None", "Complete", "Reject", "Partial"];
+// Mirror src/ERC8183EvaluatorAdapter.sol and src/interfaces/IERC8183.sol.
+export const ADAPTER_STATES = ["None", "Proposed", "Active", "Held", "Disputed", "Executed", "KernelCallFailed", "Withdrawn"];
+export const KERNEL_STATES = ["Open", "Funded", "Submitted", "Completed", "Rejected", "Expired"];
+
+// A-6: open_job returns unsigned transactions unless this flag is set (local demo only).
+export const DEMO_SIGN = process.env.AGENTCOIN_DEMO_SIGN === "1";
+
+// EIP-712 domain of src/mocks/MockUSDC.sol (EIP-3009). Real USDC on Base uses name "USD Coin", version "2".
+export const TOKEN_EIP712 = { name: "Mock USDC (test only)", version: "2" };
 
 // Well-known public Anvil dev keys (deterministic mnemonic "test test ... junk"). Local only; never fund on a real network.
 export const ANVIL_KEYS = {
