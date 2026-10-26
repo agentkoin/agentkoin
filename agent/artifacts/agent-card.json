@@ -42,21 +42,6 @@
       ]
     },
     {
-      "id": "open_job",
-      "name": "Open job",
-      "description": "Create and fund an escrow job naming provider and evaluator. Returns jobId and tx hashes.",
-      "tags": [
-        "escrow",
-        "erc-8183"
-      ],
-      "inputModes": [
-        "application/json"
-      ],
-      "outputModes": [
-        "application/json"
-      ]
-    },
-    {
       "id": "get_job_status",
       "name": "Job status",
       "description": "Job state, outcome, deadlines and event tx hashes for a jobId.",
@@ -105,7 +90,7 @@
   "signatures": [
     {
       "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6MzEzMzc6MHhmMWIyN2I1QmQ2NTlEOUJmYjQ4MzU3NzdFNjRCOEY4ZTVDM2VDZjY4I3NlY3AyNTZrMSJ9",
-      "signature": "ruOKWMRA3oz4P-UF7Kaorhsu6Co6luAm-ZUQK5_w9DQof9DkmggUYLZpT39c7L8S5WeuS0d6S9V1rrZLft699Q",
+      "signature": "eAWqx-P5RC8Cql2c9lQbP-RCMlWJ25h1vHS9IdEkQj0z5TU29l4z5y6Dt4_FHK2a3Qe3lxDzCIKrX6LBNselKQ",
       "header": {
         "jwk": {
           "kty": "EC",

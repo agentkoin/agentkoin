@@ -8,8 +8,8 @@
   },
   "chainId": 31337,
   "network": "eip155:31337",
-  "issuedAt": "2026-10-26T14:13:11.091Z",
-  "snapshotBlock": "8",
+  "issuedAt": "2026-10-26T14:20:04.940Z",
+  "snapshotBlock": "7",
   "contracts": {
     "escrow": {
       "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
@@ -75,7 +75,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "0",
-      "snapshotBlock": "8"
+      "snapshotBlock": "7"
     }
   ],
   "sla": {
@@ -89,7 +89,7 @@
     },
     {
       "path": "docs/ASSUMPTIONS.md",
-      "sha256": "0x92e9ffa152a99a716c2c5edccb7afe33e35f580ec9aefb1443ccd98bc0f6882c"
+      "sha256": "0x0fdb9810a8e312a98c1fe573838ee48ead729680855770c3ef0c7e822c1d8cfe"
     }
   ],
   "audits": [],
@@ -100,7 +100,7 @@
       "type": "evaluator-stake",
       "subject": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "contract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "stake": "200000000",
         "active": true,
@@ -111,8 +111,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x18dd55dc7c46c95003e87a55f6ceeabe61e41dff91e2d4e8076b6fa47e37ffc2",
-        "value": "0x7c8425455844eb379b179b25e7fba477d9e2e00c17ff217877ac1bf231a44b9e6d2cb75b6f4b448e4b81555c5e88f6bf983795cdbd883187cd680da22b5f06601b"
+        "signedDigest": "0x90b204221ca3dbf1cc563503777fa1e0b161de7265536de785030012dd7093a8",
+        "value": "0x760898d660c459bffcfa8eb003e18e8ed3cbe4a11c4ede814e9c4e969e1dd52a14fc180ef507f997ca8cbd3fb297e0ccc451f5ca7b1707964be18c866b887ccd1c"
       }
     },
     {
@@ -120,7 +120,7 @@
       "chainId": 31337,
       "type": "contract-code",
       "subject": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "name": "escrow",
         "codeHash": "0x42a850ee572ff07b2cd278dbc2938454c4174f62eec7b60d6bc33d5b770016cf"
@@ -130,8 +130,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xf6940508c88c5a91b8bdc41e156ed6cd35de66dd3955a20bfa600e5bce4b5b49",
-        "value": "0xd715eba2d14fdae2d77f2b925675ae913edcd70ad3976ca8d7a6335de5b09d7c44da6988ebfb3187b38634bc81c61f45d025a1a8ca23414150cd814f317ce99d1b"
+        "signedDigest": "0x039a55e6316c5e59daf20362964efff19ee1d361ad5d807678f1fd313ae1e54c",
+        "value": "0x2f8c2651dba41cc1fd4b508c13f34210195a16585ee1a9b0d95d04fc317589453313bb480cd080a54bd9edd04240548b89ad915e55aca331aa21e4589e1211f11b"
       }
     },
     {
@@ -139,7 +139,7 @@
       "chainId": 31337,
       "type": "contract-code",
       "subject": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0x7d656f2a146d3c0ebbfd48d32e712ee8107676f04b59751639d7a5bacd3247f2"
@@ -149,8 +149,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x01f221a9b9f122a0d88d8e345e6c31b199926169d3469d6fd33608cb69971df6",
-        "value": "0x99ceee4e8671e6bd4ef384ec96ac197cbc39dfe50750c7538e4d851442febf4324431b9d81879f3277633c5d41d83a500324dcc9ce8a15016ab4d3444f29982a1c"
+        "signedDigest": "0x22eda40c8e090dc31244d78387bbae3d33cd0b9127542c4c5d42a65cef1f6d45",
+        "value": "0x14890473cd77bb5ba6ee81c060dacbfd85a83a0601611aa3d568bb233885046013e450dbede32e98f6c4ba3df54ae5312ac1000d715bfaab3d5e4dc3aab4ec7e1b"
       }
     },
     {
@@ -158,7 +158,7 @@
       "chainId": 31337,
       "type": "contract-code",
       "subject": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "name": "token",
         "codeHash": "0x5d8b32385c075f75e45af6061ead73f2f30b10bbd42ada78bbbf0ef0b1fd9b17"
@@ -168,8 +168,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x5b58d7fb23028091e634d5d3b23016eb9e26715977eeab839dfb88fd0ef5416b",
-        "value": "0x2baa4877b495fff38b5e462c2d0738ca57e688f05d37fba9344c6a68e62ff9bd4b73ad8a1b548396be1ad5ac376468b05a2c4f6f70705945320b3d7f59e56d651c"
+        "signedDigest": "0x6644aa1851f0b2fd42fe0537b4370980a607393424d8940c7eb7854fd19697e3",
+        "value": "0x940b9ccb75ab5e736df411022098ca1d4b32d69969ed023aa913712291a0bedd2dcf3d6a44b27bccfe9612d4217e4e6855296d2b35039420c64306e0606b7beb1b"
       }
     },
     {
@@ -177,7 +177,7 @@
       "chainId": 31337,
       "type": "contract-code",
       "subject": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "name": "arbitrator",
         "codeHash": "0x99444cab296d45bf1abe1884b343493aafba1f7830ccb0aa11ab4df57e7ee377"
@@ -187,8 +187,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xdfccf00d583822d7fe7570413734baede6efc95be253932c77b0e753216b0386",
-        "value": "0x7ef95bdf9560ee079d66f08bdf5bfac8bf19bde5a719d4bc83896a80bd27a2553d73caa301bde63603f669678c2e00e4f6c25a06f85a66690c8d7230718dd82a1b"
+        "signedDigest": "0x50051b9b1dd30f9283284ccd550ef82dff414f5d0f89798436024c7cb13b2d2b",
+        "value": "0x8c45ad5f54170226351f0827f943a9eb31b2b0d1710fb4bcdf940864b64ea538620bf23cbff86e59c5f33d68c9891505b43ddaf2eab970c5a350f39c54fc7a521c"
       }
     },
     {
@@ -196,7 +196,7 @@
       "chainId": 31337,
       "type": "contract-code",
       "subject": "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
-      "blockNumber": "8",
+      "blockNumber": "7",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0x5fdae579efaa82c5039fcd9116877a687e1badbca2b074217c0218aaa3ad937a"
@@ -206,8 +206,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xa927a63178a801174a3ac56c55a9649a6aac187e63613c6262daab98d7b12b5f",
-        "value": "0x8399b53f8ab9a740fbf0432613844e23bf6408e3744067993c0b6482e65e66cf33cff673495a09e635b74509dd7eb1abe13928986098cbfff6f3acb97e60f5641b"
+        "signedDigest": "0xfb551807425aeb54ecd14ddbe708907b28cee830dab7b417b3e1a7800e2192db",
+        "value": "0x8ec441bb8fb40d93486ff08056d3daccca122f84eb3b27c20d2d8cc966d2c5e32cd5bbf7ae162f30657da671de2a343cda9dfb27afac9e51170f6d839acacbd31b"
       }
     }
   ],
@@ -228,7 +228,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x063f6f7fdb6e726709ce15e78c8049f2f8796bdb659093c3773034401808d820",
-    "value": "0xb646adc51d091d3bbfd22e0fa22431c82c7b09f6dabea824cc3ccbdda18870ea69a62c191d73de267ee165af19b5fba07fb7d16041ba85de788c9ec12de38d961b"
+    "signedDigest": "0x596b5e6cde45759633bb166c40dc19bb21c703cceff88fcd6886d29a2a921ef0",
+    "value": "0x84c9cacb7ecf7f54afec018e631c1e0d8af2d7d0dd518910ad42434856ad483d7d4adf1dbd267d144b9ff3ae84ec1f2a93b865ea2d961fddc11a6d80ac20f4f31c"
   }
 }

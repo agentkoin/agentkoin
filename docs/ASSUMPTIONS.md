@@ -126,6 +126,57 @@ Entries marked **OPEN QUESTION** are choices the spec does not settle; they need
 - **P-2** No ERC-8004 Reputation Registry writes in v0 (the ERC-8183 extension recommends them). This is
   deferred because it needs a deployed 8004 registry. It is local-only and stubbable later.
 
+## Agent-facing interface (milestone 2)
+
+Agent-side parameters are all set through environment variables. The defaults are in `agent/lib/config.mjs` and `agent/x402/server.mjs`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RPC_URL` | `http://127.0.0.1:8545` | must be a loopback address (enforced); chainId must be 31337 (enforced) |
+| `AGENTCOIN_BASE_URL` | `http://127.0.0.1:4020` | base URL written into the artifacts and served by the x402 server |
+| `X402_PORT` | port of the base URL | HTTP listen port, bound to 127.0.0.1 |
+| `DEMO_PRICE` | `2000000` (2 USDC) | price of the paid demo resource; above instantThreshold, so it takes the evaluator path |
+| `DEMO_DEADLINE_SECONDS` | `3600` | submission deadline the 402 response advertises |
+| `AGENTCOIN_CLIENT_KEY` | Anvil key #1 | key MCP `open_job` signs with |
+| `AGENTCOIN_PROVIDER_KEY` | Anvil key #2 | key the x402 server uses to `submit` deliverables |
+| `AGENTCOIN_EVALUATOR` | Anvil account #3 | evaluator named in 402 responses |
+
+- **A-1 OPEN QUESTION: x402 payment scheme.** x402 `exact` on EVM needs EIP-3009
+  `transferWithAuthorization`. That pays `payTo` directly, so it bypasses escrow. MockUSDC does not implement EIP-3009.
+  The prototype uses a non-standard scheme, `agentcoin-escrow`: the buyer funds an escrow job
+  (provider = `payTo`) and sends `{jobId, txHash}` in `PAYMENT-SIGNATURE`. A mock in-process facilitator checks
+  the job on chain: Funded, provider, evaluator, amount and specHash. It also rejects replay. Still to decide: register a
+  real x402 scheme, or use `exact` plus a payTo that is a per-job escrow-deposit contract (the ERC-8183
+  "x402 compatibility" route via ERC-2771/permit). The x402 message shapes (v2 `PaymentRequired`, `accepts[]`,
+  `PAYMENT-REQUIRED`/`PAYMENT-SIGNATURE`/`PAYMENT-RESPONSE` headers, `extensions.bazaar`, `/discovery/resources`)
+  follow x402 v2.
+- **A-2** The SPEC §5 402 fields `price, escrowContract, evaluator, evaluatorStake, instantThreshold, feeBps,
+  trustManifestUrl` sit in `accepts[0].extra`, the x402 slot for scheme-specific data. `asset` and `payTo`
+  are core fields. `price` duplicates `amount` so that the spec field name exists.
+- **A-3 OPEN QUESTION: trust-manifest signature.** SPEC allows EIP-191 or EIP-712. We chose EIP-191 `personal_sign` over
+  `keccak256(RFC 8785 JSON without "signature")`. EIP-712 would need a typed schema for nested arrays. Each entry
+  in `attestations[]` is its own EIP-191-signed claim (`evaluator-stake` at a block, `contract-code` hash). There is no EAS dependency.
+- **A-4** A2A card signing follows A2A v1.0 §8.4: JWS over the RFC 8785 card with `signatures` excluded. We use alg `ES256K`
+  (RFC 8812, secp256k1), so the same throwaway key signs every artifact. The public JWK is carried
+  in the unprotected `header.jwk`. `kid` = `did:pkh:eip155:31337:<address>#secp256k1`. The verifier checks that the JWK hashes
+  to that address. **OPEN QUESTION**: publish a JWKS (`jku`) instead of an inline JWK, and decide whether A2A consumers
+  that only implement ES256/RS256 need to be supported.
+- **A-5 OPEN QUESTION: signing the ERC-8004 registration.** ERC-8004 defines no signature on the registration file. Its binding
+  is the on-chain `tokenURI` owned by the agent. We add a sidecar `agent-registration.sig.json` (EIP-191, same
+  scheme as the manifest). The verifier also checks `ownerOf(agentId) == signer` on the local
+  `MockIdentityRegistry`, a minimal ERC-8004 subset (`register`, `setAgentURI`, `tokenURI`) that is not the 8004 singleton.
+- **A-6** The MCP server uses stdio transport. `outputSchema` is strict (no extra properties), and the SDK client validates
+  `structuredContent` against it. `open_job` is the only tool that writes. It signs with the server's configured
+  client key, which is a local-demo simplification. **OPEN QUESTION**: whether production should return unsigned calldata for
+  the caller's wallet to sign instead.
+- **A-7** The A2A HTTP+JSON endpoint (`POST /a2a/v1/message:send`) accepts one data part `{skill, input}`
+  and answers with a `ROLE_AGENT` message holding a data part. Only the 4 read skills are offered there,
+  and `open_job` is MCP-only. Tasks, streaming and push are not implemented, and the card says
+  `streaming:false, pushNotifications:false`.
+- **A-8** The reputation indexer rescans escrow and registry logs from `deployBlock` on every call. There is no cache. That is fine
+  for Anvil but needs a persistent index for real chains.
+- **A-9** `sla.quoteP95Ms` is `null` (not measured) rather than an estimate.
+
 ## Out of scope / not built
 - ERC-2771 meta-transactions and ERC-2612 permit (ERC-8183 recommends them for x402 compatibility).
 - Hooks (ERC-8183 optional).

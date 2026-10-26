@@ -69,7 +69,7 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     instantThreshold: s(cfg.instantThreshold),
     instantBondCoverBps: Number(cfg.instantBondCoverBps),
     instantEligible,
-    requiredProviderBondForInstant: s(a <= cfg.instantThreshold ? (a * BigInt(cfg.instantBondCoverBps)) / BPS : 0n),
+    requiredProviderBondForInstant: a <= cfg.instantThreshold ? s((a * BigInt(cfg.instantBondCoverBps)) / BPS) : null,
     evalWindowSeconds: Number(cfg.evalWindow),
     challengeWindowSeconds: Number(cfg.challengeWindow),
     configVersion: Number(configVersion),

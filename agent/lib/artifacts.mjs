@@ -124,7 +124,6 @@ export function buildAgentCard() {
     defaultOutputModes: ["application/json"],
     skills: [
       skill("quote", "Quote", "Fee, challenge bond, instant-release eligibility and evaluator capacity for an amount. USDC 6-decimal integer strings.", ["escrow", "quote", "usdc"]),
-      skill("open_job", "Open job", "Create and fund an escrow job naming provider and evaluator. Returns jobId and tx hashes.", ["escrow", "erc-8183"]),
       skill("get_job_status", "Job status", "Job state, outcome, deadlines and event tx hashes for a jobId.", ["escrow", "status"]),
       skill("get_evaluator_reputation", "Evaluator reputation", "Raw counts (verdicts, disputes lost, missed verdicts, slashes), stake and volume with tx-hash evidence.", ["reputation", "evaluator"]),
       skill("verify_attestation", "Verify attestation", "Check signature and on-chain claims of a trust manifest, attestation, agent card or registration.", ["verification", "attestation"]),

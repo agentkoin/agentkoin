@@ -1,0 +1,1042 @@
+{
+  "v": "agentcoin-interface/0.1",
+  "spec": "specs/SPEC-v0.md",
+  "units": {
+    "token": "USDC base units, 6 decimals",
+    "bps": "basis points, 10000 = 100%",
+    "time": "seconds (unix)"
+  },
+  "states": [
+    "None",
+    "Open",
+    "Funded",
+    "Submitted",
+    "Completed",
+    "Rejected",
+    "Partial",
+    "Disputed",
+    "Settled",
+    "Expired",
+    "Cancelled"
+  ],
+  "outcomes": [
+    "None",
+    "Complete",
+    "Reject",
+    "Partial"
+  ],
+  "transitions": [
+    {
+      "from": "None",
+      "to": "Open",
+      "fn": "createJob",
+      "by": "client"
+    },
+    {
+      "from": "None",
+      "to": "Funded",
+      "fn": "createAndFund",
+      "by": "client"
+    },
+    {
+      "from": "Open",
+      "to": "Funded",
+      "fn": "fund",
+      "by": "client"
+    },
+    {
+      "from": "Open",
+      "to": "Cancelled",
+      "fn": "cancel",
+      "by": "client"
+    },
+    {
+      "from": "Funded",
+      "to": "Cancelled",
+      "fn": "cancel",
+      "by": "client",
+      "when": "not accepted"
+    },
+    {
+      "from": "Funded",
+      "to": "Expired",
+      "fn": "cancel|claimRefund",
+      "by": "client|anyone",
+      "when": "block.timestamp >= deadline"
+    },
+    {
+      "from": "Funded",
+      "to": "Submitted",
+      "fn": "submit",
+      "by": "provider",
+      "when": "before deadline, not instant-eligible"
+    },
+    {
+      "from": "Funded",
+      "to": "Completed",
+      "fn": "submit",
+      "by": "provider",
+      "when": "amount <= instantThreshold and providerBond*10000 >= amount*instantBondCoverBps (instant release)"
+    },
+    {
+      "from": "Submitted",
+      "to": "Completed|Rejected|Partial",
+      "fn": "verdict|complete|reject",
+      "by": "evaluator",
+      "when": "within evalWindow of submit"
+    },
+    {
+      "from": "Submitted",
+      "to": "Expired",
+      "fn": "timeoutRelease",
+      "by": "anyone",
+      "when": "evalWindow elapsed; evaluator slashed missedVerdictSlashBps of minStake; client refunded"
+    },
+    {
+      "from": "Completed|Rejected|Partial",
+      "to": "Disputed",
+      "fn": "challenge",
+      "by": "client|provider (client only if instant)",
+      "when": "within challengeWindow of verdict; bond = max(amount*challengeBondBps/10000, minChallengeBond)"
+    },
+    {
+      "from": "Completed|Rejected|Partial",
+      "to": "Settled",
+      "fn": "finalize",
+      "by": "anyone",
+      "when": "challengeWindow elapsed"
+    },
+    {
+      "from": "Disputed",
+      "to": "Settled",
+      "fn": "rule",
+      "by": "snapshotted arbitrator"
+    },
+    {
+      "from": "Disputed",
+      "to": "Settled",
+      "fn": "resolveStaleDispute",
+      "by": "anyone",
+      "when": "arbitrationTimeout elapsed; settles per verdict, challenge bond returned"
+    }
+  ],
+  "contracts": {
+    "JobEscrow": {
+      "functions": [
+        {
+          "name": "BPS",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint16"
+          ]
+        },
+        {
+          "name": "accept",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "acceptOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "arbitrator",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "cancel",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "challenge",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "bytes32 reasonHash"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "claimRefund",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "complete",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "bytes32 reason"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "config",
+          "stateMutability": "view",
+          "inputs": [
+            "uint32 version"
+          ],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "createAndFund",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address provider",
+            "address evaluator",
+            "uint256 amount",
+            "uint64 deadline",
+            "bytes32 specHash"
+          ],
+          "outputs": [
+            "uint256 jobId"
+          ]
+        },
+        {
+          "name": "createJob",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address provider",
+            "address evaluator",
+            "uint256 amount",
+            "uint64 deadline",
+            "bytes32 specHash"
+          ],
+          "outputs": [
+            "uint256 jobId"
+          ]
+        },
+        {
+          "name": "currentConfig",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "currentConfigVersion",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint32"
+          ]
+        },
+        {
+          "name": "finalize",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "fund",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "getDispute",
+          "stateMutability": "view",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "getJob",
+          "stateMutability": "view",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "jobCount",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "owner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "pendingOwner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "postProviderBond",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "uint256 amount"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "quote",
+          "stateMutability": "view",
+          "inputs": [
+            "uint256 amount",
+            "uint256 providerBond"
+          ],
+          "outputs": [
+            "uint256 feeAtFullPayout",
+            "uint256 providerNetAtFullPayout",
+            "uint256 challengeBond",
+            "bool instantEligible",
+            "uint32 configVersion"
+          ]
+        },
+        {
+          "name": "registry",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "reject",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "bytes32 reason"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "renounceOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "resolveStaleDispute",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "rule",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "uint16 payoutBps"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "setArbitrator",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address arbitrator_"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "setConfig",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "tuple config_"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "setTreasury",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address treasury_"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "submit",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "bytes32 deliverableHash"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "timeoutRelease",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "token",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "transferOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address newOwner"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "treasury",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "verdict",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 jobId",
+            "uint8 outcome",
+            "uint16 payoutBps",
+            "bytes32 reasonHash"
+          ],
+          "outputs": []
+        }
+      ],
+      "events": [
+        {
+          "name": "ArbitratorSet",
+          "inputs": [
+            "address arbitrator"
+          ]
+        },
+        {
+          "name": "ChallengeBondDistributed",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
+            "uint256 toChallenger",
+            "uint256 toCounterparty",
+            "uint256 toTreasury"
+          ]
+        },
+        {
+          "name": "Challenged",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
+            "address indexed arbitrator",
+            "uint256 bond",
+            "uint256 disputeId",
+            "bytes32 reasonHash"
+          ]
+        },
+        {
+          "name": "ConfigUpdated",
+          "inputs": [
+            "uint32 indexed version",
+            "tuple config"
+          ]
+        },
+        {
+          "name": "DisputeTimedOut",
+          "inputs": [
+            "uint256 indexed jobId"
+          ]
+        },
+        {
+          "name": "InstantReleased",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "uint256 net",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "JobAccepted",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider"
+          ]
+        },
+        {
+          "name": "JobCancelled",
+          "inputs": [
+            "uint256 indexed jobId"
+          ]
+        },
+        {
+          "name": "JobCreated",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed client",
+            "address indexed provider",
+            "address evaluator",
+            "uint256 amount",
+            "uint64 deadline",
+            "bytes32 specHash",
+            "uint32 configVersion"
+          ]
+        },
+        {
+          "name": "JobExpired",
+          "inputs": [
+            "uint256 indexed jobId"
+          ]
+        },
+        {
+          "name": "JobFunded",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed client",
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "JobSubmitted",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "bytes32 deliverableHash"
+          ]
+        },
+        {
+          "name": "OwnershipTransferStarted",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
+        {
+          "name": "OwnershipTransferred",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
+        {
+          "name": "PaymentReleased",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "uint256 net",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "ProviderBondPosted",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "uint256 amount",
+            "uint256 totalBond"
+          ]
+        },
+        {
+          "name": "ProviderBondReturned",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "ProviderBondSlashed",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed provider",
+            "address indexed to",
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "Refunded",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed client",
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "Ruled",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed arbitrator",
+            "uint16 verdictPayoutBps",
+            "uint16 rulingPayoutBps",
+            "bool overturned"
+          ]
+        },
+        {
+          "name": "Settled",
+          "inputs": [
+            "uint256 indexed jobId",
+            "uint16 payoutBps"
+          ]
+        },
+        {
+          "name": "Slashed",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed evaluator",
+            "uint8 reason",
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "TreasurySet",
+          "inputs": [
+            "address treasury"
+          ]
+        },
+        {
+          "name": "Verdict",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed evaluator",
+            "uint8 outcome",
+            "uint16 payoutBps",
+            "bytes32 reasonHash"
+          ]
+        },
+        {
+          "name": "VerdictTimedOut",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed evaluator",
+            "uint256 slashed"
+          ]
+        }
+      ],
+      "errors": [
+        "ArbitrationTimeoutNotReached()",
+        "ChallengeWindowClosed()",
+        "ChallengeWindowOpen()",
+        "DeadlineInPast()",
+        "DeadlineNotReached()",
+        "DeadlinePassed()",
+        "EvalWindowClosed()",
+        "EvalWindowOpen()",
+        "EvaluatorNotActive(address)",
+        "InvalidConfig()",
+        "InvalidOutcome()",
+        "InvalidParty()",
+        "InvalidPayout()",
+        "JobNotFound(uint256)",
+        "NoArbitrator()",
+        "OwnableInvalidOwner(address)",
+        "OwnableUnauthorizedAccount(address)",
+        "ReentrancyGuardReentrantCall()",
+        "SafeERC20FailedOperation(address)",
+        "Unauthorized()",
+        "WrongState(uint8)",
+        "ZeroAddress()",
+        "ZeroAmount()",
+        "ZeroHash()"
+      ]
+    },
+    "EvaluatorRegistry": {
+      "functions": [
+        {
+          "name": "SLASH_MISSED_VERDICT",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint8"
+          ]
+        },
+        {
+          "name": "SLASH_OVERTURNED_VERDICT",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint8"
+          ]
+        },
+        {
+          "name": "acceptOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "availableExposure",
+          "stateMutability": "view",
+          "inputs": [
+            "address evaluator"
+          ],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "config",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "evaluatorInfo",
+          "stateMutability": "view",
+          "inputs": [
+            "address evaluator"
+          ],
+          "outputs": [
+            "tuple"
+          ]
+        },
+        {
+          "name": "isActive",
+          "stateMutability": "view",
+          "inputs": [
+            "address evaluator"
+          ],
+          "outputs": [
+            "bool"
+          ]
+        },
+        {
+          "name": "isSlasher",
+          "stateMutability": "view",
+          "inputs": [
+            "address "
+          ],
+          "outputs": [
+            "bool"
+          ]
+        },
+        {
+          "name": "lockExposure",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address evaluator",
+            "uint256 jobId",
+            "uint256 amount"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "minStake",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "owner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "pendingOwner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "releaseExposure",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address evaluator",
+            "uint256 jobId",
+            "uint256 amount"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "renounceOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "requestUnstake",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "setConfig",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "tuple config_"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "setSlasher",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address slasher",
+            "bool allowed"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "slash",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address evaluator",
+            "uint256 jobId",
+            "uint256 amount",
+            "address harmedParty",
+            "uint8 reason"
+          ],
+          "outputs": [
+            "uint256 slashed"
+          ]
+        },
+        {
+          "name": "stake",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 amount"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "stakeOf",
+          "stateMutability": "view",
+          "inputs": [
+            "address evaluator"
+          ],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "token",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "transferOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address newOwner"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "withdraw",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        }
+      ],
+      "events": [
+        {
+          "name": "ConfigUpdated",
+          "inputs": [
+            "uint256 minStake",
+            "uint64 unbondingPeriod",
+            "uint32 exposureMultiplier",
+            "uint16 slashHarmedShareBps",
+            "address treasury"
+          ]
+        },
+        {
+          "name": "ExposureLocked",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 indexed jobId",
+            "uint256 amount",
+            "uint256 totalExposure"
+          ]
+        },
+        {
+          "name": "ExposureReleased",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 indexed jobId",
+            "uint256 amount",
+            "uint256 totalExposure"
+          ]
+        },
+        {
+          "name": "OwnershipTransferStarted",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
+        {
+          "name": "OwnershipTransferred",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
+        {
+          "name": "Slashed",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 indexed jobId",
+            "uint8 indexed reason",
+            "uint256 amount",
+            "address harmedParty",
+            "uint256 toHarmedParty",
+            "uint256 toTreasury"
+          ]
+        },
+        {
+          "name": "SlasherSet",
+          "inputs": [
+            "address indexed slasher",
+            "bool allowed"
+          ]
+        },
+        {
+          "name": "Staked",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 amount",
+            "uint256 newStake"
+          ]
+        },
+        {
+          "name": "UnstakeRequested",
+          "inputs": [
+            "address indexed evaluator",
+            "uint64 unbondingEndsAt"
+          ]
+        },
+        {
+          "name": "Withdrawn",
+          "inputs": [
+            "address indexed evaluator",
+            "uint256 amount"
+          ]
+        }
+      ],
+      "errors": [
+        "AlreadyUnbonding()",
+        "BelowMinStake(uint256,uint256)",
+        "EvaluatorNotActive(address)",
+        "ExposureCapExceeded(uint256,uint256)",
+        "HasOpenJobs(uint32)",
+        "InvalidConfig()",
+        "NotSlasher()",
+        "NotUnbonding()",
+        "OwnableInvalidOwner(address)",
+        "OwnableUnauthorizedAccount(address)",
+        "ReentrancyGuardReentrantCall()",
+        "SafeERC20FailedOperation(address)",
+        "UnbondingNotElapsed(uint64)",
+        "ZeroAddress()",
+        "ZeroAmount()"
+      ]
+    },
+    "IArbitrator": {
+      "functions": [
+        {
+          "name": "requestRuling",
+          "inputs": [
+            "uint256 jobId",
+            "address challenger",
+            "uint16 verdictPayoutBps",
+            "bytes32 reasonHash"
+          ],
+          "outputs": [
+            "uint256 disputeId"
+          ]
+        }
+      ]
+    },
+    "IArbitrable": {
+      "functions": [
+        {
+          "name": "rule",
+          "inputs": [
+            "uint256 jobId",
+            "uint16 payoutBps"
+          ],
+          "outputs": []
+        }
+      ]
+    }
+  },
+  "defaults": {
+    "source": "script/Defaults.sol",
+    "table": "docs/ASSUMPTIONS.md"
+  },
+  "agentInterfaces": {
+    "mcp": {
+      "transport": "stdio",
+      "command": "node agent/mcp/server.mjs",
+      "tools": [
+        "quote",
+        "open_job",
+        "get_job_status",
+        "get_evaluator_reputation",
+        "verify_attestation"
+      ]
+    },
+    "http": {
+      "base": "http://127.0.0.1:4020",
+      "routes": [
+        "GET /v1/quote",
+        "GET /v1/demo/resource (x402)",
+        "GET /discovery/resources",
+        "GET /facilitator/supported",
+        "POST /a2a/v1/message:send",
+        "GET /.well-known/agent-card.json",
+        "GET /.well-known/agent-registration.json",
+        "GET /.well-known/agentcoin-trust.json",
+        "GET /schemas/trust-manifest-0.1.json",
+        "GET /docs/interface.json"
+      ]
+    }
+  }
+}
