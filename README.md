@@ -8,7 +8,8 @@ trust manifest).
 or published to any public network. The keys are public Anvil dev keys plus one generated throwaway operator key.
 
 The authoritative spec is `specs/SPEC-v0.md`. Design choices and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`.
-The machine-readable contract interface is `docs/interface.json`.
+The machine-readable contract interface is `docs/interface.json`. Trust assumptions, known risks and test coverage are in
+`docs/SECURITY-NOTES.md`; gas figures in `docs/GAS.md`.
 
 ## Architecture
 
@@ -41,16 +42,21 @@ Contracts (`src/`):
   Verdicts can be challenged within `challengeWindow`. A missed verdict (`timeoutRelease`) or an overturned verdict slashes
   the evaluator. Each job pins a versioned config, and there is no buyer-side bond.
   Fees: protocol `feeBps` (1%) and evaluator `evaluatorFeeBps` (0.5%) on the provider's gross when the verdict stands.
-  Challenges prepay the arbitrator's fee; the losing side reimburses it on a material ruling. Slash amounts use the
-  `minStake` pinned at fund.
+  A challenger pays bond + the arbitrator's quoted `arbitrationCost(jobId, amount)`; the contract holds both until the ruling
+  (cost to the arbitrator, reimbursed by the losing side if material). On a stale dispute both are refunded to the challenger.
+  Slash amounts use the `minStake` pinned at fund.
 - `ERC8183EvaluatorAdapter.sol` is a staked evaluator for **external** ERC-8183 kernels. The kernel names the adapter as
   `evaluator`, the client assigns a staked evaluator, who opts in. The verdict is held through the challenge window, then
   the adapter calls `complete` or `reject` (payoutBps ≥ `completeThresholdBps`, default 5000, completes; Partial is lossy).
+  Adapter windows: eval 24h, challenge 24h, arbitrationTimeout 7d. `assign`/`acceptAssignment` refuse kernel jobs with
+  `expiredAt < now + eval + challenge + arbitrationTimeout + expiryMargin(1h)` (781200 s by default; `quote` and MCP `quote` return
+  the required expiry). `closeKernelEnded` releases exposure if the kernel job ends before a submission was observed.
 - `EscrowDepositRoute.sol`: per-offer CREATE2 deposit addresses used as x402 `exact` `payTo`. `settle` pulls an EIP-3009
-  authorization and opens an escrow job with the payer as client.
+  authorization and opens an escrow job with the payer as client. Funds that reach a route outside `settle` can be swept to the
+  escrow treasury by anyone: `startSweep`, then `sweep` after `sweepDelay` (default 30d).
 - `EvaluatorRegistry.sol` handles stake, unbonding (still slashable during unbonding), the exposure cap (`stake × multiplier`), and the slash split between harmed party and treasury.
   Slashers are fixed at deploy; changes need a 48h timelock (`proposeSlasher` → `executeSlasher`).
-- `interfaces/IArbitrator.sol` defines the arbitrator interface (`arbitrationFee`, `requestRuling`); `interfaces/IERC8183.sol` the
+- `interfaces/IArbitrator.sol` defines the arbitrator interface (`arbitrationCost(jobId, amount)`, `requestRuling`); `interfaces/IERC8183.sol` the
   kernel subset the adapter uses. `mocks/` holds the test-only USDC (with EIP-3009), arbitrator, ERC-8004 identity registry and a
   reference-style ERC-8183 kernel.
 
@@ -63,6 +69,7 @@ Agent tooling (`agent/`):
 | `mcp/server.mjs` | MCP stdio server. Exactly 5 tools, with strict JSON-Schema inputs and outputs. Amounts are USDC 6-decimal integer strings, and every response includes chainId and contract addresses. |
 | `mcp/tools.mjs` | `open_job` returns unsigned EIP-1559 txs (approve + createAndFund) for the caller to sign. Server signing only with `AGENTCOIN_DEMO_SIGN=1` and `demoSign: true` (A-6). |
 | `x402/server.mjs` | x402 v2 shapes with Bazaar metadata and a mock facilitator. `accepts[]` = standard `exact` (EIP-3009, payTo = deposit route) and the alternative `agentcoin-escrow` scheme (A-1). Serves `/.well-known/jwks.json` for the card's `jku` (A-4). |
+| `scripts/keeper.mjs` | Local keeper (A-1b): finds EIP-3009 authorizations submitted directly to the token toward known routes and calls `factory.settle`; optional `--start-sweep` / `--sweep`. `--once`, `--interval-ms`, `--from-block`, `--offers <file>`; key `AGENTCOIN_KEEPER_KEY` (default: public Anvil key #0). |
 | `lib/indexer.mjs` | Reputation as raw counts plus tx-hash evidence (SPEC §4). |
 | `schemas/trust-manifest-0.1.json` | JSON Schema for the trust manifest. |
 | `artifacts/` | Signed outputs from the last local run: `agent-registration.json` (+ `.sig.json`), `agent-card.json`, `jwks.json`, `trust-manifest.json`. They verify only against the same local deployment. Run `demo/run.sh` to regenerate them. |
@@ -73,7 +80,7 @@ Requirements: Foundry (forge/anvil 1.x) and Node ≥ 20.
 
 ```bash
 git submodule update --init --recursive
-forge build && forge test            # contract tests
+forge build && forge test            # unit + invariant tests (invariants: 256 runs x depth 200, see foundry.toml)
 cd agent && npm install && npm test   # offline JS tests (signing, schema, MCP metadata)
 bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign -> verify -> x402 -> e2e demo
 ```
@@ -98,8 +105,15 @@ bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign ->
      0.5 USDC → the arbitrator rules 100% → the evaluator is slashed 25 USDC and reimburses the 0.5 USDC fee to the provider.
    - **D (ERC-8183 adapter).** The client creates a job on the external kernel mock with the adapter as evaluator, funds 50 USDC,
      assigns the staked evaluator, who accepts → provider submits on the kernel → verdict 8000 bps (→ complete) is held →
-     `finalize` before the window reverts → after 48h `finalize` → kernel job Completed, provider 49.25 USDC from the kernel,
+     `finalize` before the window reverts → after 24h `finalize` → kernel job Completed, provider 49.25 USDC from the kernel,
      kernel evaluator fee 0.25 forwarded to the staked evaluator.
+   - **D1 (E-1a min expiry).** A kernel job expiring 1h before the quoted `minKernelExpiry` → `assign` reverts `ExpiryTooSoon`.
+   - **F (A-1b keeper).** The buyer's authorization is submitted straight to the token (no job opens) → `keeperPass` decodes it and
+     calls `factory.settle` → job opened with client = payer, `DepositSettled(viaFrontRun = true)`; a second pass is a no-op.
+   - **G (A-1a sweep).** 1 USDC sent to a route by plain transfer → `startSweep` → `sweep` before the delay reverts → after 30d
+     `sweep` → treasury +1 USDC.
+   - **E (E-17a stale dispute).** The client challenges a Complete verdict (bond 1 + fee 0.5 held by escrow) → no ruling for 30d →
+     `resolveStaleDispute` → verdict executes, the challenger gets bond + fee back, the arbitrator gets nothing.
    - The run ends with `get_evaluator_reputation` (escrow + adapter counts) and `verify_attestation` on the manifest and on the
      agent card (inline JWK and `jku` JWKS).
 

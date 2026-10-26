@@ -32,9 +32,10 @@ Entries marked **DECIDED (Research, 2026-10-26)** record the Research decision a
 | failedChallengeEvaluatorShareBps | Escrow | 5000 | **not in spec** (E-10) |
 | instantBondCoverBps | Escrow | 10000 | **not in spec** (E-6, kept) |
 | slasherTimelock | Registry (constructor, immutable) | 48h | Research R-5 |
-| arbitration fee | MockArbitrator (`setFee`) | 0.5 USDC flat | Research E-17 (mock value) |
-| evalWindow / challengeWindow / arbitrationTimeout | Adapter | 24h / 48h / 30d | mirrors Escrow |
-| minExpiryMargin | Adapter | 72h | **not in spec** (E-1) |
+| arbitration cost | MockArbitrator (`setFee`), read as `arbitrationCost(jobId, amount)` | 0.5 USDC flat | Research E-17 / E-17b (mock value) |
+| evalWindow / challengeWindow / arbitrationTimeout | Adapter | 24h / 24h / 7d | Research E-1a |
+| expiryMargin | Adapter | 1h (required kernel expiry = now + 24h + 24h + 7d + 1h = 781200 s) | Research E-1a |
+| sweepDelay | DepositRouteFactory (constructor, `ROUTE_SWEEP_DELAY`) | 30 days | Research A-1a |
 | challengeBondBps / minChallengeBond | Adapter | 500 / 1 USDC | mirrors Escrow |
 | missedVerdictSlashBps / wrongVerdictSlashBps | Adapter | 1000 / 2500 of pinned minStake | mirrors Escrow |
 | failedChallengeEvaluatorShareBps | Adapter | 5000 | mirrors Escrow |
@@ -60,7 +61,8 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
     fake kernel and attach slashing liability (timeoutRelease) to an evaluator who never agreed. Exposure is locked at accept.
   - **Eval window start.** ERC-8183 kernels do not store a submission timestamp. The window starts when the adapter first observes
     `Submitted` (`acceptAssignment`, `noteSubmission` — callable by anyone — or `verdict`).
-  - **Expiry margin.** `assign` requires `kernel.expiredAt >= now + minExpiryMargin` (default 72h = 24h eval + 48h challenge).
+  - **Expiry bound (E-1a, see below).** `assign` and `acceptAssignment` require
+    `kernel.expiredAt >= now + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin`.
   - **Kernel evaluator fee.** The kernel pays its `evaluatorFeeBP` to `job.evaluator` = the adapter. The adapter forwards the
     amount (measured as its balance delta) to the staked evaluator.
   - **Missed verdict:** `timeoutRelease` slashes `slashBase * missedVerdictSlashBps` (harmed party = provider, as E-12) and calls
@@ -69,14 +71,36 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
     `KernelCallFailed` (exposure released; slashes/bonds already settled). The kernel's own `claimRefund` remains the exit.
   - Adapter job ids and escrow job ids are separate namespaces; registry `Slashed`/`Reimbursed` events carry the `slasher`
     address to disambiguate.
-  - **OPEN QUESTION (E-1a): kernel expiry vs. dispute liveness.** ERC-8183 lets anyone `claimRefund` after `expiredAt` from
-    Funded/Submitted, and this is not hookable. If a dispute (or a slow arbitrator, up to `arbitrationTimeout` = 30d) outlives
-    `expiredAt`, the client can take the refund on the kernel regardless of the held verdict; the adapter's later call then fails
-    (`KernelCallFailed`). The adapter cannot prevent this. Options: require `expiredAt >= now + evalWindow + challengeWindow +
-    arbitrationTimeout` at assign (≈ 33 days), or accept the risk. Default today: 72h margin (covers the undisputed path only).
-  - **OPEN QUESTION (E-1b): spec conflict, `fund` signature.** The ERC-8183 normative text has `fund(jobId, expectedBudget, optParams)`;
-    the reference implementation we read has no `expectedBudget`. The mock follows the normative text. The adapter never calls `fund`,
-    so this only affects the mock.
+  - **E-1a DECIDED (Research, 2026-10-26): adapter windows 24h / 24h / 7d, refuse short kernel expiries.** ERC-8183 lets anyone
+    `claimRefund` after `expiredAt` from Funded/Submitted and this cannot be hooked, so a dispute that outlives `expiredAt` can be
+    pre-empted by a kernel refund. The adapter now uses its own windows (eval 24h, challenge 24h, arbitrationTimeout 7d, all in the
+    versioned adapter config) plus `expiryMargin` (1h). Required kernel expiry = `now + eval + challenge + arbitrationTimeout + margin`
+    (781200 s by default).
+    - **Refuse:** `assign` and `acceptAssignment` (re-checked at opt-in, with the job's pinned config) revert
+      `ExpiryTooSoon(expiredAt, minExpiredAt)`.
+    - **Flag:** when the adapter first observes `Submitted` it emits `ExpiryRisk(id, expiredAt, requiredExpiredAt)` if the remaining
+      time no longer covers the full window chain (for example a late submission).
+    - **Exposed:** `adapter.requiredExpiryDuration(version)`, `adapter.quote(budget)`, the MCP `quote` output
+      (`erc8183Adapter.requiredExpiryDurationSeconds`, `minKernelExpiry`, `minKernelExpiryRule`), the trust manifest
+      `adapterConfig.requiredExpiryDuration` and `docs/interface.json` (`erc8183Adapter.expiryBound`).
+    - The bound covers the full path only if the submission is observed promptly after assignment. A provider who submits late
+      shortens the remaining time; see OPEN QUESTION E-1c.
+  - **E-1b DECIDED (Research, 2026-10-26): follow the normative text.** The ERC-8183 normative text has
+    `fund(jobId, expectedBudget, optParams)`; the reference implementation we read has no `expectedBudget`. `MockERC8183Kernel`
+    follows the normative text. The adapter never calls `fund`, so only the mock is affected. The discrepancy is recorded here and in
+    `docs/interface.json`. No upstream issue has been filed; whether to raise it upstream is Carter's call.
+  - **Kernel job ended before a submission was observed (`closeKernelEnded`).** Found by the adapter invariant suite (see
+    `docs/SECURITY-NOTES.md`): if an accepted kernel job leaves Funded/Submitted (e.g. kernel `claimRefund` after expiry, or the
+    kernel's own `reject`) before the adapter has seen a submission, the evaluator's exposure stayed locked forever.
+    `closeKernelEnded(id)` (anyone) moves an `Active` job with no observed submission to `KernelEnded` and releases the exposure.
+    No slash: the eval window never started, so the evaluator missed nothing.
+  - **OPEN QUESTION (E-1c): late submission vs. expiry.** If the provider submits after `expiredAt - required duration`, the adapter
+    still accepts the verdict path but only emits `ExpiryRisk`; a client can `claimRefund` on the kernel after `expiredAt` while a
+    verdict or dispute is pending (the adapter then ends in `KernelCallFailed`). Should the adapter refuse to start the eval window
+    (and release exposure without a slash) when the remaining time is too short?
+  - **OPEN QUESTION (E-1d): `closeKernelEnded` scope.** It covers `Active` jobs with no observed submission only. A `Proposed`
+    (unaccepted) assignment holds no exposure and is left as is (the client may `withdrawAssignment`). Should `Proposed` assignments on
+    an ended kernel job also be closable by anyone, for clean state?
   - The adapter does not support hooked kernels (the mock reverts `HookNotSupported`); hooks are out of scope (unchanged).
 - **E-2** Our `createJob` signature follows the spec (`provider, evaluator, amount, deadline, specHash`), not
   ERC-8183 (`provider, evaluator, expiredAt, description, hook`). No `setBudget`/`setProvider`/hooks:
@@ -125,20 +149,25 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
   v0: after `arbitrationTimeout` (default 30d), anyone may call `resolveStaleDispute`. This settles per the
   original verdict and returns the challenge bond in full. A ruling that arrives later reverts.
 - **E-16** The arbitrator address is snapshotted per dispute. Changing it affects only future challenges.
-- **E-17 DECIDED (Research, 2026-10-26): loser-pays arbitration.** `IArbitrator` gains
-  `arbitrationFee(address arbitrable, uint256 amount) view returns (uint256)`. `challenge` pulls `bond + fee` from the challenger,
-  transfers the fee to the arbitrator, then calls `requestRuling` (the arbitrator keeps the fee in every case). If the ruling is
-  **material** (escrow: `|ruling - verdict| > materialDiffBps`; adapter: mapped outcome differs) the challenger is reimbursed the fee
-  from the losing side:
-  - verdict path (escrow and adapter): the evaluator, via the new `EvaluatorRegistry.reimburse(evaluator, jobId, amount, to)`,
-    which pays 100% to the challenger, is capped at remaining stake and counts toward `slashedTotal` (event `Reimbursed`);
+- **E-17 DECIDED (Research, 2026-10-26): loser-pays arbitration.** `challenge` pulls `bond + fee` from the challenger, where
+  fee = the arbitrator's quoted cost at challenge time (fixed for that dispute). If the ruling is **material** (escrow:
+  `|ruling - verdict| > materialDiffBps`; adapter: mapped outcome differs) the challenger is reimbursed the fee from the losing side:
+  - verdict path (escrow and adapter): the evaluator, via `EvaluatorRegistry.reimburse(evaluator, jobId, amount, to)`, which pays 100%
+    to the challenger, is capped at remaining stake and counts toward `slashedTotal` (event `Reimbursed`);
   - instant path (escrow, no evaluator): the provider bond, after the client's compensation, capped at what remains (may be 0).
-  A non-material challenge forfeits the fee. `quote` returns `arbitrationFee` and the MCP quote adds `challengeUpfrontTotal`.
-  Events: `ArbitrationFeePaid`, `ArbitrationFeeReimbursed`.
-  - **OPEN QUESTION (E-17a): stale disputes.** If the arbitrator never rules and `resolveStaleDispute` runs (E-15), the bond is returned
-    but the fee already sits with the arbitrator and is not recovered. A real arbitrator integration should refund it; the mock does not.
-  - **OPEN QUESTION (E-17b): fee shape.** The mock charges a flat fee (0.5 USDC). Kleros fees depend on court/jurors; UMA uses a
-    bond + final fee. The interface allows amount-dependent fees; whether the fee should be quoted in the job's token is assumed (yes).
+  A non-material challenge forfeits the fee to the arbitrator. `quote` returns `arbitrationFee` and the MCP quote adds `challengeUpfrontTotal`.
+  - **E-17a DECIDED (Research, 2026-10-26): hold the fee until the ruling.** The fee stays in the escrow / adapter contract from
+    `challenge` (`ArbitrationFeeEscrowed`) until `rule`, when it is transferred to the arbitrator (`ArbitrationFeePaid`). On
+    `resolveStaleDispute` the arbitrator never ruled, so bond **and** fee are refunded to the challenger (`ArbitrationFeeRefunded`).
+    `requestRuling` carries no payment. Shown in demo scenario E and checked by the invariant suites (contract balance equals held
+    obligations, including held fees).
+  - **E-17b DECIDED (Research, 2026-10-26): `arbitrationCost(jobId, amount)`.** `IArbitrator.arbitrationFee(arbitrable, amount)` is
+    replaced by `arbitrationCost(uint256 jobId, uint256 amount) view returns (uint256)` (`jobId` 0 = prospective job, used by `quote`).
+    The mock keeps a flat 0.5 USDC. Future work: Kleros (court/juror-dependent cost, prepaid in ETH) and UMA (bond + final fee)
+    adapters behind this interface. Assumed: the cost is quoted and paid in the job's token.
+  - **OPEN QUESTION (E-17c): prepaying arbitrators.** Hold-until-ruling means the arbitrator is paid only after it rules. Arbitrators
+    that require payment with the request (Kleros `createDispute{value: cost}`) cannot be plugged in directly; they need a wrapper
+    that fronts the cost, or a different fee flow for that arbitrator type. Which arbitrators must v1 support?
 - **E-18 DECIDED (Research, 2026-10-26): `evaluatorFeeBps`, default 50.** Paid to the evaluator from the provider's gross on settled
   Complete/Partial, separate from the protocol fee (`provider net = gross - gross*feeBps - gross*evaluatorFeeBps`). Config validation:
   `feeBps + evaluatorFeeBps <= 10000`. Implementation choices: paid only when the verdict **stands** (finalize, non-material ruling,
@@ -216,13 +245,30 @@ Agent-side parameters are all set through environment variables. The defaults ar
   - Front-running: if someone submits the authorization directly to the token, funds land in the route. A later `settle` verifies the
     signature locally and the route balance, then opens the job, or refunds `from` if the job cannot be opened.
   - `accepts[1]` is the non-standard `agentcoin-escrow` scheme (buyer funds the job and sends `{jobId, txHash}`), unchanged.
-  - **OPEN QUESTION (A-1a): route nonce scope.** A route tracks `settled[from][nonce]`; one route serves many buyers of the same offer.
-    Two concurrent authorizations for the same route from the same buyer with different nonces both settle (two jobs). That is
-    intended; but leftover funds sent to a route outside `settle` (plain `transfer`) are stuck — there is no sweep.
-  - **OPEN QUESTION (A-1b): real facilitators.** Public x402 facilitators settle `exact` by calling `transferWithAuthorization` on the
-    token directly, not `factory.settle`. With such a facilitator the funds reach the route (the front-run path) and someone must
-    still call `settle` to open the job. Supporting third-party facilitators needs either an ERC-8183 / x402 settlement hook or
-    a keeper that calls `settle`. Our mock facilitator calls `settle` directly.
+  - Route nonce scope (unchanged): a route tracks `settled[from][nonce]`; one route serves many buyers of the same offer. Two
+    concurrent authorizations from the same buyer with different nonces both settle (two jobs). That is intended.
+  - **A-1a DECIDED (Research, 2026-10-26): permissionless sweep after 30d.** Funds that reach a route outside `settle` (plain
+    `transfer`, or an unsettled front-run) can be swept to the escrow treasury in two steps, both callable by anyone:
+    `startSweep()` snapshots the balance and sets `sweepableAt = now + sweepDelay` (event `SweepStarted`); after the delay
+    `sweep()` moves `min(snapshot, current balance)` to `JobEscrow.treasury()` (event `Swept`). `sweepDelay` is a factory constructor
+    parameter (`ROUTE_SWEEP_DELAY`, default 30 days) and is the same for every route of that factory. Errors: `NothingToSweep`,
+    `SweepPending`, `SweepNotStarted`, `SweepDelayNotElapsed`. Shown in demo scenario G.
+  - **OPEN QUESTION (A-1c): sweep vs. an unsettled front-run payer.** A buyer whose authorization was submitted directly to the token
+    and never settled has their payment counted in a sweep snapshot. If nobody calls `settle` within `sweepDelay`, the funds go to the
+    treasury, not back to the buyer (`settle` after the sweep fails with `InsufficientRouteBalance`). Should the route instead refund
+    known unsettled authorizations to `from`, or should the delay start only from the last deposit?
+  - **OPEN QUESTION (A-1d): owner-settable treasury.** `sweep` pays `JobEscrow.treasury()` at the time of the sweep, which the escrow
+    owner can change. Should swept funds go to a fixed address set at factory deploy?
+  - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays.** Public facilitators call `transferWithAuthorization`
+    on the token directly, so funds land in the route and someone must call `settle`. `agent/scripts/keeper.mjs`
+    (`agent/lib/keeper.mjs`) reads MockUSDC `AuthorizationUsed` logs, decodes the top-level tx calldata (both
+    `transferWithAuthorization` overloads), keeps only routes of known offers (`factory.routeFor`), and calls `factory.settle` when
+    `route.settled(from, nonce)` is false. It can also `--start-sweep` / `--sweep` routes. It runs `--once` or every `--interval-ms`.
+    Limits: it only sees authorizations whose top-level tx is a direct token call (not ones made inside another contract, e.g. a
+    multicall or a smart-wallet batch); it needs the offer list. Shown in demo scenario F.
+    Production options (not built): a facilitator-side hook that calls `settle`; `receiveWithAuthorization` (the payee must be the
+    caller, so a facilitator can only route through `settle`); a route-side keeper service; trace-based indexing to catch nested calls;
+    Permit2 / EIP-7702 flows. The in-process mock facilitator still calls `factory.settle` directly.
 - **A-2** The SPEC §5 402 fields `price, escrowContract, evaluator, evaluatorStake, instantThreshold, feeBps,
   trustManifestUrl` sit in `accepts[0].extra`, the x402 slot for scheme-specific data. `asset` and `payTo`
   are core fields. `price` duplicates `amount` so that the spec field name exists.
@@ -259,7 +305,7 @@ Agent-side parameters are all set through environment variables. The defaults ar
 - **A-10** Reputation now also reports `counts.adapter` (accepted, verdicts, overturned, missed) from adapter events, slash evidence
   tagged with `source` (`escrow` / `erc8183Adapter`) from the registry `slasher` field, and `arbitrationFeeReimbursements`.
 - **A-11** The trust manifest lists `evaluatorAdapter` and `depositRouteFactory` (with code hashes), `fees.evaluatorFeeBps`,
-  `fees.arbitrationFee`, `adapterConfig` and `registryConfig.slasherTimelockSeconds`; the verifier re-reads each from chain.
+  `fees.arbitrationFee` (read via `arbitrationCost(0, 0)`), `adapterConfig` (now with `expiryMargin` and `requiredExpiryDuration`) and `registryConfig.slasherTimelockSeconds`; the verifier re-reads each from chain.
   `MockERC8183Kernel` is a test fixture and is not listed.
 
 ## Out of scope / not built
