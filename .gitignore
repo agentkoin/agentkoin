@@ -5,3 +5,4 @@ node_modules/
 .env
 *.log
 /demo/.state/
+deployments/local.json
