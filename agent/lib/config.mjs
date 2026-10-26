@@ -39,6 +39,7 @@ export const ABI = {
   kernel: abiOf("MockERC8183Kernel.sol", "MockERC8183Kernel"),
   routeFactory: abiOf("EscrowDepositRoute.sol", "EscrowDepositRouteFactory"),
   route: abiOf("EscrowDepositRoute.sol", "EscrowDepositRoute"),
+  vault: abiOf("RecoveryVault.sol", "RecoveryVault"),
 };
 
 // Enum orderings mirror src/JobEscrow.sol.
@@ -60,6 +61,11 @@ export const ANVIL_KEYS = {
   client: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
   provider: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
   evaluator: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
+  // v0.1.2 default 2-of-3 route keepers (DeployLocal allowlists Anvil #7, #8, #9)
+  keeper0: "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
+  keeper1: "0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97",
+  keeper2: "0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6",
 };
+export const KEEPER_KEYS = [ANVIL_KEYS.keeper0, ANVIL_KEYS.keeper1, ANVIL_KEYS.keeper2];
 
 export const PUBLIC_BASE_URL = process.env.AGENTCOIN_BASE_URL ?? "http://127.0.0.1:4020";

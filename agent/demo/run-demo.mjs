@@ -15,31 +15,37 @@
 //      is left -> noteSubmission refuses (ExpiryRefused + ExpiryRisk), exposure released, no slash ->
 //      after kernel expiry the client takes the kernel's own refund path (claimRefund)
 //  D3. E-1d: a Proposed (never accepted) assignment on a kernel job that ended -> anyone closes it (KernelEnded)
-//  F.  A-1b/A-1e keeper attestation: the buyer's EIP-3009 authorization is submitted straight to the token
-//      (no facilitator) -> presenting it to settle now reverts (no front-run path) -> the allowlisted keeper
-//      (agent/scripts/keeper.mjs logic) verifies the Transfer log off-chain and attests (txHash, logIndex) ->
-//      escrow job opens, client = payer -> a second attestation of the same log reverts AlreadyAttested;
-//      a non-keeper attestation reverts NotKeeper
-//  G.  A-1a/A-1d/A-1e sweep: a front-run payment + a wrong-amount transfer + an unattributable mint in a route
-//      -> keeper attests both attributable Transfers (refund mode), skips the mint, then starts the sweep
-//      (snapshot = mint only) -> (30d) -> sweep takes only the mint, to the route's immutable sweepTo
+//  F.  A-1b/A-1e v0.1.2 k-of-n keepers (3 local keepers, Anvil #7/#8/#9, threshold 2): the buyer's EIP-3009
+//      authorization is submitted straight to the token -> settle refuses it -> keeper #7 waits for the
+//      confirmation depth (pending-finality), then votes: 1-of-3 does NOT credit -> keeper #8 votes the same
+//      values: 2-of-3 credits (escrow job opens, client = payer) -> keeper #9 / duplicates / non-keepers rejected
+//  F2. conflicting attestation: a plain offer-amount transfer -> keeper #8 votes honestly, keeper #9 attests a
+//      wrong value -> DepositFrozen, nothing moves, keepers skip it -> owner proposes a timelocked resolution
+//      (executed in G after 48h+)
+//  G.  A-1a/A-1d RecoveryVault: a wrong-amount transfer + an unattributable mint; keeper #7 starts the sweep
+//      before the transfer is attested (lagging keepers) -> (30d) -> the F2 resolution credits the frozen
+//      deposit -> sweep moves the rest into the RecoveryVault (not the treasury) -> keepers #7 + #8 attest the
+//      swept transfer: paid back from the vault (2-of-3) -> double claim reverts, horizon release refused
 //  E.  E-17a stale dispute: client challenges, arbitrator never rules, arbitrationTimeout passes ->
 //      resolveStaleDispute -> verdict executes, bond + held arbitration fee refunded to the challenger
 import { keccak256, toBytes, parseEventLogs, toHex, decodeErrorResult } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { randomBytes } from "node:crypto";
 import { connectMcp, call } from "../mcp/client-smoke.mjs";
-import { contracts, wallet, send, read, increaseTime, fmt6, publicClient } from "../lib/chain.mjs";
-import { ANVIL_KEYS, PUBLIC_BASE_URL, ADAPTER_STATES, KERNEL_STATES, LOCAL_CHAIN_ID, ABI } from "../lib/config.mjs";
+import { contracts, wallet, send, read, increaseTime, fmt6, publicClient, mine } from "../lib/chain.mjs";
+import { ANVIL_KEYS, KEEPER_KEYS, PUBLIC_BASE_URL, ADAPTER_STATES, KERNEL_STATES, LOCAL_CHAIN_ID, ABI } from "../lib/config.mjs";
 import { jcs, omit } from "../lib/canonical.mjs";
 import { readFileSync } from "node:fs";
-import { keeperPass } from "../lib/keeper.mjs";
+import { keeperPass, claimView, DEFAULT_CONFIRMATIONS } from "../lib/keeper.mjs";
 import { offer as x402Offer } from "../x402/server.mjs";
 
 const c = contracts();
 const W = { client: wallet(ANVIL_KEYS.client), provider: wallet(ANVIL_KEYS.provider), evaluator: wallet(ANVIL_KEYS.evaluator), deployer: wallet(ANVIL_KEYS.deployer) };
 const A = Object.fromEntries(Object.entries(ANVIL_KEYS).map(([k, v]) => [k, privateKeyToAccount(v).address]));
 const treasury = c.d.treasury;
+const K = KEEPER_KEYS.map((k) => wallet(k)); // 3 local keepers, Anvil #7, #8, #9
+const errName = (e) => e.cause?.data?.errorName ?? e.walk?.((x) => x?.data?.errorName)?.data?.errorName ?? e.shortMessage ?? e.message;
+const kinds = (kp) => kp.actions.map((a) => a.kind).join(",");
 let failures = 0;
 const log = (...a) => console.log(...a);
 const expect = (label, actual, expected) => {
@@ -295,10 +301,16 @@ try { await send(W.deployer, c.adapter, "closeKernelEnded", [aid3]); } catch (e)
 expect("D3 close while the kernel job is live reverts WrongKernelStatus", /WrongKernelStatus/.test(early3), true);
 // D2/D3 finish after the 30-day advance in E (kernel expiry passes)
 
-// ---------------- F. A-1b/A-1e keeper attests an authorization submitted directly to the token ----------------
-log("\nF. A-1b/A-1e keeper: authorization submitted to the token directly; settle refuses it, keeper attests the Transfer log");
+// ---------------- F. A-1b/A-1e v0.1.2: k-of-n keepers ----------------
+log("\nF. A-1e k-of-n: authorization submitted to the token directly; 3 local keepers, threshold 2; 1-of-3 does not credit, 2-of-3 does");
 const o = x402Offer();
 const route = await read(c.routeFactory, "routeFor", [o]);
+const vault = c.vault;
+expect("factory.vault == deployments recoveryVault", await read(c.routeFactory, "vault"), vault.address);
+expect("keeper threshold k", await read(c.routeFactory, "threshold"), 2);
+expect("keeper count n", await read(c.routeFactory, "keeperCount"), 3);
+for (const [i, w] of K.entries()) expect(`keeper ${i} (Anvil #${7 + i}) ${w.account.address} allowlisted`, await read(c.routeFactory, "isKeeper", [w.account.address]), true);
+expect("deployer (Anvil #0) is NOT a keeper any more", await read(c.routeFactory, "isKeeper", [A.deployer]), false);
 const nowF = (await publicClient.getBlock()).timestamp;
 const authF = { from: A.client, to: route, value: o.amount, validAfter: 0n, validBefore: nowF + 3600n, nonce: toHex(randomBytes(32)) };
 const sigF = await clientAcct.signTypedData({
@@ -318,59 +330,90 @@ try {
 } catch (e) {
   // the revert comes from the token (bubbled through the route), so decode it with the token ABI
   const raw = e.walk?.((x) => typeof x?.raw === "string")?.raw;
-  try { frontRunErr = decodeErrorResult({ abi: ABI.usdc, data: raw }).errorName; } catch { frontRunErr = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+  try { frontRunErr = decodeErrorResult({ abi: ABI.usdc, data: raw }).errorName; } catch { frontRunErr = errName(e); }
 }
 log(`  facilitator presents the same authorization to factory.settle: reverts ${frontRunErr}`);
 expect("presenting the used authorization to settle reverts (no front-run path)", /AuthorizationAlreadyUsed/.test(frontRunErr), true);
-expect("keeper (Anvil #0) is allowlisted", await read(c.routeFactory, "isKeeper", [A.deployer]), true);
-const kp = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockF });
-const att = kp.actions.find((a) => a.kind === "attested-job");
-log(`  keeper actions: ${kp.actions.map((a) => `${a.kind} log ${a.tx}#${a.logIndex}${a.jobId && a.jobId !== "0" ? ` job ${a.jobId}` : ""}${a.attestTx ? ` attestTx ${a.attestTx}` : ""}`).join("; ")}`);
-expect("keeper attested the Transfer log of the direct tx", att?.tx, direct.hash);
+// finality: the Transfer is younger than the confirmation depth
+const kp0a = await keeperPass({ c, offers: [o], signer: K[0], fromBlock: fromBlockF });
+log(`  keeper #7 pass right after the tx: ${kinds(kp0a)} (block ${kp0a.actions[0]?.block}, safe head ${kp0a.finality.safeHead}, confirmations ${kp0a.finality.confirmations}, source ${kp0a.finality.source})`);
+expect("keeper waits for finality (confirmation depth; Anvil has no `finalized` tag in use)", kinds(kp0a), "pending-finality");
+expect("nextFromBlock does not skip the pending log", BigInt(kp0a.nextFromBlock) <= direct.receipt.blockNumber, true);
+await mine(Number(DEFAULT_CONFIRMATIONS));
+const kp0 = await keeperPass({ c, offers: [o], signer: K[0], fromBlock: fromBlockF });
+log(`  keeper #7 actions: ${kp0.actions.map((a) => `${a.kind} ${a.votes ?? ""} log ${a.tx}#${a.logIndex}${a.attestTx ? ` attestTx ${a.attestTx}` : ""}`).join("; ")}`);
+expect("keeper #7 vote recorded, 1 of 2 needed", kp0.actions.map((a) => `${a.kind}:${a.votes}`).join(","), "vote-recorded:1/2");
+expect("1-of-3: no escrow job opened", await read(c.escrow, "jobCount"), jobsBeforeF);
+expect("1-of-3: route still holds the payment (USDC)", fmt6(await bal(route)), fmt6(o.amount));
+const cvF = await claimView(c, direct.hash, BigInt(kp0.actions[0].logIndex), A.keeper0);
+expect("claim status after 1 vote", `${cvF.status} ${cvF.count}`, "Pending 1");
+expect("keeper #7 re-run: already voted", kinds(await keeperPass({ c, offers: [o], signer: K[0], fromBlock: fromBlockF })), "already-voted");
+const kp1 = await keeperPass({ c, offers: [o], signer: K[1], fromBlock: fromBlockF });
+const att = kp1.actions.find((a) => a.kind === "credited-job");
+log(`  keeper #8 actions: ${kp1.actions.map((a) => `${a.kind} log ${a.tx}#${a.logIndex}${a.jobId && a.jobId !== "0" ? ` job ${a.jobId}` : ""}${a.attestTx ? ` attestTx ${a.attestTx}` : ""}`).join("; ")}`);
+expect("2-of-3: keeper #8's matching vote credits the Transfer log of the direct tx", att?.tx, direct.hash);
 const jF = await call(mcp, "get_job_status", { jobId: att.jobId });
-expect("keeper-opened job client == payer", jF.client, A.client);
-expect("keeper-opened job state", jF.state, "Funded");
-expect("route balance after attestation", await bal(route), 0);
-expect("factory.attested(txHash, logIndex)", await read(c.routeFactory, "attested", [await read(c.routeFactory, "transferId", [att.tx, BigInt(att.logIndex)])]), true);
+expect("credited job client == payer", jF.client, A.client);
+expect("credited job state", jF.state, "Funded");
+expect("route balance after credit", await bal(route), 0);
+expect("factory.attested(transferId(txHash, logIndex))", await read(c.routeFactory, "attested", [cvF.id]), true);
 let dupErr = "";
-try { await send(W.deployer, c.routeFactory, "attestDeposit", [o, att.tx, BigInt(att.logIndex), A.client, o.amount, true]); } catch (e) { dupErr = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
-log(`  double attestation of ${att.tx}#${att.logIndex}: ${dupErr}`);
-expect("double attestation of the same (txHash, logIndex) reverts AlreadyAttested", /AlreadyAttested/.test(dupErr), true);
+try { await send(K[2], c.routeFactory, "attestDeposit", [o, att.tx, BigInt(att.logIndex), A.client, o.amount, false]); } catch (e) { dupErr = errName(e); }
+log(`  keeper #9 attesting ${att.tx}#${att.logIndex} after the credit: ${dupErr}`);
+expect("third vote / double attestation of the same (txHash, logIndex) reverts AlreadyAttested", /AlreadyAttested/.test(dupErr), true);
 let nkErr = "";
-try { await send(W.client, c.routeFactory, "attestDeposit", [o, toHex(randomBytes(32)), 0n, A.client, 1n, true]); } catch (e) { nkErr = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+try { await send(W.client, c.routeFactory, "attestDeposit", [o, toHex(randomBytes(32)), 0n, A.client, 1n, true]); } catch (e) { nkErr = errName(e); }
 expect("non-keeper attestation reverts NotKeeper", /NotKeeper/.test(nkErr), true);
-const kp2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockF });
-expect("second keeper pass is a no-op", kp2.actions.map((a) => a.kind).join(","), "already-attested");
+expect("keeper #9 pass is a no-op", kinds(await keeperPass({ c, offers: [o], signer: K[2], fromBlock: fromBlockF })), "already-attested");
 
-// ---------------- G. A-1a sweep (start) ----------------
-log("\nG. A-1a/A-1d/A-1e sweep: keeper attests attributable Transfers first; only the unattributable mint is swept");
+// ---------------- F2. conflicting attestation freezes ----------------
+log("\nF2. conflicting attestation: keeper #9 attests a wrong value -> the deposit is frozen; owner resolution is timelocked");
+const fromBlockF2 = await publicClient.getBlockNumber() + 1n;
+const plain = await send(W.client, c.usdc, "transfer", [route, o.amount]);
+await mine(Number(DEFAULT_CONFIRMATIONS));
+const kpF2 = await keeperPass({ c, offers: [o], signer: K[1], fromBlock: fromBlockF2 });
+expect("keeper #8 votes honestly (1/2)", kpF2.actions.map((a) => `${a.kind}:${a.votes}`).join(","), "vote-recorded:1/2");
+const liF2 = BigInt(kpF2.actions[0].logIndex);
+const bad = await send(K[2], c.routeFactory, "attestDeposit", [o, plain.hash, liF2, A.client, o.amount - 1n, false]); // malicious/buggy keeper #9
+const fz = parseEventLogs({ abi: ABI.routeFactory, logs: bad.receipt.logs, eventName: "DepositFrozen" });
+log(`  keeper #9 attests value ${o.amount - 1n} instead of ${o.amount}: tx ${bad.hash}, DepositFrozen ${fz.length ? `recorded ${fz[0].args.recordedDigest} vs ${fz[0].args.conflictingDigest}` : "missing"}`);
+expect("conflicting attestation emits DepositFrozen", fz.length, 1);
+const cvF2 = await claimView(c, plain.hash, liF2, A.keeper0);
+expect("claim status", cvF2.status, "Frozen");
+expect("nothing credited: route still holds the transfer (USDC)", fmt6(await bal(route)), fmt6(o.amount));
+expect("keeper #7 pass skips the frozen deposit", kinds(await keeperPass({ c, offers: [o], signer: K[0], fromBlock: fromBlockF2 })), "frozen-awaiting-resolution");
+let fzErr = "";
+try { await send(K[0], c.routeFactory, "attestDeposit", [o, plain.hash, liF2, A.client, o.amount, false]); } catch (e) { fzErr = errName(e); }
+expect("a direct vote on a frozen deposit reverts DepositIsFrozen", /DepositIsFrozen/.test(fzErr), true);
+let ownErr = "";
+try { await send(W.client, c.routeFactory, "proposeResolution", [cvF2.id, 1, route, A.client, o.amount, false]); } catch (e) { ownErr = errName(e); }
+expect("non-owner proposeResolution reverts", /OwnableUnauthorizedAccount/.test(ownErr), true);
+const prop = await send(W.deployer, c.routeFactory, "proposeResolution", [cvF2.id, 1, route, A.client, o.amount, false]); // 1 = ResolutionKind.Credit
+const pev = parseEventLogs({ abi: ABI.routeFactory, logs: prop.receipt.logs, eventName: "ResolutionProposed" })[0];
+log(`  owner proposes resolution Credit(${A.client}, ${o.amount}) tx ${prop.hash}, eta ${pev?.args.eta}`);
+let earlyRes = "";
+try { await send(W.deployer, c.routeFactory, "executeResolution", [cvF2.id, o]); } catch (e) { earlyRes = errName(e); }
+expect("executeResolution before the 48h timelock reverts TimelockNotElapsed", /TimelockNotElapsed/.test(earlyRes), true);
+
+// ---------------- G. RecoveryVault (start) ----------------
+log("\nG. A-1a/A-1d RecoveryVault: a keeper starts the sweep before a wrong-amount transfer is attested; swept funds go to the vault");
 const sweepTo = await read({ address: route, abi: ABI.route }, "sweepTo");
-expect("route sweepTo fixed at creation == treasury (A-1d)", sweepTo, treasury);
-const fromBlockG = await publicClient.getBlockNumber();
-const nowG = (await publicClient.getBlock()).timestamp;
-const authG = { from: A.client, to: route, value: o.amount, validAfter: 0n, validBefore: nowG + 3600n, nonce: toHex(randomBytes(32)) };
-const sigG = await clientAcct.signTypedData({
-  domain: { name: ex.extra.name, version: ex.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: ex.asset },
-  types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] },
-  primaryType: "TransferWithAuthorization",
-  message: authG,
-});
-const cG0 = await bal(A.client);
-await send(W.deployer, c.usdc, "transferWithAuthorization", [authG.from, authG.to, authG.value, authG.validAfter, authG.validBefore, authG.nonce, sigG]); // front-run payment
-await send(W.client, c.usdc, "transfer", [route, 500_000n]); // wrong-amount transfer (attributable to the client)
+expect("route sweepTo fixed at creation == RecoveryVault (A-1d, no sweep to treasury)", sweepTo, vault.address);
+expect("vault treasury (after the horizon only)", await read(vault, "treasury"), treasury);
+expect("vault horizon (s)", await read(vault, "horizon"), 365 * 24 * 3600);
+const fromBlockG = await publicClient.getBlockNumber() + 1n;
+const wrongAmt = 500_000n;
+await send(W.client, c.usdc, "transfer", [route, wrongAmt]); // wrong-amount transfer (attributable to the client)
 await send(W.deployer, c.usdc, "mint", [route, 1_000_000n]); // unattributable (Transfer from address(0))
 let nkSweep = "";
-try { await send(W.client, { address: route, abi: ABI.route }, "startSweep"); } catch (e) { nkSweep = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+try { await send(W.client, { address: route, abi: ABI.route }, "startSweep"); } catch (e) { nkSweep = errName(e); }
 expect("non-keeper startSweep reverts NotKeeper", /NotKeeper/.test(nkSweep), true);
-const kpG = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockG, startSweep: true, refund: true });
-log(`  keeper actions: ${kpG.actions.map((a) => `${a.kind}${a.value ? ` ${a.value}` : ""}${a.amount ? ` ${a.amount}` : ""}`).join("; ")}`);
-expect("keeper attests both attributable Transfers, skips the mint, then starts the sweep", kpG.actions.map((a) => a.kind).join(","), "attested-refunded,attested-refunded,unattributable-mint,sweep-started");
-expect("client refunded the front-run payment + wrong-amount transfer (USDC)", fmt6((await bal(A.client)) - cG0), "0.000000");
-const started = kpG.actions.find((a) => a.kind === "sweep-started");
-log(`  startSweep tx ${started?.tx} amount ${started?.amount} sweepableAt ${started?.sweepableAt}`);
-expect("sweep snapshot = unattributable mint only", started?.amount, "1000000");
+const st = await send(K[0], { address: route, abi: ABI.route }, "startSweep"); // lagging: before anyone attested the 0.5
+const snap = await read({ address: route, abi: ABI.route }, "sweepAmount");
+log(`  keeper #7 startSweep tx ${st.hash}: snapshot ${fmt6(snap)} USDC (frozen F2 deposit ${fmt6(o.amount)} + unattested transfer 0.5 + mint 1.0)`);
+expect("sweep snapshot (USDC)", fmt6(snap), fmt6(o.amount + wrongAmt + 1_000_000n));
 let tooEarly = "";
-try { await send(W.deployer, { address: route, abi: ABI.route }, "sweep"); } catch (e) { tooEarly = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+try { await send(W.deployer, { address: route, abi: ABI.route }, "sweep"); } catch (e) { tooEarly = errName(e); }
 expect("sweep before delay reverts", /SweepDelayNotElapsed/.test(tooEarly), true);
 
 // ---------------- E. E-17a stale dispute: fee refunded ----------------
@@ -415,15 +458,42 @@ log(`  D3 closeKernelEnded tx ${cl3.hash}`);
 expect("D3 adapter job state", ADAPTER_STATES[(await read(c.adapter, "getJob", [aid3])).state], "KernelEnded");
 expect("D3 KernelJobEnded event", parseEventLogs({ abi: c.adapter.abi, logs: cl3.receipt.logs, eventName: "KernelJobEnded" }).length, 1);
 
-// ---------------- G. A-1a sweep (finish) ----------------
+// ---------------- G. RecoveryVault (finish; 30d+ have passed) ----------------
+log("\nG (finish). F2 resolution executes after the timelock; sweep into the vault; 2-of-3 claim from the vault");
+const res = await send(W.client, c.routeFactory, "executeResolution", [cvF2.id, o]); // anyone executes
+const rev = parseEventLogs({ abi: ABI.routeFactory, logs: res.receipt.logs, eventName: "DepositResolved" })[0];
+log(`  executeResolution tx ${res.hash}: job ${rev?.args.jobId} refunded ${rev?.args.refunded}`);
+expect("frozen deposit resolved by the timelocked owner resolution (job opened for the payer)", rev && rev.args.jobId > 0n && !rev.args.refunded, true);
+expect("resolved job client", (await call(mcp, "get_job_status", { jobId: rev.args.jobId.toString() })).client, A.client);
+expect("claim status after resolution", (await claimView(c, plain.hash, liF2)).status, "Credited");
 const tG0 = await bal(treasury);
-const kpG2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockG, sweep: true });
-log(`  G. keeper actions: ${kpG2.actions.map((a) => `${a.kind}${a.amount ? ` ${a.amount}` : ""}`).join("; ")}`);
-expect("keeper re-scan: nothing new to attest, then sweep", kpG2.actions.map((a) => a.kind).join(","), "already-attested,already-attested,unattributable-mint,swept");
-const swept = kpG2.actions.find((a) => a.kind === "swept");
-expect("sweep took only the unattributable mint", swept?.amount, "1000000");
-expect("sweepTo (treasury) received the swept mint (USDC)", fmt6((await bal(treasury)) - tG0), "1.000000");
+const vG0 = await read(vault, "unclaimed", [route]);
+const kpS = await keeperPass({ c, offers: [o], signer: K[2], fromBlock: fromBlockG, sweep: true });
+const swept = kpS.actions.find((a) => a.kind === "swept-to-vault");
+log(`  keeper #9 pass with --sweep: ${kpS.actions.map((a) => `${a.kind}${a.amount ? ` ${a.amount}` : ""}${a.votes ? ` ${a.votes}` : ""}`).join("; ")}`);
+// keeper #9 also votes on the 0.5 transfer in the same pass (attestations run before the sweep step)
+expect("keeper #9 votes the unattested transfer (1/2), skips the mint, then sweeps", kinds(kpS), "vote-recorded,unattributable-mint,swept-to-vault");
+expect("sweep amount = snapshot - resolved credit (USDC)", fmt6(BigInt(swept?.amount ?? 0)), fmt6(wrongAmt + 1_000_000n));
+expect("treasury received nothing from the sweep", (await bal(treasury)) - tG0, 0);
+expect("vault unclaimed[route] after sweep (USDC)", fmt6((await read(vault, "unclaimed", [route])) - vG0), fmt6(wrongAmt + 1_000_000n));
 expect("route balance after sweep", await bal(route), 0);
+const cG0 = await bal(A.client);
+const kpV = await keeperPass({ c, offers: [o], signer: K[0], fromBlock: fromBlockG });
+const claim = kpV.actions.find((a) => a.kind === "credited-vault-refund");
+log(`  keeper #7 actions: ${kpV.actions.map((a) => `${a.kind}${a.attestTx ? ` attestTx ${a.attestTx}` : ""}`).join("; ")}`);
+expect("2-of-3: keeper #7's matching vote pays the payer back from the RecoveryVault", kinds(kpV), "credited-vault-refund,unattributable-mint");
+expect("payer refunded the swept wrong-amount transfer (USDC)", fmt6((await bal(A.client)) - cG0), fmt6(wrongAmt));
+expect("vault unclaimed[route] after claim = the mint (USDC)", fmt6((await read(vault, "unclaimed", [route])) - vG0), "1.000000");
+expect("vault balance == totalUnclaimed", await bal(vault.address), await read(vault, "totalUnclaimed"));
+let dblErr = "";
+try { await send(K[1], c.routeFactory, "attestDeposit", [o, claim.tx, BigInt(claim.logIndex), A.client, wrongAmt, true]); } catch (e) { dblErr = errName(e); }
+log(`  keeper #8 claiming ${claim?.tx}#${claim?.logIndex} again: ${dblErr}`);
+expect("double claim of the same (txHash, logIndex) reverts AlreadyAttested", /AlreadyAttested/.test(dblErr), true);
+let relErr = "";
+try { await send(W.deployer, vault, "releaseExpired", [route]); } catch (e) { relErr = errName(e); }
+const relAt = await read(vault, "releasableAt", [route]);
+log(`  releaseExpired before the horizon: ${relErr}; releasableAt ${relAt} (${new Date(Number(relAt) * 1000).toISOString()})`);
+expect("unclaimed funds cannot go to the treasury before the 365d horizon", /HorizonNotElapsed/.test(relErr), true);
 
 // ---------------- reputation + verification ----------------
 log("\nReputation (get_evaluator_reputation)");

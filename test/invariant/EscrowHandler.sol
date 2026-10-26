@@ -580,7 +580,7 @@ contract EscrowHandler is Test {
     /// an honest current keeper (pool 1..3) that has not voted on `id` this round, or address(0)
     function _freshKeeper(bytes32 id, uint256 seed) internal view returns (address) {
         for (uint256 j = 0; j < 3; j++) {
-            address k = keeperPool[1 + ((seed + j) % 3)];
+            address k = keeperPool[1 + ((seed % 3 + j) % 3)];
             if (factory.isKeeper(k) && !factory.hasAttested(id, k)) return k;
         }
         return address(0);
@@ -656,6 +656,19 @@ contract EscrowHandler is Test {
         _vote(deposits[s % deposits.length], ks);
     }
 
+    /// Lagging keepers catch up on a deposit that was swept into the RecoveryVault before it was
+    /// attested: k honest votes, paid from the vault (route balance flushed in first).
+    function claimFromVault(uint256 s) external {
+        _c("claimFromVault");
+        for (uint256 j = 0; j < deposits.length; j++) {
+            Deposit storage d = deposits[(s % deposits.length + j) % deposits.length];
+            if (d.done || d.frozen || !d.inSnapshot) continue;
+            if (usdc.balanceOf(routes[d.offer]) >= d.value) continue;
+            if (_attestFull(d)) okCalls[cur]++;
+            return;
+        }
+    }
+
     /// The malicious keeper (pool[0]) attests a pending deposit with a wrong value or flipped refund
     /// mode: must never credit; freezes the deposit if the honest keepers already voted this round.
     function conflictAttest(uint256 s, bool flipRefund) external {
@@ -685,7 +698,7 @@ contract EscrowHandler is Test {
     function resolveFrozen(uint256 s, bool reset) external {
         _c("resolveFrozen");
         for (uint256 j = 0; j < deposits.length; j++) {
-            Deposit storage d = deposits[(s + j) % deposits.length];
+            Deposit storage d = deposits[(s % deposits.length + j) % deposits.length];
             if (!d.frozen) continue;
             bytes32 id = _id(d);
             EscrowDepositRouteFactory.ResolutionKind kind = reset
@@ -861,6 +874,9 @@ contract EscrowHandler is Test {
         uint256 i = rs % routes.length;
         if (routes[i].code.length == 0) return;
         EscrowDepositRoute r = EscrowDepositRoute(routes[i]);
+        uint64 at = r.sweepableAt();
+        // half the time wait out the sweep delay so swept deposits are later claimed from the vault
+        if (at > block.timestamp && (rs >> 8) % 2 == 0) vm.warp(at);
         try r.sweep() returns (uint256 amt) {
             routeOut[routes[i]] += amt;
             routeSwept[routes[i]] += amt;
@@ -874,6 +890,9 @@ contract EscrowHandler is Test {
     function releaseVault(uint256 rs) external {
         _c("releaseVault");
         address r = routes[rs % routes.length];
+        uint64 at = vault.releasableAt(r);
+        // thinned: occasionally wait out the (invariant-config 60d) horizon
+        if (at > block.timestamp && (rs >> 8) % 4 == 0) vm.warp(at);
         try vault.releaseExpired(r) returns (uint256 amt) {
             vaultReleased[r] += amt;
             releases++;

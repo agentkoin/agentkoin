@@ -143,5 +143,41 @@ test("E-1c/E-1d/A-1d/A-1e surface: interface.json and ABIs match the decisions",
   assert.equal(sweepTo.stateMutability, "view");
   assert.ok(!ABI.route.some((x) => x.type === "function" && /setSweep/i.test(x.name)), "no sweep destination setter");
   assert.ok(!ABI.routeFactory.some((x) => x.type === "function" && /setSweep/i.test(x.name)));
-  assert.ok(ABI.routeFactory.some((x) => x.type === "constructor" && x.inputs.some((i) => i.name === "sweepTo_" || i.name === "sweepTo")));
+  // v0.1.2: sweep destination is the factory's RecoveryVault (deployed by the constructor), not a parameter
+  const ctor = ABI.routeFactory.find((x) => x.type === "constructor");
+  const cfgIn = ctor.inputs.find((i) => i.name === "cfg");
+  assert.deepEqual(cfgIn.components.map((c) => c.name), ["sweepDelay", "treasury", "recoveryHorizon", "keeperTimelock", "threshold"]);
+  assert.ok(fFns.includes("vault"));
+});
+
+test("v0.1.2 k-of-n + RecoveryVault surface", async () => {
+  const { ABI, KEEPER_KEYS } = await import("../lib/config.mjs");
+  const iface = JSON.parse(readFileSync(new URL("../../docs/interface.json", import.meta.url)));
+  const fFns = ABI.routeFactory.filter((x) => x.type === "function").map((x) => x.name);
+  for (const fn of ["threshold", "keeperCount", "keeperEpoch", "claimOf", "hasAttested", "attestationDigest", "proposeThreshold", "executeThreshold", "cancelThreshold", "proposeResolution", "executeResolution", "cancelResolution", "lowThresholdAllowed"]) assert.ok(fFns.includes(fn), fn);
+  const ev = (abi) => abi.filter((x) => x.type === "event").map((x) => x.name);
+  for (const e of ["AttestationRecorded", "AttestationRoundReset", "DepositFrozen", "DepositResolved", "ThresholdSet", "DepositAttested"]) assert.ok(ev(ABI.routeFactory).includes(e), e);
+  const att = ABI.routeFactory.find((x) => x.name === "attestDeposit");
+  assert.deepEqual(att.outputs.map((o) => o.name), ["credited", "jobId", "refunded"]);
+  const err = ABI.routeFactory.filter((x) => x.type === "error").map((x) => x.name);
+  for (const e of ["ThresholdBelowTwoOnProductionChain", "DepositIsFrozen", "AlreadyVoted", "InvalidThreshold"]) assert.ok(err.includes(e), e);
+  const vFns = ABI.vault.filter((x) => x.type === "function").map((x) => x.name);
+  for (const fn of ["unclaimed", "totalUnclaimed", "releaseExpired", "releasableAt", "horizon", "treasury", "payout", "recordSweep"]) assert.ok(vFns.includes(fn), fn);
+  assert.ok(!vFns.some((n) => /sweep(To)?Treasury|withdraw|rescue/i.test(n)), "no admin drain of the vault");
+  assert.ok(ev(ABI.vault).includes("ReleasedToTreasury") && ev(ABI.vault).includes("Claimed"));
+  assert.ok(ev(ABI.route).includes("FlushedToVault"));
+  assert.equal(KEEPER_KEYS.length, 3);
+  for (const s of ["exact-attest", "exact-resolve", "exact-sweep", "exact-recovery-vault", "exact-keeper"]) assert.ok(iface.x402.accepts.some((a) => a.scheme === s), s);
+  assert.ok(!iface.x402.accepts.some((a) => a.scheme === "exact-committed"), "no exact-committed scheme (v0.1.2 decision 4)");
+  assert.ok(iface.contracts.RecoveryVault);
+});
+
+test("v0.1.2 keeper finality: safe head = min(latest - depth, finalized)", async () => {
+  const { safeHead, voteOutcome } = await import("../lib/keeper.mjs");
+  assert.equal(safeHead({ latest: 100n, confirmations: 2n }), 98n);
+  assert.equal(safeHead({ latest: 1n, confirmations: 2n }), -1n);
+  assert.equal(safeHead({ latest: 100n, confirmations: 2n, finalized: 90n }), 90n);
+  assert.equal(safeHead({ latest: 100n, confirmations: 12n, finalized: 95n }), 88n);
+  assert.equal(safeHead({ latest: 100n, confirmations: 0n, finalized: null }), 100n);
+  assert.equal(voteOutcome({ logs: [] }).kind, "vote-unknown");
 });

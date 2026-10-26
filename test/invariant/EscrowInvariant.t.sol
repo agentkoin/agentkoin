@@ -151,6 +151,21 @@ contract EscrowInvariantTest is Test {
         }
     }
 
+    /// Deterministic smoke of the handler's vault path (the random runs reach it only occasionally):
+    /// lagging keepers -> sweep into the vault -> 2-of-3 claim paid from the vault -> invariants hold.
+    function test_HandlerVaultClaimPath() public {
+        handler.payerTransfer(0, 0, 3e6);
+        handler.startSweep(0, false);
+        handler.sweep(0);
+        assertEq(handler.positiveSweeps(), 1);
+        handler.claimFromVault(0);
+        assertEq(handler.vaultClaims(), 1);
+        assertEq(handler.creditBelowK(), 0);
+        invariant_Vault_BalanceEqualsUnclaimed();
+        invariant_A1e_CreditNeverExceedsTransfer();
+        invariant_A1c_AttributableFundsRecoverable();
+    }
+
     /// A-1c/A-1e (v0.1.2): attributable funds are never lost before the vault horizon: every
     /// uncredited out-of-band deposit is still covered by the route balance plus the route's unclaimed
     /// vault funds (plus what the vault released to the treasury after the horizon).
@@ -232,7 +247,7 @@ contract EscrowInvariantTest is Test {
     /// Successful-call counts per action for the run (printed with -vv). Shows the handler reaches
     /// deep states (rulings, stale disputes, sweeps), not just reverting calls.
     function afterInvariant() public view {
-        string[20] memory names = [
+        string[21] memory names = [
             "createAndFund",
             "submit",
             "verdict",
@@ -252,7 +267,8 @@ contract EscrowInvariantTest is Test {
             "payerTransfer",
             "stray",
             "resolveFrozen",
-            "releaseVault"
+            "releaseVault",
+            "claimFromVault"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {

@@ -35,6 +35,7 @@ export function contracts() {
     adapter: { address: d.adapter, abi: ABI.adapter },
     kernel: { address: d.externalKernel, abi: ABI.kernel },
     routeFactory: { address: d.depositRouteFactory, abi: ABI.routeFactory },
+    vault: { address: d.recoveryVault, abi: ABI.vault },
   };
 }
 
@@ -53,6 +54,11 @@ export const read = (c, functionName, args = []) => publicClient.readContract({ 
 export async function increaseTime(seconds) {
   await publicClient.request({ method: "evm_increaseTime", params: [seconds] });
   await publicClient.request({ method: "evm_mine", params: [] });
+}
+
+/** Local-only: mine n empty blocks (Anvil RPC), e.g. to reach the keeper confirmation depth. */
+export async function mine(n = 1) {
+  for (let i = 0; i < n; i++) await publicClient.request({ method: "evm_mine", params: [] });
 }
 
 export const usdc6 = (n) => BigInt(Math.round(n * 1e6));
