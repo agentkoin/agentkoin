@@ -5,10 +5,11 @@ import {BaseTest} from "./Base.t.sol";
 import {EscrowDepositRoute, EscrowDepositRouteFactory} from "../src/EscrowDepositRoute.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {Defaults} from "../script/Defaults.sol";
+import {RecoveryVault} from "../src/RecoveryVault.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-/// A-1e (v0.1.1): payments are credited only atomically (settle executes the authorization) or by an
-/// allowlisted keeper attestation citing a Transfer log (txHash, logIndex). No permissionless refund
+/// A-1e (v0.1.1, k-of-n since v0.1.2): payments are credited only atomically (settle executes the
+/// authorization) or by k-of-n allowlisted keeper attestations citing a Transfer log (txHash, logIndex). No permissionless refund
 /// and no front-run settle. Includes the regression tests for the same-nonce double-sign exploit.
 contract Decisions3Test is BaseTest {
     EscrowDepositRouteFactory internal f;
@@ -44,8 +45,7 @@ contract Decisions3Test is BaseTest {
         uint256 v,
         bool ro
     ) internal returns (uint256 jobId, bool refunded) {
-        vm.prank(keeper);
-        return f.attestDeposit(o, txh, li, from, v, ro);
+        return _attest2(f, o, txh, li, from, v, ro); // v0.1.2: 2-of-3
     }
 
     // ---------------- regression: same-nonce double-sign (was test_KnownIssue_*) ----------------
@@ -118,14 +118,17 @@ contract Decisions3Test is BaseTest {
         address route = f.routeFor(o);
         usdc.mint(route, 4 * USDC); // two deposits of 2 (e.g. front-run authorizations)
         bytes32 txh = keccak256("tx-a");
+        vm.prank(keeper);
+        f.attestDeposit(o, txh, 5, payer, 2 * USDC, false);
         vm.expectEmit(true, true, true, true, address(f));
-        emit EscrowDepositRouteFactory.DepositAttested(route, txh, 5, payer, 2 * USDC, keeper, 1, false);
-        (uint256 jobId, bool refunded) = _attest(o, txh, 5, payer, 2 * USDC, false);
+        emit EscrowDepositRouteFactory.DepositAttested(route, f.transferId(txh, 5), payer, 2 * USDC, 1, false, false);
+        vm.prank(keeper2);
+        (, uint256 jobId, bool refunded) = f.attestDeposit(o, txh, 5, payer, 2 * USDC, false);
         assertFalse(refunded);
         assertEq(escrow.getJob(jobId).client, payer);
         assertTrue(f.attested(f.transferId(txh, 5)));
         // same (txHash, logIndex) again: rejected, even with other parameters or another route
-        vm.prank(keeper);
+        vm.prank(keeper3);
         vm.expectRevert(abi.encodeWithSelector(EscrowDepositRouteFactory.AlreadyAttested.selector, txh, 5));
         f.attestDeposit(o, txh, 5, payer, 2 * USDC, false);
         EscrowDepositRouteFactory.Offer memory o2 = _offer();
@@ -167,11 +170,14 @@ contract Decisions3Test is BaseTest {
         f.attestDeposit(o, keccak256("x"), 0, address(0), 1, true);
         vm.expectRevert(EscrowDepositRouteFactory.InvalidAttestation.selector);
         f.attestDeposit(o, keccak256("x"), 0, payer, 0, true);
-        // cannot credit more than the route holds (the whole call reverts; id not consumed)
-        vm.expectRevert(EscrowDepositRoute.InsufficientRouteBalance.selector);
+        // cannot credit more than route + vault hold: the k-th vote reverts (id not consumed)
         f.attestDeposit(o, keccak256("x"), 0, payer, 2 * USDC, false);
         vm.stopPrank();
+        vm.prank(keeper2);
+        vm.expectRevert(abi.encodeWithSelector(RecoveryVault.InsufficientUnclaimed.selector, 1 * USDC, 2 * USDC));
+        f.attestDeposit(o, keccak256("x"), 0, payer, 2 * USDC, false);
         assertFalse(f.attested(f.transferId(keccak256("x"), 0)));
+        assertEq(f.claimOf(f.transferId(keccak256("x"), 0)).count, 1);
         // only the factory may call the route's credit hook
         f.deploy(o);
         vm.prank(keeper);
@@ -184,7 +190,7 @@ contract Decisions3Test is BaseTest {
     function test_A1e_KeeperAllowlist_Timelocked() public {
         assertTrue(f.isKeeper(keeper));
         assertEq(f.keeperTimelock(), 48 hours);
-        address k2 = makeAddr("keeper2");
+        address k2 = makeAddr("keeper4");
         vm.prank(outsider);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, outsider));
         f.proposeKeeper(k2, true);
@@ -197,9 +203,11 @@ contract Decisions3Test is BaseTest {
         f.executeKeeper(k2);
         vm.warp(eta);
         vm.expectEmit(true, true, true, true, address(f));
-        emit EscrowDepositRouteFactory.KeeperSet(k2, true);
+        emit EscrowDepositRouteFactory.KeeperSet(k2, true, 1);
         f.executeKeeper(k2); // anyone
         assertTrue(f.isKeeper(k2));
+        assertEq(f.keeperCount(), 4);
+        assertEq(f.keeperEpoch(), 1);
         // removal is timelocked too; cancel works
         vm.prank(owner);
         f.proposeKeeper(keeper, false);

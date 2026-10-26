@@ -318,7 +318,7 @@ contract DecisionsTest is BaseTest {
 
     /// A-1e (v0.1.1): no front-run settle path. An authorization already executed on the token can
     /// no longer be credited by presenting it to settle (the token rejects the used nonce); the
-    /// funds are credited only by a keeper attestation of the Transfer log.
+    /// funds are credited only by k-of-n (2-of-3) keeper attestation of the Transfer log.
     function test_A1e_Route_FrontRun_SettleReverts_KeeperAttestOpensJob() public {
         EscrowDepositRouteFactory f = _newFactory(Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
@@ -333,8 +333,7 @@ contract DecisionsTest is BaseTest {
         assertEq(usdc.balanceOf(payTo), 2 * USDC);
         vm.expectRevert(MockUSDC.AuthorizationAlreadyUsed.selector);
         f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
-        vm.prank(keeper);
-        (uint256 jobId, bool refunded) = f.attestDeposit(o, keccak256("tx9"), 0, payer, 2 * USDC, false);
+        (uint256 jobId, bool refunded) = _attest2(f, o, keccak256("tx9"), 0, payer, 2 * USDC, false);
         assertFalse(refunded);
         assertEq(escrow.getJob(jobId).client, payer);
         assertEq(usdc.balanceOf(payTo), 0);
@@ -357,8 +356,7 @@ contract DecisionsTest is BaseTest {
         assertEq(usdc.balanceOf(payer), 10 * USDC);
         // funds land outside settle; keeper attestation refunds them because the job cannot open
         usdc.transferWithAuthorization(payer, payTo, 2 * USDC, 0, vb, nonce, sig);
-        vm.prank(keeper);
-        (uint256 jobId, bool refunded) = f.attestDeposit(o, keccak256("tx10"), 1, payer, 2 * USDC, false);
+        (uint256 jobId, bool refunded) = _attest2(f, o, keccak256("tx10"), 1, payer, 2 * USDC, false);
         assertEq(jobId, 0);
         assertTrue(refunded);
         assertEq(usdc.balanceOf(payer), 10 * USDC);

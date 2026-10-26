@@ -119,11 +119,15 @@ contract Decisions2Test is BaseTest {
         r.sweep();
         vm.warp(at);
         uint256 t0 = usdc.balanceOf(treasury);
+        address v = address(f.vault());
         vm.expectEmit(true, true, true, true, address(r));
-        emit EscrowDepositRoute.Swept(outsider, treasury, 3 * USDC);
+        emit EscrowDepositRoute.Swept(outsider, v, 3 * USDC);
         vm.prank(outsider); // permissionless
         r.sweep();
-        assertEq(usdc.balanceOf(treasury) - t0, 3 * USDC);
+        // v0.1.2: swept into the RecoveryVault under this route, not to the treasury
+        assertEq(usdc.balanceOf(treasury), t0);
+        assertEq(usdc.balanceOf(v), 3 * USDC);
+        assertEq(f.vault().unclaimed(address(r)), 3 * USDC);
         assertEq(usdc.balanceOf(address(r)), 0);
         assertEq(r.sweepableAt(), 0);
     }
@@ -145,15 +149,13 @@ contract Decisions2Test is BaseTest {
         r.startSweep();
         assertEq(r.sweepAmount(), 3 * USDC);
         vm.warp(block.timestamp + 10 days);
-        vm.prank(keeper);
-        (uint256 jobId,) = f.attestDeposit(o, keccak256("tx77"), 3, payer, 2 * USDC, false);
+        (uint256 jobId,) = _attest2(f, o, keccak256("tx77"), 3, payer, 2 * USDC, false);
         assertEq(escrow.getJob(jobId).client, payer);
         assertEq(r.sweepAmount(), 1 * USDC, "attested credit deducted from the snapshot");
         usdc.mint(payTo, 4 * USDC); // arrives after the snapshot
         vm.warp(block.timestamp + 20 days);
-        uint256 t0 = usdc.balanceOf(treasury);
         assertEq(r.sweep(), 1 * USDC); // only the unattributable stray
-        assertEq(usdc.balanceOf(treasury) - t0, 1 * USDC);
+        assertEq(f.vault().unclaimed(address(r)), 1 * USDC); // into the vault (v0.1.2)
         assertEq(usdc.balanceOf(payTo), 4 * USDC); // needs a new sweep cycle
     }
 
@@ -173,8 +175,9 @@ contract Decisions2Test is BaseTest {
     ///       does not redirect it.
     function test_A1d_SweepToFixedAtCreation() public {
         EscrowDepositRoute r = EscrowDepositRoute(f.deploy(_offer()));
-        assertEq(r.sweepTo(), treasury);
-        assertEq(f.sweepTo(), treasury);
+        assertEq(r.sweepTo(), address(f.vault())); // v0.1.2: the factory's RecoveryVault
+        assertEq(f.sweepTo(), address(f.vault()));
+        assertEq(f.vault().treasury(), treasury);
         usdc.mint(address(r), 5);
         vm.prank(keeper);
         r.startSweep();
@@ -184,8 +187,8 @@ contract Decisions2Test is BaseTest {
         vm.warp(block.timestamp + 30 days);
         r.sweep();
         assertEq(usdc.balanceOf(t2), 0);
-        assertEq(r.sweepTo(), treasury);
-        vm.expectRevert(EscrowDepositRouteFactory.InvalidSweepTo.selector);
+        assertEq(r.sweepTo(), address(f.vault()));
+        vm.expectRevert(EscrowDepositRouteFactory.InvalidTreasury.selector);
         _newFactory(1 days, address(0));
     }
 }

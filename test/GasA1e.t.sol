@@ -89,7 +89,28 @@ contract GasA1eTest is BaseTest {
         vm.prank(keeper);
         g = gasleft();
         f.attestDeposit(o, keccak256("t"), 0, payer, 2 * USDC, false);
-        console2.log("attestDeposit (job opened, route deployed):", g - gasleft());
+        console2.log("attestDeposit vote 1 of 2 (records only):", g - gasleft());
+        vm.prank(keeper2);
+        g = gasleft();
+        (bool credited,,) = f.attestDeposit(o, keccak256("t"), 0, payer, 2 * USDC, false);
+        console2.log("attestDeposit vote 2 of 2 (credits: job opened, route deployed):", g - gasleft());
+        assertTrue(credited);
+
+        // v0.1.2 RecoveryVault claim: a deposit swept into the vault, then 2-of-3 attested
+        usdc.mint(route, 2 * USDC);
+        vm.prank(keeper);
+        EscrowDepositRoute(route).startSweep();
+        vm.warp(block.timestamp + Defaults.ROUTE_SWEEP_DELAY);
+        g = gasleft();
+        EscrowDepositRoute(route).sweep();
+        console2.log("sweep into RecoveryVault:", g - gasleft());
+        vm.prank(keeper);
+        f.attestDeposit(o, keccak256("t2"), 0, payer, 2 * USDC, true);
+        vm.prank(keeper2);
+        g = gasleft();
+        f.attestDeposit(o, keccak256("t2"), 0, payer, 2 * USDC, true);
+        console2.log("attestDeposit vote 2 of 2 paid from RecoveryVault:", g - gasleft());
+        assertEq(f.vault().unclaimed(route), 0);
 
         CommitRouteCloneProbe impl = new CommitRouteCloneProbe();
         g = gasleft();

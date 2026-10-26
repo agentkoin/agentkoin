@@ -12,7 +12,9 @@ library Defaults {
     uint64 internal constant SLASHER_TIMELOCK = 48 hours; // R-5
     uint256 internal constant MOCK_ARBITRATION_FEE = 5e5; // 0.5 mUSDC flat cost, mock arbitrator only (E-17b)
     uint64 internal constant ROUTE_SWEEP_DELAY = 30 days; // A-1a
-    uint64 internal constant KEEPER_TIMELOCK = 48 hours; // A-1e: route keeper allowlist changes
+    uint64 internal constant KEEPER_TIMELOCK = 48 hours; // A-1e: route keeper set / threshold / resolution changes
+    uint8 internal constant KEEPER_THRESHOLD = 2; // A-1e v0.1.2: k of n keeper attestations (default 2-of-3)
+    uint64 internal constant RECOVERY_HORIZON = 365 days; // v0.1.2: RecoveryVault unclaimed -> treasury after this
 
     function registryConfig(address treasury) internal pure returns (EvaluatorRegistry.Config memory) {
         return EvaluatorRegistry.Config({

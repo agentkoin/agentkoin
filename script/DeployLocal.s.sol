@@ -65,18 +65,27 @@ contract DeployLocal is Script {
         _write(treasury);
     }
 
-    /// A-1e: keeper allowlist fixed at deploy (default: the deployer, i.e. public Anvil key #0, which
-    ///       agent/scripts/keeper.mjs uses by default); later changes are timelocked.
+    /// A-1e v0.1.2: keeper set + threshold fixed at deploy (default 2-of-3: public Anvil keys #7, #8, #9,
+    ///       which agent/scripts/keeper.mjs uses via --keeper 0|1|2); later changes are timelocked.
+    ///       ROUTE_KEEPERS (comma-separated addresses) and KEEPER_THRESHOLD override; k < 2 is only accepted
+    ///       on local/test chains (enforced by the factory).
     function _routeFactory(address treasury, address owner, uint64 sweepDelay)
         internal
         returns (EscrowDepositRouteFactory)
     {
-        address[] memory keepers = new address[](1);
-        keepers[0] = vm.envOr("ROUTE_KEEPER", owner);
-        uint64 keeperTimelock = uint64(vm.envOr("KEEPER_TIMELOCK", uint256(Defaults.KEEPER_TIMELOCK)));
-        return new EscrowDepositRouteFactory(
-            IERC20(address(usdc)), address(escrow), sweepDelay, treasury, owner, keepers, keeperTimelock
-        );
+        address[] memory dflt = new address[](3);
+        dflt[0] = 0x14dC79964da2C08b23698B3D3cc7Ca32193d9955; // Anvil #7
+        dflt[1] = 0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f; // Anvil #8
+        dflt[2] = 0xa0Ee7A142d267C1f36714E4a8F75612F20a79720; // Anvil #9
+        address[] memory keepers = vm.envOr("ROUTE_KEEPERS", ",", dflt);
+        EscrowDepositRouteFactory.Config memory cfg = EscrowDepositRouteFactory.Config({
+            sweepDelay: sweepDelay,
+            treasury: treasury,
+            recoveryHorizon: uint64(vm.envOr("RECOVERY_HORIZON", uint256(Defaults.RECOVERY_HORIZON))),
+            keeperTimelock: uint64(vm.envOr("KEEPER_TIMELOCK", uint256(Defaults.KEEPER_TIMELOCK))),
+            threshold: uint8(vm.envOr("KEEPER_THRESHOLD", uint256(Defaults.KEEPER_THRESHOLD)))
+        });
+        return new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), owner, cfg, keepers);
     }
 
     function _escrow(address treasury, address owner) internal returns (JobEscrow) {
@@ -112,6 +121,7 @@ contract DeployLocal is Script {
         vm.serializeAddress(o, "adapter", address(adapter));
         vm.serializeAddress(o, "externalKernel", address(kernel));
         vm.serializeAddress(o, "depositRouteFactory", address(routes));
+        vm.serializeAddress(o, "recoveryVault", address(routes.vault()));
         vm.serializeUint(o, "deployBlock", block.number);
         string memory json = vm.serializeAddress(o, "escrow", address(escrow));
         vm.writeJson(json, "./deployments/local.json");

@@ -7,11 +7,15 @@ import {MockArbitrator} from "../../src/mocks/MockArbitrator.sol";
 import {EvaluatorRegistry} from "../../src/EvaluatorRegistry.sol";
 import {JobEscrow} from "../../src/JobEscrow.sol";
 import {EscrowDepositRoute, EscrowDepositRouteFactory} from "../../src/EscrowDepositRoute.sol";
+import {RecoveryVault} from "../../src/RecoveryVault.sol";
 
 /// @notice Invariant handler: drives JobEscrow (all lifecycle paths, instant and verdict jobs,
 ///         disputes, stale disputes, arbitrator re-pricing, registry minStake changes) and
-///         EscrowDepositRoute (x402 atomic settle, out-of-band deposits credited by keeper
-///         attestation, A-1e double-sign / duplicate-attest / non-keeper attacks, strays, sweeps).
+///         EscrowDepositRoute (x402 atomic settle, out-of-band deposits credited by k-of-n keeper
+///         attestation, A-1e double-sign / duplicate-attest / non-keeper attacks, a malicious keeper
+///         that attests wrong values (freezes), timelocked frozen-deposit resolutions, keeper-set and
+///         threshold changes mid-attestation, strays, sweeps into the RecoveryVault, vault claims and
+///         horizon releases to the treasury).
 ///         Payout ghosts are parsed from events of successful calls only.
 contract EscrowHandler is Test {
     MockUSDC public usdc;
@@ -20,7 +24,10 @@ contract EscrowHandler is Test {
     MockArbitrator public arb;
     EscrowDepositRouteFactory public factory;
     address public admin; // owner of escrow, registry and arbitrator
-    address public keeper; // allowlisted route keeper (honest in this model, A-1e)
+    RecoveryVault public vault;
+    /// keeper candidates: [0] is MALICIOUS (only ever attests wrong values), [1], [2] honest and
+    /// allowlisted at deploy, [3] honest and added / removed by rotateKeeper (A-1e v0.1.2)
+    address[4] public keeperPool;
 
     address[] public clients;
     address[] public providers;
@@ -58,6 +65,19 @@ contract EscrowHandler is Test {
     uint256 public duplicateAttestSucceeded;
     uint256 public unauthorizedSucceeded; // non-keeper attest or startSweep
     uint256 public attackAttempts;
+    /// v0.1.2 ghosts
+    uint256 public creditBelowK; // credits observed with fewer than k matching current-epoch votes (must stay 0)
+    uint256 public maliciousCredited; // credits completed by the malicious keeper's wrong attestation (must stay 0)
+    uint256 public freezes;
+    uint256 public resolutions;
+    uint256 public keeperChanges;
+    uint256 public vaultClaims;
+    uint256 public releases;
+    uint256 public votes;
+    /// route => into the vault (sweeps + flushes), paid out of the vault (claims), released to treasury
+    mapping(address => uint256) public vaultIn;
+    mapping(address => uint256) public vaultOut;
+    mapping(address => uint256) public vaultReleased;
 
     /// One actual token Transfer into a route that did not go through the atomic settle, keyed by a
     /// synthetic (txHash, logIndex): the EVM has no tx hash, so the handler plays the log indexer.
@@ -74,6 +94,8 @@ contract EscrowHandler is Test {
         uint256 credited; // total credited against this transfer id (must stay <= value)
         bool done;
         bool inSnapshot; // was uncredited when a sweep snapshot was taken for its route
+        bool frozen;
+        bool refundOnly; // the honest keepers' common policy for this deposit
     }
 
     Deposit[] internal deposits;
@@ -95,7 +117,7 @@ contract EscrowHandler is Test {
         MockArbitrator arb_,
         EscrowDepositRouteFactory factory_,
         address admin_,
-        address keeper_
+        address[4] memory keeperPool_
     ) {
         usdc = usdc_;
         escrow = escrow_;
@@ -103,7 +125,8 @@ contract EscrowHandler is Test {
         arb = arb_;
         factory = factory_;
         admin = admin_;
-        keeper = keeper_;
+        keeperPool = keeperPool_;
+        vault = factory_.vault();
         for (uint256 i = 0; i < 3; i++) {
             clients.push(_actor(string.concat("client", vm.toString(i))));
             providers.push(_actor(string.concat("provider", vm.toString(i))));
@@ -455,7 +478,7 @@ contract EscrowHandler is Test {
         } catch {}
     }
 
-    // ---------------- route actions (A-1, A-1a) ----------------
+    // ---------------- route actions (A-1, A-1a, A-1e k-of-n, RecoveryVault) ----------------
 
     function _sign(uint256 pk, address from, address to, uint256 value, uint256 vb, bytes32 nonce)
         internal
@@ -473,7 +496,7 @@ contract EscrowHandler is Test {
     }
 
     /// x402 exact payment. frontRun = someone submits the authorization to the token directly, so it
-    /// is an out-of-band Transfer the keeper must attest; otherwise the atomic settle path.
+    /// is an out-of-band Transfer the keepers must attest; otherwise the atomic settle path.
     function routePay(uint256 os, uint256 ps, bool frontRun) external {
         _c("routePay");
         uint256 oi = os % offers.length;
@@ -514,13 +537,14 @@ contract EscrowHandler is Test {
     ) internal {
         address route = routes[oi];
         uint256 k = deposits.length;
-        deposits.push(Deposit(oi, from, value, _txHash(k), k % 4, pi, vb, nonce, sig, 0, false, false));
+        bool ro = value != offers[oi].amount || k % 3 == 0;
+        deposits.push(Deposit(oi, from, value, _txHash(k), k % 4, pi, vb, nonce, sig, 0, false, false, false, ro));
         routeIn[route] += value;
         routeTransferredIn[route] += value;
     }
 
     /// A payer transfers an arbitrary (usually wrong) amount straight to a route: attributable, the
-    /// keeper refunds it.
+    /// keepers refund it.
     function payerTransfer(uint256 os, uint256 ps, uint256 amount) external {
         _c("payerTransfer");
         uint256 oi = os % offers.length;
@@ -532,7 +556,7 @@ contract EscrowHandler is Test {
         okCalls[cur]++;
     }
 
-    /// Unattributable stray (a mint: Transfer from address(0), which the keeper never attests).
+    /// Unattributable stray (a mint: Transfer from address(0), which the keepers never attest).
     function stray(uint256 rs, uint256 amount) external {
         _c("stray");
         address r = routes[rs % routes.length];
@@ -542,39 +566,177 @@ contract EscrowHandler is Test {
         okCalls[cur]++;
     }
 
-    /// Honest keeper: attest a recorded Transfer with its true (txHash, logIndex, from, value).
-    function attestPending(uint256 s, bool refundOnly) external {
-        _c("attestPending");
-        if (deposits.length == 0) return;
-        Deposit storage d = deposits[s % deposits.length];
-        if (d.done) return;
-        _attest(d, refundOnly);
+    function _id(Deposit storage d) internal view returns (bytes32) {
+        return factory.transferId(d.txHash, d.logIndex);
     }
 
-    function _attest(Deposit storage d, bool refundOnly) internal returns (bool) {
-        EscrowDepositRouteFactory.Offer memory o = offers[d.offer];
+    /// current keepers whose vote on `id` counts right now
+    function _countVotes(bytes32 id) internal view returns (uint256 n) {
+        for (uint256 i = 0; i < 4; i++) {
+            if (factory.isKeeper(keeperPool[i]) && factory.hasAttested(id, keeperPool[i])) n++;
+        }
+    }
+
+    /// an honest current keeper (pool 1..3) that has not voted on `id` this round, or address(0)
+    function _freshKeeper(bytes32 id, uint256 seed) internal view returns (address) {
+        for (uint256 j = 0; j < 3; j++) {
+            address k = keeperPool[1 + ((seed + j) % 3)];
+            if (factory.isKeeper(k) && !factory.hasAttested(id, k)) return k;
+        }
+        return address(0);
+    }
+
+    /// Book a credit of deposit d (k-of-n or resolution). rb = route balance before the call.
+    function _booked(Deposit storage d, uint256 rb, uint256 jobId, bool refunded) internal {
         address r = routes[d.offer];
+        d.done = true;
+        d.credited += d.value;
+        if (rb >= d.value) {
+            routeOut[r] += d.value;
+        } else {
+            // flushed: whole route balance into the vault, claim paid from the vault
+            routeOut[r] += rb;
+            vaultIn[r] += rb;
+            vaultOut[r] += d.value;
+            vaultClaims++;
+        }
+        routeCredited[r] += d.value;
+        routeSettles++;
+        routeAttests++;
+        if (jobId != 0) routeJobsOpened++;
+        if (refunded) attestRefunds++;
+    }
+
+    /// One honest keeper vote on deposit d. Returns whether this vote credited it.
+    function _vote(Deposit storage d, uint256 seed) internal returns (bool credited) {
+        if (d.done || d.frozen) return false;
+        bytes32 id = _id(d);
+        address k = _freshKeeper(id, seed);
+        if (k == address(0)) return false;
+        uint256 prior = _countVotes(id);
+        uint256 rb = usdc.balanceOf(routes[d.offer]);
         uint256 b0 = usdc.balanceOf(d.from);
         _begin();
-        vm.prank(keeper);
-        try factory.attestDeposit(o, d.txHash, d.logIndex, d.from, d.value, refundOnly) returns (
-            uint256 jobId, bool refunded
+        vm.prank(k);
+        try factory.attestDeposit(offers[d.offer], d.txHash, d.logIndex, d.from, d.value, d.refundOnly) returns (
+            bool c, uint256 jobId, bool refunded
         ) {
             _end(true);
+            votes++;
+            if (factory.claimOf(id).status == EscrowDepositRouteFactory.Status.Frozen) {
+                d.frozen = true; // the malicious keeper voted first this round
+                freezes++;
+                return false;
+            }
+            if (!c) return false;
+            if (prior + 1 < factory.threshold()) creditBelowK++;
             if (refunded) require(usdc.balanceOf(d.from) - b0 == d.value, "attest refund amount");
-            d.done = true;
-            d.credited += d.value;
-            routeOut[r] += d.value;
-            routeCredited[r] += d.value;
-            routeSettles++;
-            routeAttests++;
-            if (jobId != 0) routeJobsOpened++;
-            if (refunded) attestRefunds++;
+            _booked(d, rb, jobId, refunded);
             okCalls["attestPending"]++;
             return true;
         } catch {
             _end(false);
             return false;
+        }
+    }
+
+    /// Honest keepers vote until the deposit is credited (or no fresh keeper is left).
+    function _attestFull(Deposit storage d) internal returns (bool) {
+        for (uint256 j = 0; j < 4; j++) {
+            if (_vote(d, j)) return true;
+            if (d.done || d.frozen) return false;
+        }
+        return false;
+    }
+
+    /// One honest keeper vote on a recorded Transfer with its true (txHash, logIndex, from, value).
+    function attestPending(uint256 s, uint256 ks) external {
+        _c("attestPending");
+        if (deposits.length == 0) return;
+        _vote(deposits[s % deposits.length], ks);
+    }
+
+    /// The malicious keeper (pool[0]) attests a pending deposit with a wrong value or flipped refund
+    /// mode: must never credit; freezes the deposit if the honest keepers already voted this round.
+    function conflictAttest(uint256 s, bool flipRefund) external {
+        _c("conflictAttest");
+        if (deposits.length == 0) return;
+        Deposit storage d = deposits[s % deposits.length];
+        if (d.done || d.frozen) return;
+        address m = keeperPool[0];
+        bytes32 id = _id(d);
+        if (!factory.isKeeper(m) || factory.hasAttested(id, m)) return;
+        attackAttempts++;
+        uint256 v = flipRefund ? d.value : d.value + 1;
+        bool ro = flipRefund ? !d.refundOnly : d.refundOnly;
+        vm.prank(m);
+        try factory.attestDeposit(offers[d.offer], d.txHash, d.logIndex, d.from, v, ro) returns (
+            bool c, uint256, bool
+        ) {
+            if (c) maliciousCredited++;
+            if (factory.claimOf(id).status == EscrowDepositRouteFactory.Status.Frozen) {
+                d.frozen = true;
+                freezes++;
+            }
+        } catch {}
+    }
+
+    /// Admin resolves a frozen deposit through the timelock: Credit with the true values, or Reset.
+    function resolveFrozen(uint256 s, bool reset) external {
+        _c("resolveFrozen");
+        for (uint256 j = 0; j < deposits.length; j++) {
+            Deposit storage d = deposits[(s + j) % deposits.length];
+            if (!d.frozen) continue;
+            bytes32 id = _id(d);
+            EscrowDepositRouteFactory.ResolutionKind kind = reset
+                ? EscrowDepositRouteFactory.ResolutionKind.Reset
+                : EscrowDepositRouteFactory.ResolutionKind.Credit;
+            vm.prank(admin);
+            factory.proposeResolution(id, kind, routes[d.offer], d.from, d.value, d.refundOnly);
+            vm.warp(block.timestamp + factory.keeperTimelock());
+            uint256 rb = usdc.balanceOf(routes[d.offer]);
+            _begin();
+            try factory.executeResolution(id, offers[d.offer]) returns (uint256 jobId, bool refunded) {
+                _end(true);
+                resolutions++;
+                d.frozen = false;
+                if (!reset) _booked(d, rb, jobId, refunded);
+            } catch {
+                _end(false);
+                vm.prank(admin);
+                factory.cancelResolution(id);
+            }
+            return;
+        }
+    }
+
+    /// Keeper-set / threshold change through the 48h timelock, possibly mid-attestation: toggles
+    /// pool[3], toggles the malicious pool[0], or sets k to 2 or 3. May revert (k > n): fine.
+    function rotateKeeper(uint256 seed) external {
+        _c("rotateKeeper");
+        if (seed % 4 != 0) return; // thinned
+        uint256 m = (seed >> 2) % 3;
+        vm.startPrank(admin);
+        if (m == 0) factory.proposeKeeper(keeperPool[3], !factory.isKeeper(keeperPool[3]));
+        else if (m == 1) factory.proposeKeeper(keeperPool[0], !factory.isKeeper(keeperPool[0]));
+        else factory.proposeThreshold(factory.threshold() == 2 ? 3 : 2);
+        vm.stopPrank();
+        vm.warp(block.timestamp + factory.keeperTimelock());
+        if (m == 2) {
+            try factory.executeThreshold() {
+                keeperChanges++;
+            } catch {
+                vm.prank(admin);
+                factory.cancelThreshold();
+            }
+        } else {
+            address k = keeperPool[m == 0 ? 3 : 0];
+            try factory.executeKeeper(k) {
+                keeperChanges++;
+            } catch {
+                vm.prank(admin);
+                factory.cancelKeeper(k);
+            }
         }
     }
 
@@ -591,13 +753,13 @@ contract EscrowHandler is Test {
         if (bal == 0) return;
         uint256 v = d.value <= bal ? d.value : bal;
         attackAttempts++;
-        vm.prank(keeper);
-        try factory.attestDeposit(offers[oi], d.txHash, d.logIndex, d.from, v, refundOnly) {
-            duplicateAttestSucceeded++;
-            d.credited += v; // record so the per-transfer invariant sees the over-credit
-            routeOut[r] += v;
-            routeCredited[r] += v;
-        } catch {}
+        for (uint256 i = 0; i < 4; i++) {
+            if (!factory.isKeeper(keeperPool[i])) continue;
+            vm.prank(keeperPool[i]);
+            try factory.attestDeposit(offers[oi], d.txHash, d.logIndex, d.from, v, refundOnly) {
+                duplicateAttestSucceeded++;
+            } catch {}
+        }
     }
 
     /// Attack: a non-keeper attests a made-up transfer, or starts a sweep. Must revert.
@@ -619,8 +781,10 @@ contract EscrowHandler is Test {
         vm.prank(who);
         try factory.attestDeposit(offers[oi], keccak256(abi.encode("fake", ++nonceCounter)), 0, who, bal, true) {
             unauthorizedSucceeded++;
-            routeOut[routes[oi]] += bal;
-            routeCredited[routes[oi]] += bal;
+        } catch {}
+        vm.prank(who);
+        try vault.payout(routes[oi], bytes32(0), who, 1) {
+            unauthorizedSucceeded++;
         } catch {}
     }
 
@@ -648,7 +812,7 @@ contract EscrowHandler is Test {
     }
 
     /// Attack: present an out-of-band (already executed) authorization to settle, the old
-    /// front-run path. Must revert (only the keeper credits it).
+    /// front-run path. Must revert (only the keepers credit it).
     function settleUsedAuth(uint256 s) external {
         _c("settleUsedAuth");
         if (deposits.length == 0) return;
@@ -668,18 +832,20 @@ contract EscrowHandler is Test {
         escrow.setTreasury(makeAddr(string.concat("treasury", vm.toString((t >> 3) % 3))));
     }
 
-    /// Keeper starts a sweep. attestFirst = the documented keeper policy (attest every outstanding
-    /// transfer, then snapshot); otherwise a keeper that lagged behind and snapshots attributable funds.
+    /// A keeper starts a sweep. attestFirst = the documented keeper policy (attest every outstanding
+    /// transfer, then snapshot); otherwise a lagging keeper snapshots attributable funds too, which
+    /// then go to the RecoveryVault and must stay claimable there.
     function startSweep(uint256 rs, bool attestFirst) external {
         _c("startSweep");
         uint256 i = rs % routes.length;
         factory.deploy(offers[i]);
         if (attestFirst) {
             for (uint256 k = 0; k < deposits.length; k++) {
-                if (!deposits[k].done && deposits[k].offer == i && _attest(deposits[k], false)) sweepAttests++;
+                if (!deposits[k].done && deposits[k].offer == i && _attestFull(deposits[k])) sweepAttests++;
             }
         }
-        vm.prank(keeper);
+        address kp = factory.isKeeper(keeperPool[1]) ? keeperPool[1] : keeperPool[2];
+        vm.prank(kp);
         try EscrowDepositRoute(routes[i]).startSweep() {
             okCalls[cur]++;
             for (uint256 k = 0; k < deposits.length; k++) {
@@ -688,28 +854,29 @@ contract EscrowHandler is Test {
         } catch {}
     }
 
-    /// Keeper liveness model: before a due sweep executes, the keeper attests every attributable
-    /// deposit that was in the snapshot and is still uncredited. Deposits that arrived after the
-    /// snapshot are deliberately NOT attested here: the contract alone must protect them.
+    /// Anyone sweeps a due snapshot into the RecoveryVault (no attest-first needed any more: swept
+    /// attributable deposits stay claimable from the vault).
     function sweep(uint256 rs) external {
         _c("sweep");
         uint256 i = rs % routes.length;
         if (routes[i].code.length == 0) return;
         EscrowDepositRoute r = EscrowDepositRoute(routes[i]);
-        uint64 at = r.sweepableAt();
-        if (at != 0 && block.timestamp >= at) {
-            for (uint256 k = 0; k < deposits.length; k++) {
-                Deposit storage d = deposits[k];
-                if (!d.done && d.inSnapshot && d.offer == i) {
-                    require(_attest(d, true), "attest-first failed");
-                    sweepAttests++;
-                }
-            }
-        }
         try r.sweep() returns (uint256 amt) {
             routeOut[routes[i]] += amt;
             routeSwept[routes[i]] += amt;
+            vaultIn[routes[i]] += amt;
             if (amt > 0) positiveSweeps++;
+            okCalls[cur]++;
+        } catch {}
+    }
+
+    /// Anyone releases a route's vault funds that stayed unclaimed for the horizon to the treasury.
+    function releaseVault(uint256 rs) external {
+        _c("releaseVault");
+        address r = routes[rs % routes.length];
+        try vault.releaseExpired(r) returns (uint256 amt) {
+            vaultReleased[r] += amt;
+            releases++;
             okCalls[cur]++;
         } catch {}
     }
@@ -735,6 +902,15 @@ contract EscrowHandler is Test {
     function overCreditedTransfers() external view returns (uint256 n) {
         for (uint256 i = 0; i < deposits.length; i++) {
             if (deposits[i].credited > deposits[i].value) n++;
+        }
+    }
+
+    /// number of credited deposits whose on-chain claim is not Credited, or uncredited ones that are (must be 0)
+    function statusMismatches() external view returns (uint256 n) {
+        for (uint256 i = 0; i < deposits.length; i++) {
+            Deposit storage d = deposits[i];
+            bool c = factory.attested(factory.transferId(d.txHash, d.logIndex));
+            if (c != d.done) n++;
         }
     }
 

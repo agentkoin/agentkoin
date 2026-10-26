@@ -12,6 +12,7 @@ import {IEvaluatorRegistry} from "../../src/interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator} from "../../src/interfaces/IArbitrator.sol";
 import {Defaults} from "../../script/Defaults.sol";
 import {EscrowHandler} from "./EscrowHandler.sol";
+import {RecoveryVault} from "../../src/RecoveryVault.sol";
 
 /// @notice Stateful invariants for JobEscrow + EvaluatorRegistry + EscrowDepositRoute.
 contract EscrowInvariantTest is Test {
@@ -23,7 +24,10 @@ contract EscrowInvariantTest is Test {
     EscrowHandler internal handler;
     address internal admin = makeAddr("admin");
     address internal treasury = makeAddr("treasury");
-    address internal keeper = makeAddr("keeper");
+    address[4] internal pool =
+        [makeAddr("keeperMalicious"), makeAddr("keeper1"), makeAddr("keeper2"), makeAddr("keeper3")];
+    /// shorter than the 365d default so horizon releases happen within a run
+    uint64 internal constant INV_HORIZON = 60 days;
 
     function setUp() public {
         usdc = new MockUSDC();
@@ -42,18 +46,23 @@ contract EscrowInvariantTest is Test {
             admin
         );
         require(registry.isSlasher(address(escrow)), "slasher");
-        address[] memory keepers = new address[](1);
-        keepers[0] = keeper;
+        // 2-of-3 at deploy: pool[0] (malicious), pool[1], pool[2]; pool[3] is added/removed mid-run
+        address[] memory keepers = new address[](3);
+        (keepers[0], keepers[1], keepers[2]) = (pool[0], pool[1], pool[2]);
         factory = new EscrowDepositRouteFactory(
             IERC20(address(usdc)),
             address(escrow),
-            Defaults.ROUTE_SWEEP_DELAY,
-            treasury,
             admin,
-            keepers,
-            Defaults.KEEPER_TIMELOCK
+            EscrowDepositRouteFactory.Config({
+                sweepDelay: Defaults.ROUTE_SWEEP_DELAY,
+                treasury: treasury,
+                recoveryHorizon: INV_HORIZON,
+                keeperTimelock: Defaults.KEEPER_TIMELOCK,
+                threshold: Defaults.KEEPER_THRESHOLD
+            }),
+            keepers
         );
-        handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin, keeper);
+        handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin, pool);
         targetContract(address(handler));
     }
 
@@ -142,22 +151,28 @@ contract EscrowInvariantTest is Test {
         }
     }
 
-    /// A-1c/A-1e: attributable funds (out-of-band Transfers from a non-zero sender that the keeper
-    /// has not credited yet) are never swept, so each one can still be attested from the route's
-    /// balance. (Keeper model: attest outstanding deposits before a snapshot or a due sweep; deposits
-    /// arriving after the snapshot are protected by the contract's deduction alone.)
-    function invariant_A1c_AttributableFundsNeverSwept() public view {
+    /// A-1c/A-1e (v0.1.2): attributable funds are never lost before the vault horizon: every
+    /// uncredited out-of-band deposit is still covered by the route balance plus the route's unclaimed
+    /// vault funds (plus what the vault released to the treasury after the horizon).
+    function invariant_A1c_AttributableFundsRecoverable() public view {
+        RecoveryVault v = factory.vault();
         for (uint256 i = 0; i < handler.routeCount(); i++) {
             address r = handler.routes(i);
-            assertGe(usdc.balanceOf(r), handler.pendingUncredited(r), "attributable funds swept");
+            assertGe(
+                usdc.balanceOf(r) + v.unclaimed(r) + handler.vaultReleased(r),
+                handler.pendingUncredited(r),
+                "attributable funds lost"
+            );
         }
     }
 
     /// A-1e: no credited amount ever exceeds the actual Transfer into the route: per transfer id
-    /// (txHash, logIndex) credited <= its value, and per route total credited (atomic + attested)
-    /// <= total attributable Transfers in. The route's own attestedTotal agrees with the handler.
+    /// (txHash, logIndex) credited <= its value, and per route total credited (atomic + attested,
+    /// from the route or the vault) <= total attributable Transfers in. The route's own attestedTotal
+    /// agrees with the handler. On-chain claim status matches the handler's view of every deposit.
     function invariant_A1e_CreditNeverExceedsTransfer() public view {
         assertEq(handler.overCreditedTransfers(), 0, "transfer id credited above its value");
+        assertEq(handler.statusMismatches(), 0, "claim status mismatch");
         for (uint256 i = 0; i < handler.routeCount(); i++) {
             address r = handler.routes(i);
             assertLe(handler.routeCredited(r), handler.routeTransferredIn(r), "route credited > transferred in");
@@ -167,19 +182,45 @@ contract EscrowInvariantTest is Test {
         }
     }
 
+    /// A-1e v0.1.2: no credit with fewer than k matching current-epoch attestations, and the
+    /// malicious keeper's wrong attestations never complete a credit (they only freeze).
+    function invariant_A1e_NoCreditBelowK() public view {
+        assertEq(handler.creditBelowK(), 0, "credited below k");
+        assertEq(handler.maliciousCredited(), 0, "malicious attestation credited");
+        assertGe(factory.threshold(), 2, "threshold < 2 in a 2-of-3 deployment");
+        assertGe(factory.keeperCount(), factory.threshold(), "k > n");
+    }
+
+    /// v0.1.2 RecoveryVault: vault balance == sum of unclaimed == totalUnclaimed, and per route
+    /// unclaimed == swept/flushed in - claims - horizon releases.
+    function invariant_Vault_BalanceEqualsUnclaimed() public view {
+        RecoveryVault v = factory.vault();
+        uint256 sum;
+        for (uint256 i = 0; i < handler.routeCount(); i++) {
+            address r = handler.routes(i);
+            uint256 u = v.unclaimed(r);
+            sum += u;
+            assertEq(u, handler.vaultIn(r) - handler.vaultOut(r) - handler.vaultReleased(r), "vault per-route ghost");
+        }
+        assertEq(v.totalUnclaimed(), sum, "totalUnclaimed != sum");
+        assertEq(usdc.balanceOf(address(v)), sum, "vault balance != unclaimed sum");
+    }
+
     /// A-1e: every attack attempt (same-nonce double-sign, settling a used authorization, duplicate
-    /// attestation, non-keeper attest / startSweep) failed.
+    /// attestation, non-keeper attest / startSweep / vault payout) failed.
     function invariant_A1e_AttacksFail() public view {
         assertEq(handler.exploitSucceeded(), 0, "double-sign / used-auth settle succeeded");
         assertEq(handler.duplicateAttestSucceeded(), 0, "duplicate attestation succeeded");
         assertEq(handler.unauthorizedSucceeded(), 0, "non-keeper call succeeded");
     }
 
-    /// A-1d: every deployed route sweeps to the destination fixed at creation.
+    /// A-1d: every deployed route sweeps to the destination fixed at creation (the RecoveryVault).
     function invariant_A1d_SweepToImmutable() public view {
         for (uint256 i = 0; i < handler.routeCount(); i++) {
             address r = handler.routes(i);
-            if (r.code.length != 0) assertEq(EscrowDepositRoute(r).sweepTo(), treasury, "sweepTo changed");
+            if (r.code.length != 0) {
+                assertEq(EscrowDepositRoute(r).sweepTo(), address(factory.vault()), "sweepTo changed");
+            }
         }
     }
 
@@ -191,7 +232,7 @@ contract EscrowInvariantTest is Test {
     /// Successful-call counts per action for the run (printed with -vv). Shows the handler reaches
     /// deep states (rulings, stale disputes, sweeps), not just reverting calls.
     function afterInvariant() public view {
-        string[18] memory names = [
+        string[20] memory names = [
             "createAndFund",
             "submit",
             "verdict",
@@ -209,7 +250,9 @@ contract EscrowInvariantTest is Test {
             "sweep",
             "fund",
             "payerTransfer",
-            "stray"
+            "stray",
+            "resolveFrozen",
+            "releaseVault"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {
@@ -219,5 +262,8 @@ contract EscrowInvariantTest is Test {
         console2.log("sweepAttests", handler.sweepAttests(), "positiveSweeps", handler.positiveSweeps());
         console2.log("attests", handler.routeAttests(), "attestRefunds", handler.attestRefunds());
         console2.log("attackAttempts", handler.attackAttempts(), "deposits", handler.depositCount());
+        console2.log("votes", handler.votes(), "freezes", handler.freezes());
+        console2.log("resolutions", handler.resolutions(), "keeperChanges", handler.keeperChanges());
+        console2.log("vaultClaims", handler.vaultClaims(), "releases", handler.releases());
     }
 }

@@ -30,18 +30,54 @@ abstract contract BaseTest is Test {
     address internal evaluator2 = makeAddr("evaluator2");
     address internal outsider = makeAddr("outsider");
     address internal keeper = makeAddr("keeper");
+    address internal keeper2 = makeAddr("keeper2");
+    address internal keeper3 = makeAddr("keeper3");
 
     bytes32 internal constant SPEC = keccak256("spec-v1");
     bytes32 internal constant DELIVERABLE = keccak256("deliverable");
     bytes32 internal constant REASON = keccak256("reason");
 
-    /// Route factory owned by `owner` with `keeper` allowlisted at deploy (A-1e).
-    function _newFactory(uint64 sweepDelay, address sweepTo) internal returns (EscrowDepositRouteFactory) {
-        address[] memory ks = new address[](1);
-        ks[0] = keeper;
+    /// Route factory owned by `owner`, keepers {keeper, keeper2, keeper3}, default threshold 2-of-3
+    /// (A-1e v0.1.2). `treasury_` receives RecoveryVault funds unclaimed after the horizon.
+    function _newFactory(uint64 sweepDelay, address treasury_) internal returns (EscrowDepositRouteFactory) {
+        return _newFactoryK(sweepDelay, treasury_, Defaults.KEEPER_THRESHOLD);
+    }
+
+    function _newFactoryK(uint64 sweepDelay, address treasury_, uint8 k) internal returns (EscrowDepositRouteFactory) {
+        address[] memory ks = new address[](3);
+        (ks[0], ks[1], ks[2]) = (keeper, keeper2, keeper3);
         return new EscrowDepositRouteFactory(
-            IERC20(address(usdc)), address(escrow), sweepDelay, sweepTo, owner, ks, Defaults.KEEPER_TIMELOCK
+            IERC20(address(usdc)),
+            address(escrow),
+            owner,
+            EscrowDepositRouteFactory.Config({
+                sweepDelay: sweepDelay,
+                treasury: treasury_,
+                recoveryHorizon: Defaults.RECOVERY_HORIZON,
+                keeperTimelock: Defaults.KEEPER_TIMELOCK,
+                threshold: k
+            }),
+            ks
         );
+    }
+
+    /// Two matching keeper attestations (2-of-3): the first only records, the second credits.
+    function _attest2(
+        EscrowDepositRouteFactory f,
+        EscrowDepositRouteFactory.Offer memory o,
+        bytes32 txHash,
+        uint256 logIndex,
+        address from,
+        uint256 value,
+        bool refundOnly
+    ) internal returns (uint256 jobId, bool refunded) {
+        vm.prank(keeper);
+        (bool c1,,) = f.attestDeposit(o, txHash, logIndex, from, value, refundOnly);
+        require(!c1, "1-of-3 credited");
+        vm.prank(keeper2);
+        bool c2;
+        (c2, jobId, refunded) = f.attestDeposit(o, txHash, logIndex, from, value, refundOnly);
+        require(c2, "2-of-3 did not credit");
     }
 
     function setUp() public virtual {
