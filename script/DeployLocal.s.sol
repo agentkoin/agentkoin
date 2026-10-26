@@ -60,9 +60,23 @@ contract DeployLocal is Script {
         if (address(escrow) != slashers[0] || address(adapter) != slashers[1]) revert PredictionMismatch();
         identity = new MockIdentityRegistry();
         kernel = new MockERC8183Kernel(IERC20(address(usdc)), treasury, KERNEL_PLATFORM_FEE_BP, KERNEL_EVALUATOR_FEE_BP);
-        routes = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), sweepDelay, treasury);
+        routes = _routeFactory(treasury, deployer, sweepDelay);
         vm.stopBroadcast();
         _write(treasury);
+    }
+
+    /// A-1e: keeper allowlist fixed at deploy (default: the deployer, i.e. public Anvil key #0, which
+    ///       agent/scripts/keeper.mjs uses by default); later changes are timelocked.
+    function _routeFactory(address treasury, address owner, uint64 sweepDelay)
+        internal
+        returns (EscrowDepositRouteFactory)
+    {
+        address[] memory keepers = new address[](1);
+        keepers[0] = vm.envOr("ROUTE_KEEPER", owner);
+        uint64 keeperTimelock = uint64(vm.envOr("KEEPER_TIMELOCK", uint256(Defaults.KEEPER_TIMELOCK)));
+        return new EscrowDepositRouteFactory(
+            IERC20(address(usdc)), address(escrow), sweepDelay, treasury, owner, keepers, keeperTimelock
+        );
     }
 
     function _escrow(address treasury, address owner) internal returns (JobEscrow) {

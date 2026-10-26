@@ -11,6 +11,7 @@ import {IEvaluatorRegistry} from "../src/interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator} from "../src/interfaces/IArbitrator.sol";
 import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
 import {Defaults} from "../script/Defaults.sol";
+import {EscrowDepositRouteFactory} from "../src/EscrowDepositRoute.sol";
 
 abstract contract BaseTest is Test {
     uint256 internal constant USDC = 1e6;
@@ -28,10 +29,20 @@ abstract contract BaseTest is Test {
     address internal evaluator = makeAddr("evaluator");
     address internal evaluator2 = makeAddr("evaluator2");
     address internal outsider = makeAddr("outsider");
+    address internal keeper = makeAddr("keeper");
 
     bytes32 internal constant SPEC = keccak256("spec-v1");
     bytes32 internal constant DELIVERABLE = keccak256("deliverable");
     bytes32 internal constant REASON = keccak256("reason");
+
+    /// Route factory owned by `owner` with `keeper` allowlisted at deploy (A-1e).
+    function _newFactory(uint64 sweepDelay, address sweepTo) internal returns (EscrowDepositRouteFactory) {
+        address[] memory ks = new address[](1);
+        ks[0] = keeper;
+        return new EscrowDepositRouteFactory(
+            IERC20(address(usdc)), address(escrow), sweepDelay, sweepTo, owner, ks, Defaults.KEEPER_TIMELOCK
+        );
+    }
 
     function setUp() public virtual {
         usdc = new MockUSDC();

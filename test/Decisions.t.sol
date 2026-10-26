@@ -269,8 +269,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_StandardExactPayment_OpensEscrowJob() public {
-        EscrowDepositRouteFactory f =
-            new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
+        EscrowDepositRouteFactory f = _newFactory(Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         assertEq(payTo.code.length, 0); // counterfactual
@@ -299,8 +298,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_OfferBoundIntoAddress() public {
-        EscrowDepositRouteFactory f =
-            new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
+        EscrowDepositRouteFactory f = _newFactory(Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         EscrowDepositRouteFactory.Offer memory o2 = _offer();
         o2.provider = outsider;
@@ -318,9 +316,11 @@ contract DecisionsTest is BaseTest {
         f.settle(o, payer, 1 * USDC, 0, vb, bytes32(uint256(5)), sig);
     }
 
-    function test_A1_Route_FrontRunDirectTransfer_StillOpensJob() public {
-        EscrowDepositRouteFactory f =
-            new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
+    /// A-1e (v0.1.1): no front-run settle path. An authorization already executed on the token can
+    /// no longer be credited by presenting it to settle (the token rejects the used nonce); the
+    /// funds are credited only by a keeper attestation of the Transfer log.
+    function test_A1e_Route_FrontRun_SettleReverts_KeeperAttestOpensJob() public {
+        EscrowDepositRouteFactory f = _newFactory(Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         (address payer, uint256 pk) = makeAddrAndKey("payer");
@@ -329,16 +329,19 @@ contract DecisionsTest is BaseTest {
         bytes32 nonce = bytes32(uint256(9));
         bytes memory sig =
             _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
-        usdc.transferWithAuthorization(payer, payTo, 2 * USDC, 0, vb, nonce, sig); // someone submits to the token directly
+        usdc.transferWithAuthorization(payer, payTo, 2 * USDC, 0, vb, nonce, sig); // submitted to the token directly
         assertEq(usdc.balanceOf(payTo), 2 * USDC);
-        (, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
+        vm.expectRevert(MockUSDC.AuthorizationAlreadyUsed.selector);
+        f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
+        vm.prank(keeper);
+        (uint256 jobId, bool refunded) = f.attestDeposit(o, keccak256("tx9"), 0, payer, 2 * USDC, false);
+        assertFalse(refunded);
         assertEq(escrow.getJob(jobId).client, payer);
         assertEq(usdc.balanceOf(payTo), 0);
     }
 
-    function test_A1_Route_FrontRun_RefundsIfJobCannotOpen() public {
-        EscrowDepositRouteFactory f =
-            new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
+    function test_A1e_Route_Attest_RefundsIfJobCannotOpen() public {
+        EscrowDepositRouteFactory f = _newFactory(Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         o.evaluator = evaluator2; // not staked => createAndFundFor reverts
         address payTo = f.routeFor(o);
@@ -348,14 +351,16 @@ contract DecisionsTest is BaseTest {
         bytes32 nonce = bytes32(uint256(10));
         bytes memory sig =
             _signAuth(pk, usdc.TRANSFER_WITH_AUTHORIZATION_TYPEHASH(), payer, payTo, 2 * USDC, 0, vb, nonce);
-        // normal path: whole settle reverts, payer not charged
+        // atomic path: whole settle reverts, payer not charged
         vm.expectRevert(abi.encodeWithSelector(JobEscrow.EvaluatorNotActive.selector, evaluator2));
         f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
         assertEq(usdc.balanceOf(payer), 10 * USDC);
-        // front-run path: funds land, settle refunds them
+        // funds land outside settle; keeper attestation refunds them because the job cannot open
         usdc.transferWithAuthorization(payer, payTo, 2 * USDC, 0, vb, nonce, sig);
-        (, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig);
+        vm.prank(keeper);
+        (uint256 jobId, bool refunded) = f.attestDeposit(o, keccak256("tx10"), 1, payer, 2 * USDC, false);
         assertEq(jobId, 0);
+        assertTrue(refunded);
         assertEq(usdc.balanceOf(payer), 10 * USDC);
     }
 

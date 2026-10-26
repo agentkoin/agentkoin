@@ -10,7 +10,8 @@ import {EscrowDepositRoute, EscrowDepositRouteFactory} from "../../src/EscrowDep
 
 /// @notice Invariant handler: drives JobEscrow (all lifecycle paths, instant and verdict jobs,
 ///         disputes, stale disputes, arbitrator re-pricing, registry minStake changes) and
-///         EscrowDepositRoute (x402 exact settle, front-run deposits, strays, sweeps).
+///         EscrowDepositRoute (x402 atomic settle, out-of-band deposits credited by keeper
+///         attestation, A-1e double-sign / duplicate-attest / non-keeper attacks, strays, sweeps).
 ///         Payout ghosts are parsed from events of successful calls only.
 contract EscrowHandler is Test {
     MockUSDC public usdc;
@@ -19,6 +20,7 @@ contract EscrowHandler is Test {
     MockArbitrator public arb;
     EscrowDepositRouteFactory public factory;
     address public admin; // owner of escrow, registry and arbitrator
+    address public keeper; // allowlisted route keeper (honest in this model, A-1e)
 
     address[] public clients;
     address[] public providers;
@@ -36,27 +38,45 @@ contract EscrowHandler is Test {
     mapping(uint256 => uint256) public settleEvents;
     /// evaluator => total ever staked
     mapping(address => uint256) public staked;
-    /// route => token units in (front-run deposits + strays) and out (front-run settles/refunds + sweeps)
+    /// route => token units in (all Transfers into the route) and out (jobs/refunds/sweeps)
     mapping(address => uint256) public routeIn;
     mapping(address => uint256) public routeOut;
     mapping(address => uint256) public routeSwept;
+    /// route => sum of actual Transfers into it from a non-zero sender (attributable deposits,
+    /// including the atomic-settle transfers)
+    mapping(address => uint256) public routeTransferredIn;
+    /// route => total credited (atomic settles + attestations), as observed by the handler
+    mapping(address => uint256) public routeCredited;
     uint256 public routeJobsOpened;
-    uint256 public routeSettles;
-    uint256 public routeRefunds;
-    uint256 public sweepRefunds; // refund-first refunds done right before a due sweep
+    uint256 public routeSettles; // successful atomic settles + attestations
+    uint256 public routeAttests;
+    uint256 public attestRefunds;
+    uint256 public sweepAttests; // attest-first credits done right before a snapshot or a due sweep
     uint256 public positiveSweeps;
+    /// A-1e attack ghosts: each must stay 0
+    uint256 public exploitSucceeded; // same-nonce double-sign or settle of a used authorization
+    uint256 public duplicateAttestSucceeded;
+    uint256 public unauthorizedSucceeded; // non-keeper attest or startSweep
+    uint256 public attackAttempts;
 
-    struct PendingAuth {
+    /// One actual token Transfer into a route that did not go through the atomic settle, keyed by a
+    /// synthetic (txHash, logIndex): the EVM has no tx hash, so the handler plays the log indexer.
+    struct Deposit {
         uint256 offer;
-        uint256 payer;
+        address from;
+        uint256 value;
+        bytes32 txHash;
+        uint256 logIndex;
+        uint256 payer; // index, for the signature (front-run authorizations)
         uint256 validBefore;
         bytes32 nonce;
-        bytes sig;
+        bytes sig; // empty for plain transfers
+        uint256 credited; // total credited against this transfer id (must stay <= value)
         bool done;
-        bool inSnapshot; // was unsettled when a sweep snapshot was taken for its route
+        bool inSnapshot; // was uncredited when a sweep snapshot was taken for its route
     }
 
-    PendingAuth[] internal pending;
+    Deposit[] internal deposits;
     uint256 internal nonceCounter;
     mapping(string => uint256) public calls;
     /// successful (non-reverting) protocol calls per action, to check the handler reaches states
@@ -74,7 +94,8 @@ contract EscrowHandler is Test {
         EvaluatorRegistry registry_,
         MockArbitrator arb_,
         EscrowDepositRouteFactory factory_,
-        address admin_
+        address admin_,
+        address keeper_
     ) {
         usdc = usdc_;
         escrow = escrow_;
@@ -82,6 +103,7 @@ contract EscrowHandler is Test {
         arb = arb_;
         factory = factory_;
         admin = admin_;
+        keeper = keeper_;
         for (uint256 i = 0; i < 3; i++) {
             clients.push(_actor(string.concat("client", vm.toString(i))));
             providers.push(_actor(string.concat("provider", vm.toString(i))));
@@ -446,7 +468,12 @@ contract EscrowHandler is Test {
         return abi.encodePacked(r, s, v);
     }
 
-    /// x402 exact payment. frontRun = someone submits the authorization to the token directly first.
+    function _txHash(uint256 k) internal pure returns (bytes32) {
+        return keccak256(abi.encode("tx", k));
+    }
+
+    /// x402 exact payment. frontRun = someone submits the authorization to the token directly, so it
+    /// is an out-of-band Transfer the keeper must attest; otherwise the atomic settle path.
     function routePay(uint256 os, uint256 ps, bool frontRun) external {
         _c("routePay");
         uint256 oi = os % offers.length;
@@ -458,13 +485,17 @@ contract EscrowHandler is Test {
         bytes memory sig = _sign(payerKeys[pi], payers[pi], route, o.amount, vb, nonce);
         if (frontRun) {
             usdc.transferWithAuthorization(payers[pi], route, o.amount, 0, vb, nonce, sig);
-            routeIn[route] += o.amount;
-            pending.push(PendingAuth(oi, pi, vb, nonce, sig, false, false));
+            _recordDeposit(oi, payers[pi], o.amount, pi, vb, nonce, sig);
             return;
         }
         _begin();
         try factory.settle(o, payers[pi], o.amount, 0, vb, nonce, sig) returns (address, uint256 jobId) {
             _end(true);
+            // atomic: the Transfer in and the credit happen in the same call
+            routeIn[route] += o.amount;
+            routeOut[route] += o.amount;
+            routeTransferredIn[route] += o.amount;
+            routeCredited[route] += o.amount;
             routeSettles++;
             if (jobId != 0) routeJobsOpened++;
         } catch {
@@ -472,32 +503,161 @@ contract EscrowHandler is Test {
         }
     }
 
-    function settlePending(uint256 s) external {
-        _c("settlePending");
-        if (pending.length == 0) return;
-        PendingAuth storage p = pending[s % pending.length];
-        if (p.done) return;
-        EscrowDepositRouteFactory.Offer memory o = offers[p.offer];
-        _begin();
-        try factory.settle(o, payers[p.payer], o.amount, 0, p.validBefore, p.nonce, p.sig) returns (
-            address, uint256 jobId
-        ) {
-            _end(true);
-            p.done = true;
-            routeOut[routes[p.offer]] += o.amount; // into a job, or refunded to the payer
-            routeSettles++;
-            if (jobId != 0) routeJobsOpened++;
-        } catch {
-            _end(false);
-        }
+    function _recordDeposit(
+        uint256 oi,
+        address from,
+        uint256 value,
+        uint256 pi,
+        uint256 vb,
+        bytes32 nonce,
+        bytes memory sig
+    ) internal {
+        address route = routes[oi];
+        uint256 k = deposits.length;
+        deposits.push(Deposit(oi, from, value, _txHash(k), k % 4, pi, vb, nonce, sig, 0, false, false));
+        routeIn[route] += value;
+        routeTransferredIn[route] += value;
     }
 
+    /// A payer transfers an arbitrary (usually wrong) amount straight to a route: attributable, the
+    /// keeper refunds it.
+    function payerTransfer(uint256 os, uint256 ps, uint256 amount) external {
+        _c("payerTransfer");
+        uint256 oi = os % offers.length;
+        uint256 pi = ps % payers.length;
+        amount = bound(amount, 1, 5e6);
+        vm.prank(payers[pi]);
+        usdc.transfer(routes[oi], amount);
+        _recordDeposit(oi, payers[pi], amount, pi, 0, bytes32(0), "");
+        okCalls[cur]++;
+    }
+
+    /// Unattributable stray (a mint: Transfer from address(0), which the keeper never attests).
     function stray(uint256 rs, uint256 amount) external {
         _c("stray");
         address r = routes[rs % routes.length];
         amount = bound(amount, 1, 10e6);
         usdc.mint(r, amount);
         routeIn[r] += amount;
+        okCalls[cur]++;
+    }
+
+    /// Honest keeper: attest a recorded Transfer with its true (txHash, logIndex, from, value).
+    function attestPending(uint256 s, bool refundOnly) external {
+        _c("attestPending");
+        if (deposits.length == 0) return;
+        Deposit storage d = deposits[s % deposits.length];
+        if (d.done) return;
+        _attest(d, refundOnly);
+    }
+
+    function _attest(Deposit storage d, bool refundOnly) internal returns (bool) {
+        EscrowDepositRouteFactory.Offer memory o = offers[d.offer];
+        address r = routes[d.offer];
+        uint256 b0 = usdc.balanceOf(d.from);
+        _begin();
+        vm.prank(keeper);
+        try factory.attestDeposit(o, d.txHash, d.logIndex, d.from, d.value, refundOnly) returns (
+            uint256 jobId, bool refunded
+        ) {
+            _end(true);
+            if (refunded) require(usdc.balanceOf(d.from) - b0 == d.value, "attest refund amount");
+            d.done = true;
+            d.credited += d.value;
+            routeOut[r] += d.value;
+            routeCredited[r] += d.value;
+            routeSettles++;
+            routeAttests++;
+            if (jobId != 0) routeJobsOpened++;
+            if (refunded) attestRefunds++;
+            okCalls["attestPending"]++;
+            return true;
+        } catch {
+            _end(false);
+            return false;
+        }
+    }
+
+    /// Attack: re-attest an already credited transfer id (same txHash, logIndex), possibly with other
+    /// parameters / to another route. Must revert.
+    function attestDuplicate(uint256 s, uint256 os, bool refundOnly) external {
+        _c("attestDuplicate");
+        if (deposits.length == 0) return;
+        Deposit storage d = deposits[s % deposits.length];
+        if (!d.done) return;
+        uint256 oi = os % offers.length;
+        address r = routes[oi];
+        uint256 bal = usdc.balanceOf(r);
+        if (bal == 0) return;
+        uint256 v = d.value <= bal ? d.value : bal;
+        attackAttempts++;
+        vm.prank(keeper);
+        try factory.attestDeposit(offers[oi], d.txHash, d.logIndex, d.from, v, refundOnly) {
+            duplicateAttestSucceeded++;
+            d.credited += v; // record so the per-transfer invariant sees the over-credit
+            routeOut[r] += v;
+            routeCredited[r] += v;
+        } catch {}
+    }
+
+    /// Attack: a non-keeper attests a made-up transfer, or starts a sweep. Must revert.
+    function unauthorized(uint256 os, uint256 ps, bool sweepStart) external {
+        _c("unauthorized");
+        uint256 oi = os % offers.length;
+        address who = payers[ps % payers.length];
+        attackAttempts++;
+        if (sweepStart) {
+            factory.deploy(offers[oi]);
+            vm.prank(who);
+            try EscrowDepositRoute(routes[oi]).startSweep() {
+                unauthorizedSucceeded++;
+            } catch {}
+            return;
+        }
+        uint256 bal = usdc.balanceOf(routes[oi]);
+        if (bal == 0) return;
+        vm.prank(who);
+        try factory.attestDeposit(offers[oi], keccak256(abi.encode("fake", ++nonceCounter)), 0, who, bal, true) {
+            unauthorizedSucceeded++;
+            routeOut[routes[oi]] += bal;
+            routeCredited[routes[oi]] += bal;
+        } catch {}
+    }
+
+    /// Attack (A-1e): sign A (to = route, offer amount) and B (to = elsewhere, 1 unit) with one nonce,
+    /// execute B, then try to get A credited through the route's settle. Must revert.
+    function doubleSignAttack(uint256 os, uint256 ps) external {
+        _c("doubleSignAttack");
+        uint256 oi = os % offers.length;
+        uint256 pi = ps % payers.length;
+        bytes32 nonce = bytes32(++nonceCounter);
+        uint256 vb = block.timestamp + 1 hours;
+        _executeDecoy(pi, nonce, vb);
+        attackAttempts++;
+        EscrowDepositRouteFactory.Offer memory o = offers[oi];
+        bytes memory a = _sign(payerKeys[pi], payers[pi], routes[oi], o.amount, vb, nonce);
+        try factory.settle(o, payers[pi], o.amount, 0, vb, nonce, a) {
+            exploitSucceeded++;
+        } catch {}
+    }
+
+    function _executeDecoy(uint256 pi, bytes32 nonce, uint256 vb) internal {
+        address sink = makeAddr("sink");
+        bytes memory b = _sign(payerKeys[pi], payers[pi], sink, 1, vb, nonce);
+        usdc.transferWithAuthorization(payers[pi], sink, 1, 0, vb, nonce, b);
+    }
+
+    /// Attack: present an out-of-band (already executed) authorization to settle, the old
+    /// front-run path. Must revert (only the keeper credits it).
+    function settleUsedAuth(uint256 s) external {
+        _c("settleUsedAuth");
+        if (deposits.length == 0) return;
+        Deposit storage d = deposits[s % deposits.length];
+        if (d.sig.length == 0) return;
+        attackAttempts++;
+        try factory.settle(offers[d.offer], d.from, d.value, 0, d.validBefore, d.nonce, d.sig) {
+            exploitSucceeded++;
+        } catch {}
     }
 
     /// A-1d: rotating the escrow treasury must not redirect any route's sweep.
@@ -508,46 +668,29 @@ contract EscrowHandler is Test {
         escrow.setTreasury(makeAddr(string.concat("treasury", vm.toString((t >> 3) % 3))));
     }
 
-    /// A-1c: refund an attributable (presented) front-run deposit to its payer. Permissionless.
-    function refundPending(uint256 s) external {
-        _c("refundPending");
-        if (pending.length == 0) return;
-        PendingAuth storage p = pending[s % pending.length];
-        if (p.done) return;
-        _refund(p);
-    }
-
-    function _refund(PendingAuth storage p) internal returns (bool) {
-        EscrowDepositRouteFactory.Offer memory o = offers[p.offer];
-        address r = factory.deploy(o);
-        uint256 b0 = usdc.balanceOf(payers[p.payer]);
-        try EscrowDepositRoute(r).refund(payers[p.payer], o.amount, 0, p.validBefore, p.nonce, p.sig) {
-            require(usdc.balanceOf(payers[p.payer]) - b0 == o.amount, "refund amount");
-            p.done = true;
-            routeOut[r] += o.amount;
-            routeRefunds++;
-            okCalls["refundPending"]++;
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    function startSweep(uint256 rs) external {
+    /// Keeper starts a sweep. attestFirst = the documented keeper policy (attest every outstanding
+    /// transfer, then snapshot); otherwise a keeper that lagged behind and snapshots attributable funds.
+    function startSweep(uint256 rs, bool attestFirst) external {
         _c("startSweep");
         uint256 i = rs % routes.length;
         factory.deploy(offers[i]);
+        if (attestFirst) {
+            for (uint256 k = 0; k < deposits.length; k++) {
+                if (!deposits[k].done && deposits[k].offer == i && _attest(deposits[k], false)) sweepAttests++;
+            }
+        }
+        vm.prank(keeper);
         try EscrowDepositRoute(routes[i]).startSweep() {
             okCalls[cur]++;
-            for (uint256 k = 0; k < pending.length; k++) {
-                if (!pending[k].done && pending[k].offer == i) pending[k].inSnapshot = true;
+            for (uint256 k = 0; k < deposits.length; k++) {
+                if (!deposits[k].done && deposits[k].offer == i) deposits[k].inSnapshot = true;
             }
         } catch {}
     }
 
-    /// Keeper model (A-1c refund first): before executing a due sweep, refund every attributable
-    /// deposit that was in the snapshot and is still unsettled. Deposits that arrived after the
-    /// snapshot are deliberately NOT refunded here: the contract alone must protect them.
+    /// Keeper liveness model: before a due sweep executes, the keeper attests every attributable
+    /// deposit that was in the snapshot and is still uncredited. Deposits that arrived after the
+    /// snapshot are deliberately NOT attested here: the contract alone must protect them.
     function sweep(uint256 rs) external {
         _c("sweep");
         uint256 i = rs % routes.length;
@@ -555,11 +698,11 @@ contract EscrowHandler is Test {
         EscrowDepositRoute r = EscrowDepositRoute(routes[i]);
         uint64 at = r.sweepableAt();
         if (at != 0 && block.timestamp >= at) {
-            for (uint256 k = 0; k < pending.length; k++) {
-                PendingAuth storage p = pending[k];
-                if (!p.done && p.inSnapshot && p.offer == i) {
-                    require(_refund(p), "refund-first failed");
-                    sweepRefunds++;
+            for (uint256 k = 0; k < deposits.length; k++) {
+                Deposit storage d = deposits[k];
+                if (!d.done && d.inSnapshot && d.offer == i) {
+                    require(_attest(d, true), "attest-first failed");
+                    sweepAttests++;
                 }
             }
         }
@@ -581,10 +724,22 @@ contract EscrowHandler is Test {
         return routes.length;
     }
 
-    function pendingUnsettled(address route) external view returns (uint256 amt) {
-        for (uint256 i = 0; i < pending.length; i++) {
-            if (!pending[i].done && routes[pending[i].offer] == route) amt += offers[pending[i].offer].amount;
+    /// attributable deposits not yet credited
+    function pendingUncredited(address route) external view returns (uint256 amt) {
+        for (uint256 i = 0; i < deposits.length; i++) {
+            if (!deposits[i].done && routes[deposits[i].offer] == route) amt += deposits[i].value;
         }
+    }
+
+    /// number of transfer ids credited more than their actual Transfer value (must be 0)
+    function overCreditedTransfers() external view returns (uint256 n) {
+        for (uint256 i = 0; i < deposits.length; i++) {
+            if (deposits[i].credited > deposits[i].value) n++;
+        }
+    }
+
+    function depositCount() external view returns (uint256) {
+        return deposits.length;
     }
 
     function payerCount() external view returns (uint256) {

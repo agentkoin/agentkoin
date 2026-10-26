@@ -23,6 +23,7 @@ contract EscrowInvariantTest is Test {
     EscrowHandler internal handler;
     address internal admin = makeAddr("admin");
     address internal treasury = makeAddr("treasury");
+    address internal keeper = makeAddr("keeper");
 
     function setUp() public {
         usdc = new MockUSDC();
@@ -41,9 +42,18 @@ contract EscrowInvariantTest is Test {
             admin
         );
         require(registry.isSlasher(address(escrow)), "slasher");
-        factory =
-            new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
-        handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin);
+        address[] memory keepers = new address[](1);
+        keepers[0] = keeper;
+        factory = new EscrowDepositRouteFactory(
+            IERC20(address(usdc)),
+            address(escrow),
+            Defaults.ROUTE_SWEEP_DELAY,
+            treasury,
+            admin,
+            keepers,
+            Defaults.KEEPER_TIMELOCK
+        );
+        handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin, keeper);
         targetContract(address(handler));
     }
 
@@ -124,8 +134,7 @@ contract EscrowInvariantTest is Test {
         assertEq(usdc.balanceOf(address(registry)), sumStake, "registry balance != sum of stakes");
     }
 
-    /// Routes: balance == unsettled inflows; sweeps never touch funds a front-run payer could
-    /// still settle beyond what the snapshot allowed; no settled payment stays in a route.
+    /// Routes: balance == all Transfers in - (credits + sweeps); no credited payment stays in a route.
     function invariant_RouteAccounting() public view {
         for (uint256 i = 0; i < handler.routeCount(); i++) {
             address r = handler.routes(i);
@@ -133,15 +142,37 @@ contract EscrowInvariantTest is Test {
         }
     }
 
-    /// A-1c refund first: attributable funds (front-run deposits from a known authorization `from`
-    /// that are still unsettled) are never swept, so every one of them is still settleable or
-    /// refundable from the route's balance. (Keeper refunds snapshot deposits before a due sweep;
-    /// deposits arriving after the snapshot are protected by the contract's deduction alone.)
+    /// A-1c/A-1e: attributable funds (out-of-band Transfers from a non-zero sender that the keeper
+    /// has not credited yet) are never swept, so each one can still be attested from the route's
+    /// balance. (Keeper model: attest outstanding deposits before a snapshot or a due sweep; deposits
+    /// arriving after the snapshot are protected by the contract's deduction alone.)
     function invariant_A1c_AttributableFundsNeverSwept() public view {
         for (uint256 i = 0; i < handler.routeCount(); i++) {
             address r = handler.routes(i);
-            assertGe(usdc.balanceOf(r), handler.pendingUnsettled(r), "attributable funds swept");
+            assertGe(usdc.balanceOf(r), handler.pendingUncredited(r), "attributable funds swept");
         }
+    }
+
+    /// A-1e: no credited amount ever exceeds the actual Transfer into the route: per transfer id
+    /// (txHash, logIndex) credited <= its value, and per route total credited (atomic + attested)
+    /// <= total attributable Transfers in. The route's own attestedTotal agrees with the handler.
+    function invariant_A1e_CreditNeverExceedsTransfer() public view {
+        assertEq(handler.overCreditedTransfers(), 0, "transfer id credited above its value");
+        for (uint256 i = 0; i < handler.routeCount(); i++) {
+            address r = handler.routes(i);
+            assertLe(handler.routeCredited(r), handler.routeTransferredIn(r), "route credited > transferred in");
+            if (r.code.length != 0) {
+                assertLe(EscrowDepositRoute(r).attestedTotal(), handler.routeCredited(r), "attestedTotal");
+            }
+        }
+    }
+
+    /// A-1e: every attack attempt (same-nonce double-sign, settling a used authorization, duplicate
+    /// attestation, non-keeper attest / startSweep) failed.
+    function invariant_A1e_AttacksFail() public view {
+        assertEq(handler.exploitSucceeded(), 0, "double-sign / used-auth settle succeeded");
+        assertEq(handler.duplicateAttestSucceeded(), 0, "duplicate attestation succeeded");
+        assertEq(handler.unauthorizedSucceeded(), 0, "non-keeper call succeeded");
     }
 
     /// A-1d: every deployed route sweeps to the destination fixed at creation.
@@ -160,7 +191,7 @@ contract EscrowInvariantTest is Test {
     /// Successful-call counts per action for the run (printed with -vv). Shows the handler reaches
     /// deep states (rulings, stale disputes, sweeps), not just reverting calls.
     function afterInvariant() public view {
-        string[17] memory names = [
+        string[18] memory names = [
             "createAndFund",
             "submit",
             "verdict",
@@ -173,17 +204,20 @@ contract EscrowInvariantTest is Test {
             "claimRefund",
             "postProviderBond",
             "routePay",
-            "settlePending",
+            "attestPending",
             "startSweep",
             "sweep",
             "fund",
-            "refundPending"
+            "payerTransfer",
+            "stray"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {
             line = string.concat(line, " ", names[i], "=", vm.toString(handler.okCalls(names[i])));
         }
         console2.log(line);
-        console2.log("sweepRefunds", handler.sweepRefunds(), "positiveSweeps", handler.positiveSweeps());
+        console2.log("sweepAttests", handler.sweepAttests(), "positiveSweeps", handler.positiveSweeps());
+        console2.log("attests", handler.routeAttests(), "attestRefunds", handler.attestRefunds());
+        console2.log("attackAttempts", handler.attackAttempts(), "deposits", handler.depositCount());
     }
 }
