@@ -7,7 +7,7 @@ import {JobEscrow} from "../src/JobEscrow.sol";
 contract FuzzTest is BaseTest {
     function _sumBalances() internal view returns (uint256) {
         return usdc.balanceOf(client) + usdc.balanceOf(provider) + usdc.balanceOf(evaluator) + usdc.balanceOf(treasury)
-            + usdc.balanceOf(address(escrow)) + usdc.balanceOf(address(registry));
+            + usdc.balanceOf(address(escrow)) + usdc.balanceOf(address(registry)) + usdc.balanceOf(address(arb));
     }
 
     /// Partial verdict: provider net + fee + client refund == amount; escrow empty afterwards.
@@ -23,7 +23,8 @@ contract FuzzTest is BaseTest {
 
         uint256 gross = (amount * bps) / 10_000;
         uint256 fee = (gross * 100) / 10_000;
-        assertEq(usdc.balanceOf(provider) - p0, gross - fee);
+        uint256 evalFee = (gross * 50) / 10_000;
+        assertEq(usdc.balanceOf(provider) - p0, gross - fee - evalFee);
         assertEq(usdc.balanceOf(treasury), fee);
         assertEq(c0 - usdc.balanceOf(client), gross);
         assertEq(usdc.balanceOf(address(escrow)), 0);
@@ -71,7 +72,7 @@ contract FuzzTest is BaseTest {
         arb.giveRuling(1, rulingBps);
 
         uint256 diff = rulingBps > vbps ? rulingBps - vbps : vbps - rulingBps;
-        uint256 expectedStake = diff > 2000 ? 75 * USDC : 100 * USDC;
+        uint256 expectedStake = diff > 2000 ? 74.5e6 : 100 * USDC; // overturn: 0.5 fee reimbursed + 25 slashed
         assertEq(registry.stakeOf(evaluator), expectedStake);
         assertEq(usdc.balanceOf(address(escrow)), 0);
         assertEq(_sumBalances(), total0);
@@ -81,7 +82,7 @@ contract FuzzTest is BaseTest {
 
     function testFuzz_ChallengeBond(uint256 amount) public view {
         amount = bound(amount, 1, type(uint128).max);
-        (,, uint256 bond,,) = escrow.quote(amount, 0);
+        (,,, uint256 bond,,,) = escrow.quote(amount, 0);
         uint256 pct = (amount * 500) / 10_000;
         assertEq(bond, pct > USDC ? pct : USDC);
     }

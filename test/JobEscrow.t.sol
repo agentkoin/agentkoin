@@ -20,8 +20,9 @@ contract JobEscrowTest is BaseTest {
         _passChallengeWindow();
         escrow.finalize(id);
 
-        assertEq(usdc.balanceOf(provider) - p0, 99 * USDC);
+        assertEq(usdc.balanceOf(provider) - p0, 98.5e6); // 100 - 1 protocol fee - 0.5 evaluator fee
         assertEq(usdc.balanceOf(treasury), 1 * USDC);
+        assertEq(usdc.balanceOf(evaluator), 900 * USDC + USDC / 2); // 1000 minted - 100 staked + 0.5 fee
         assertEq(usdc.balanceOf(address(escrow)), 0);
         assertEq(uint8(_state(id)), uint8(JobEscrow.State.Settled));
         EvaluatorRegistry.Evaluator memory e = registry.evaluatorInfo(evaluator);
@@ -47,7 +48,7 @@ contract JobEscrowTest is BaseTest {
         uint256 p0 = usdc.balanceOf(provider);
         _passChallengeWindow();
         escrow.finalize(id);
-        assertEq(usdc.balanceOf(provider) - p0, 59_400_000); // 60 - 1% fee
+        assertEq(usdc.balanceOf(provider) - p0, 59_100_000); // 60 - 1% fee - 0.5% evaluator fee
         assertEq(usdc.balanceOf(treasury), 600_000);
         assertEq(usdc.balanceOf(client) - c0, 40 * USDC);
         assertEq(usdc.balanceOf(address(escrow)), 0);
@@ -152,12 +153,14 @@ contract JobEscrowTest is BaseTest {
         uint256 c0 = usdc.balanceOf(client);
 
         vm.prank(client);
-        escrow.challenge(id, REASON); // bond = minChallengeBond = 1 USDC
-        assertEq(c0 - usdc.balanceOf(client), 1 * USDC);
+        escrow.challenge(id, REASON); // bond = minChallengeBond = 1 USDC, + 0.5 arbitration fee
+        assertEq(c0 - usdc.balanceOf(client), 1.5e6);
         vm.prank(owner);
         arb.giveRuling(1, 0);
 
-        assertEq(usdc.balanceOf(client) - c0, 1 * USDC); // bond returned + 1 USDC from provider bond
+        // bond returned + 1 USDC compensation from provider bond; the bond is exhausted by the
+        // compensation so the 0.5 fee reimbursement (paid from the remaining provider bond) is 0
+        assertEq(usdc.balanceOf(client) - c0, USDC / 2);
         assertEq(usdc.balanceOf(address(escrow)), 0);
         assertEq(registry.stakeOf(evaluator), 100 * USDC); // no verdict, no evaluator slash
     }
@@ -242,8 +245,8 @@ contract JobEscrowTest is BaseTest {
         arb.giveRuling(1, 0);
 
         assertEq(uint8(_state(id)), uint8(JobEscrow.State.Settled));
-        assertEq(registry.stakeOf(evaluator), 75 * USDC); // 25% of minStake slashed
-        // client (from before challenge): -5 bond +5 back +12.5 slash share +20 provider bond +100 refund
+        assertEq(registry.stakeOf(evaluator), 74.5e6); // 0.5 fee reimbursement + 25% of minStake slashed
+        // client: -5.5 bond+fee, +0.5 fee back, +5 bond back, +12.5 slash share, +20 provider bond, +100 refund
         assertEq(usdc.balanceOf(client) - c0, 132_500_000);
         assertEq(usdc.balanceOf(provider), p0); // nothing paid, bond lost
         assertEq(usdc.balanceOf(treasury), 12_500_000);
@@ -262,11 +265,13 @@ contract JobEscrowTest is BaseTest {
         arb.giveRuling(1, 9000); // diff 1000 <= 2000: not material
 
         assertEq(registry.stakeOf(evaluator), 100 * USDC);
-        assertEq(usdc.balanceOf(evaluator) - e0, 2_500_000);
-        // ruling is still applied: 90% payout
-        assertEq(usdc.balanceOf(provider) - p0, 89_100_000);
+        // 2.5 bond share + 0.45 evaluator fee (0.5% of 90 gross; verdict stands)
+        assertEq(usdc.balanceOf(evaluator) - e0, 2_950_000);
+        // ruling is still applied: 90% payout - 1% fee - 0.5% evaluator fee
+        assertEq(usdc.balanceOf(provider) - p0, 88_650_000);
         assertEq(usdc.balanceOf(treasury), 2_500_000 + 900_000);
-        assertEq(usdc.balanceOf(client) + 5 * USDC, c0 + 10 * USDC); // paid bond, got 10% refund
+        assertEq(usdc.balanceOf(address(arb)), ARB_FEE); // challenger lost: fee stays with arbitrator
+        assertEq(usdc.balanceOf(client) + 5.5e6, c0 + 10 * USDC); // paid bond + fee, got 10% refund
         assertEq(usdc.balanceOf(address(escrow)), 0);
     }
 
@@ -278,8 +283,9 @@ contract JobEscrowTest is BaseTest {
         escrow.challenge(id, REASON);
         vm.prank(owner);
         arb.giveRuling(1, 10_000);
-        assertEq(registry.stakeOf(evaluator), 75 * USDC);
-        // provider: -5 bond +5 back +12.5 slash share +99 payout
+        // E-17: 0.5 arbitration fee reimbursed from evaluator stake, then 25 slashed
+        assertEq(registry.stakeOf(evaluator), 74.5e6);
+        // provider: -5.5 bond+fee, +0.5 fee back, +5 bond back, +12.5 slash share, +99 payout (no evaluator fee: overturned)
         assertEq(usdc.balanceOf(provider) - p0, 111_500_000);
         assertEq(usdc.balanceOf(address(escrow)), 0);
     }
@@ -344,7 +350,7 @@ contract JobEscrowTest is BaseTest {
         escrow.resolveStaleDispute(id);
         vm.warp(block.timestamp + 1);
         escrow.resolveStaleDispute(id);
-        assertEq(usdc.balanceOf(client), c0); // bond returned in full
+        assertEq(usdc.balanceOf(client), c0 - ARB_FEE); // bond returned in full; arbitration fee not recoverable
         assertEq(uint8(_state(id)), uint8(JobEscrow.State.Settled));
         // late ruling cannot change anything
         vm.prank(owner);
@@ -560,17 +566,20 @@ contract JobEscrowTest is BaseTest {
         _passChallengeWindow();
         uint256 p0 = usdc.balanceOf(provider);
         escrow.finalize(id);
-        assertEq(usdc.balanceOf(provider) - p0, 99 * USDC); // old 1% fee
+        assertEq(usdc.balanceOf(provider) - p0, 98.5e6); // old 1% fee + 0.5% evaluator fee
     }
 
     function test_Quote() public view {
-        (uint256 fee, uint256 net, uint256 bond, bool instant, uint32 v) = escrow.quote(100 * USDC, 0);
+        (uint256 fee, uint256 evalFee, uint256 net, uint256 bond, uint256 arbFee, bool instant, uint32 v) =
+            escrow.quote(100 * USDC, 0);
         assertEq(fee, 1 * USDC);
-        assertEq(net, 99 * USDC);
+        assertEq(evalFee, USDC / 2);
+        assertEq(net, 98.5e6);
         assertEq(bond, 5 * USDC);
+        assertEq(arbFee, ARB_FEE);
         assertFalse(instant);
         assertEq(v, 1);
-        (,, bond, instant,) = escrow.quote(1 * USDC, 1 * USDC);
+        (,,, bond,, instant,) = escrow.quote(1 * USDC, 1 * USDC);
         assertEq(bond, 1 * USDC);
         assertTrue(instant);
     }

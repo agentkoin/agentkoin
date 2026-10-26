@@ -9,6 +9,7 @@ import {EvaluatorRegistry} from "../src/EvaluatorRegistry.sol";
 import {JobEscrow} from "../src/JobEscrow.sol";
 import {IEvaluatorRegistry} from "../src/interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator} from "../src/interfaces/IArbitrator.sol";
+import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
 import {Defaults} from "../script/Defaults.sol";
 
 abstract contract BaseTest is Test {
@@ -18,6 +19,7 @@ abstract contract BaseTest is Test {
     EvaluatorRegistry internal registry;
     MockArbitrator internal arb;
     JobEscrow internal escrow;
+    ERC8183EvaluatorAdapter internal adapter;
 
     address internal owner = makeAddr("owner");
     address internal treasury = makeAddr("treasury");
@@ -37,9 +39,17 @@ abstract contract BaseTest is Test {
         _fundActors();
     }
 
+    uint256 internal constant ARB_FEE = 5e5; // Defaults.MOCK_ARBITRATION_FEE
+
     function _deployStack(IERC20 token) internal {
-        registry = new EvaluatorRegistry(token, Defaults.registryConfig(treasury), owner);
-        arb = new MockArbitrator(owner);
+        arb = new MockArbitrator(owner, ARB_FEE);
+        // R-5: slashers fixed at deploy. Escrow and adapter are the next two CREATEs after the registry.
+        uint64 n = vm.getNonce(address(this));
+        address[] memory slashers = new address[](2);
+        slashers[0] = vm.computeCreateAddress(address(this), n + 1);
+        slashers[1] = vm.computeCreateAddress(address(this), n + 2);
+        registry =
+            new EvaluatorRegistry(token, Defaults.registryConfig(treasury), owner, slashers, Defaults.SLASHER_TIMELOCK);
         escrow = new JobEscrow(
             token,
             IEvaluatorRegistry(address(registry)),
@@ -48,8 +58,15 @@ abstract contract BaseTest is Test {
             Defaults.escrowConfig(),
             owner
         );
-        vm.prank(owner);
-        registry.setSlasher(address(escrow), true);
+        adapter = new ERC8183EvaluatorAdapter(
+            token,
+            IEvaluatorRegistry(address(registry)),
+            treasury,
+            IArbitrator(address(arb)),
+            Defaults.adapterConfig(),
+            owner
+        );
+        require(registry.isSlasher(address(escrow)) && registry.isSlasher(address(adapter)), "slasher prediction");
     }
 
     function _fundActors() internal {
@@ -70,8 +87,10 @@ abstract contract BaseTest is Test {
     }
 
     function _approveAll(address who) internal {
-        vm.prank(who);
+        vm.startPrank(who);
         usdc.approve(address(escrow), type(uint256).max);
+        usdc.approve(address(adapter), type(uint256).max);
+        vm.stopPrank();
     }
 
     function _open(uint256 amount) internal returns (uint256 id) {

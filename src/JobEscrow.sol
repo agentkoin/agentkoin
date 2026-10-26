@@ -55,6 +55,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint16 feeBps; // protocol fee on provider payout. default 100
         uint16 failedChallengeEvaluatorShareBps; // share of a failed challenge bond to evaluator (or provider on instant jobs); rest to treasury. default 5000
         uint16 instantBondCoverBps; // instant path needs providerBond >= amount * bps. default 10000
+        uint16 evaluatorFeeBps; // evaluator fee on provider gross at settled Complete/Partial (E-18). default 50
     }
 
     struct Job {
@@ -73,6 +74,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint64 disputedAt;
         uint256 amount;
         uint256 providerBond;
+        uint256 slashBase; // registry.minStake() pinned at fund (E-22); slash amounts are bps of this
         bytes32 specHash;
         bytes32 deliverableHash;
         bytes32 reasonHash;
@@ -82,6 +84,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         address challenger;
         address arbitrator;
         uint256 bond;
+        uint256 arbFee; // arbitration fee prepaid by the challenger (E-17)
         uint256 disputeId;
         bytes32 reasonHash;
     }
@@ -129,6 +132,9 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint256 disputeId,
         bytes32 reasonHash
     );
+    event ArbitrationFeePaid(uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeeReimbursed(uint256 indexed jobId, address indexed challenger, address indexed from, uint256 amount);
+    event EvaluatorFeePaid(uint256 indexed jobId, address indexed evaluator, uint256 amount);
     event Ruled(
         uint256 indexed jobId,
         address indexed arbitrator,
@@ -218,7 +224,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (
             c.evalWindow == 0 || c.challengeWindow == 0 || c.arbitrationTimeout == 0 || c.challengeBondBps > BPS
                 || c.missedVerdictSlashBps > BPS || c.wrongVerdictSlashBps > BPS || c.materialDiffBps > BPS
-                || c.feeBps > BPS || c.failedChallengeEvaluatorShareBps > BPS
+                || uint256(c.feeBps) + c.evaluatorFeeBps > BPS || c.failedChallengeEvaluatorShareBps > BPS
         ) revert InvalidConfig();
         uint32 v = currentConfigVersion + 1;
         currentConfigVersion = v;
@@ -235,7 +241,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         nonReentrant
         returns (uint256 jobId)
     {
-        jobId = _create(provider, evaluator, amount, deadline, specHash);
+        jobId = _create(msg.sender, provider, evaluator, amount, deadline, specHash);
     }
 
     /// @notice createJob + fund in one call.
@@ -244,14 +250,29 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         nonReentrant
         returns (uint256 jobId)
     {
-        jobId = _create(provider, evaluator, amount, deadline, specHash);
-        _fund(jobId);
+        jobId = _create(msg.sender, provider, evaluator, amount, deadline, specHash);
+        _fund(jobId, msg.sender);
+    }
+
+    /// @notice createJob + fund where msg.sender pays and `client` becomes the job client
+    ///         (refunds and client rights go to `client`). Used by EscrowDepositRoute (x402 exact, A-1).
+    function createAndFundFor(
+        address client,
+        address provider,
+        address evaluator,
+        uint256 amount,
+        uint64 deadline,
+        bytes32 specHash
+    ) external nonReentrant returns (uint256 jobId) {
+        if (client == address(0)) revert ZeroAddress();
+        jobId = _create(client, provider, evaluator, amount, deadline, specHash);
+        _fund(jobId, msg.sender);
     }
 
     function fund(uint256 jobId) external nonReentrant {
         Job storage j = _job(jobId);
         if (msg.sender != j.client) revert Unauthorized();
-        _fund(jobId);
+        _fund(jobId, msg.sender);
     }
 
     /// @notice Client exit. Open: cancel. Funded and not accepted: cancel with refund.
@@ -327,7 +348,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
             j.outcome = Outcome.Complete;
             j.payoutBps = BPS;
             j.verdictAt = uint64(block.timestamp);
-            (uint256 net, uint256 fee) = _payProvider(jobId, j, j.amount);
+            (uint256 net, uint256 fee) = _payProvider(jobId, j, j.amount, 0);
             emit InstantReleased(jobId, j.provider, net, fee);
         } else {
             j.state = State.Submitted;
@@ -361,7 +382,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         Config storage c = _configs[j.configVersion];
         if (block.timestamp <= uint256(j.submittedAt) + c.evalWindow) revert EvalWindowOpen();
 
-        uint256 slashAmt = (registry.minStake() * c.missedVerdictSlashBps) / BPS;
+        uint256 slashAmt = (j.slashBase * c.missedVerdictSlashBps) / BPS;
         // harmed party for a missed verdict = provider (client is made whole by the refund). See E-12.
         uint256 slashed = registry.slash(j.evaluator, jobId, slashAmt, j.provider, 1);
         emit Slashed(jobId, j.evaluator, 1, slashed);
@@ -388,15 +409,21 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (address(arb) == address(0)) revert NoArbitrator();
 
         uint256 bond = _challengeBond(c, j.amount);
+        uint256 fee = arb.arbitrationFee(address(this), j.amount);
         j.state = State.Disputed;
         j.disputedAt = uint64(block.timestamp);
         Dispute storage d = _disputes[jobId];
         d.challenger = msg.sender;
         d.arbitrator = address(arb);
         d.bond = bond;
+        d.arbFee = fee;
         d.reasonHash = reasonHash;
 
-        token.safeTransferFrom(msg.sender, address(this), bond);
+        token.safeTransferFrom(msg.sender, address(this), bond + fee);
+        if (fee > 0) {
+            token.safeTransfer(address(arb), fee);
+            emit ArbitrationFeePaid(jobId, msg.sender, address(arb), fee);
+        }
         d.disputeId = arb.requestRuling(jobId, msg.sender, j.payoutBps, reasonHash);
         emit Challenged(jobId, msg.sender, address(arb), bond, d.disputeId, reasonHash);
     }
@@ -422,7 +449,8 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
             _resolveInstantDispute(jobId, j, d, c, payoutBps, overturned);
         } else {
             _resolveVerdictDispute(jobId, j, d, c, verdictBps, payoutBps, overturned);
-            _distribute(jobId, j, payoutBps);
+            // evaluator fee only when the verdict stands (E-18)
+            _distribute(jobId, j, payoutBps, !overturned);
         }
         _closeOut(jobId, j);
     }
@@ -439,7 +467,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         emit DisputeTimedOut(jobId);
         _transferOut(d.challenger, d.bond);
         emit ChallengeBondDistributed(jobId, d.challenger, d.bond, 0, 0);
-        if (!j.instant) _distribute(jobId, j, j.payoutBps);
+        if (!j.instant) _distribute(jobId, j, j.payoutBps, true);
         _closeOut(jobId, j);
     }
 
@@ -452,7 +480,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         Config storage c = _configs[j.configVersion];
         if (block.timestamp <= uint256(j.verdictAt) + c.challengeWindow) revert ChallengeWindowOpen();
         j.state = State.Settled;
-        if (!j.instant) _distribute(jobId, j, j.payoutBps);
+        if (!j.instant) _distribute(jobId, j, j.payoutBps, true);
         _closeOut(jobId, j);
     }
 
@@ -478,8 +506,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     /// @notice Price facts for a prospective job under the current config.
     /// @return feeAtFullPayout protocol fee if the job settles Complete
-    /// @return providerNetAtFullPayout provider receipt if the job settles Complete
+    /// @return evaluatorFeeAtFullPayout evaluator fee if the job settles Complete via a verdict
+    /// @return providerNetAtFullPayout provider receipt if the job settles Complete via a verdict
     /// @return challengeBond bond required to challenge a verdict on this job
+    /// @return arbitrationFee arbitration fee the challenger prepays (0 if no arbitrator)
     /// @return instantEligible whether submit would release instantly given providerBond
     /// @return configVersion config version the job would pin
     function quote(uint256 amount, uint256 providerBond)
@@ -487,8 +517,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         view
         returns (
             uint256 feeAtFullPayout,
+            uint256 evaluatorFeeAtFullPayout,
             uint256 providerNetAtFullPayout,
             uint256 challengeBond,
+            uint256 arbitrationFee,
             bool instantEligible,
             uint32 configVersion
         )
@@ -496,8 +528,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         configVersion = currentConfigVersion;
         Config storage c = _configs[configVersion];
         feeAtFullPayout = (amount * c.feeBps) / BPS;
-        providerNetAtFullPayout = amount - feeAtFullPayout;
+        evaluatorFeeAtFullPayout = (amount * c.evaluatorFeeBps) / BPS;
+        providerNetAtFullPayout = amount - feeAtFullPayout - evaluatorFeeAtFullPayout;
         challengeBond = _challengeBond(c, amount);
+        if (address(arbitrator) != address(0)) arbitrationFee = arbitrator.arbitrationFee(address(this), amount);
         instantEligible = amount <= c.instantThreshold && providerBond * BPS >= amount * c.instantBondCoverBps;
     }
 
@@ -510,12 +544,16 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.state == State.None) revert JobNotFound(jobId);
     }
 
-    function _create(address provider, address evaluator, uint256 amount, uint64 deadline, bytes32 specHash)
-        internal
-        returns (uint256 jobId)
-    {
+    function _create(
+        address client,
+        address provider,
+        address evaluator,
+        uint256 amount,
+        uint64 deadline,
+        bytes32 specHash
+    ) internal returns (uint256 jobId) {
         if (provider == address(0) || evaluator == address(0)) revert ZeroAddress();
-        if (provider == msg.sender || evaluator == msg.sender || evaluator == provider) revert InvalidParty();
+        if (provider == client || evaluator == client || evaluator == provider) revert InvalidParty();
         if (amount == 0) revert ZeroAmount();
         if (deadline <= block.timestamp) revert DeadlineInPast();
         if (specHash == bytes32(0)) revert ZeroHash();
@@ -523,7 +561,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
 
         jobId = ++jobCount;
         Job storage j = _jobs[jobId];
-        j.client = msg.sender;
+        j.client = client;
         j.provider = provider;
         j.evaluator = evaluator;
         j.configVersion = currentConfigVersion;
@@ -531,16 +569,17 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         j.amount = amount;
         j.deadline = deadline;
         j.specHash = specHash;
-        emit JobCreated(jobId, msg.sender, provider, evaluator, amount, deadline, specHash, j.configVersion);
+        emit JobCreated(jobId, client, provider, evaluator, amount, deadline, specHash, j.configVersion);
     }
 
-    function _fund(uint256 jobId) internal {
+    function _fund(uint256 jobId, address payer) internal {
         Job storage j = _jobs[jobId];
         if (j.state != State.Open) revert WrongState(j.state);
         if (block.timestamp >= j.deadline) revert DeadlinePassed();
         j.state = State.Funded;
+        j.slashBase = registry.minStake(); // E-22: later registry minStake changes do not affect this job
         registry.lockExposure(j.evaluator, jobId, j.amount); // reverts if inactive or over cap
-        token.safeTransferFrom(j.client, address(this), j.amount);
+        token.safeTransferFrom(payer, address(this), j.amount);
         emit JobFunded(jobId, j.client, j.amount);
     }
 
@@ -594,7 +633,12 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         bool overturned
     ) internal {
         if (overturned) {
-            uint256 slashAmt = (registry.minStake() * c.wrongVerdictSlashBps) / BPS;
+            // E-17 loser pays: the evaluator whose verdict was overturned refunds the arbitration fee
+            if (d.arbFee > 0) {
+                uint256 paid = registry.reimburse(j.evaluator, jobId, d.arbFee, d.challenger);
+                if (paid > 0) emit ArbitrationFeeReimbursed(jobId, d.challenger, j.evaluator, paid);
+            }
+            uint256 slashAmt = (j.slashBase * c.wrongVerdictSlashBps) / BPS;
             uint256 slashed = registry.slash(j.evaluator, jobId, slashAmt, d.challenger, 2);
             emit Slashed(jobId, j.evaluator, 2, slashed);
             _transferOut(d.challenger, d.bond);
@@ -628,6 +672,14 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
             emit ProviderBondSlashed(jobId, j.provider, j.client, comp);
         }
         if (overturned) {
+            // E-17 loser pays: on an instant job the losing side is the provider; reimburse the
+            // arbitration fee from what remains of the provider bond (capped).
+            uint256 feeBack = d.arbFee > j.providerBond ? j.providerBond : d.arbFee;
+            if (feeBack > 0) {
+                j.providerBond -= feeBack;
+                _transferOut(d.challenger, feeBack);
+                emit ArbitrationFeeReimbursed(jobId, d.challenger, j.provider, feeBack);
+            }
             _transferOut(d.challenger, d.bond);
             emit ChallengeBondDistributed(jobId, d.challenger, d.bond, 0, 0);
         } else {
@@ -646,12 +698,16 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     }
 
     /// @dev Pays provider share (minus fee) and refunds the remainder to the client.
-    function _distribute(uint256 jobId, Job storage j, uint16 payoutBps) internal {
+    /// @param payEvaluator true when the evaluator's verdict stands (E-18 evaluator fee is due).
+    function _distribute(uint256 jobId, Job storage j, uint16 payoutBps, bool payEvaluator) internal {
         uint256 gross = (j.amount * payoutBps) / BPS;
         if (gross > 0) {
-            (uint256 net, uint256 fee) = _payProvider(jobId, j, gross);
-            net;
-            fee;
+            uint256 evalFee = payEvaluator ? (gross * _configs[j.configVersion].evaluatorFeeBps) / BPS : 0;
+            if (evalFee > 0) {
+                _transferOut(j.evaluator, evalFee);
+                emit EvaluatorFeePaid(jobId, j.evaluator, evalFee);
+            }
+            _payProvider(jobId, j, gross, evalFee);
         }
         uint256 refund = j.amount - gross;
         if (refund > 0) {
@@ -660,9 +716,14 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         }
     }
 
-    function _payProvider(uint256 jobId, Job storage j, uint256 gross) internal returns (uint256 net, uint256 fee) {
+    /// @dev Protocol fee = gross * feeBps; evaluatorFee was already paid by the caller.
+    ///      Provider net = gross - fee - evaluatorFee.
+    function _payProvider(uint256 jobId, Job storage j, uint256 gross, uint256 evaluatorFee)
+        internal
+        returns (uint256 net, uint256 fee)
+    {
         fee = (gross * _configs[j.configVersion].feeBps) / BPS;
-        net = gross - fee;
+        net = gross - fee - evaluatorFee;
         _transferOut(treasury, fee);
         _transferOut(j.provider, net);
         emit PaymentReleased(jobId, j.provider, net, fee);

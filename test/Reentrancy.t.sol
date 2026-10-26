@@ -13,6 +13,10 @@ contract ReenteringArbitrator is IArbitrator {
     bool public lastOk;
     bytes public lastRet;
 
+    function arbitrationFee(address, uint256) external pure returns (uint256) {
+        return 0;
+    }
+
     function requestRuling(uint256 jobId, address, uint16, bytes32) external returns (uint256) {
         (lastOk, lastRet) = msg.sender.call(abi.encodeCall(IArbitrable.rule, (jobId, 0)));
         return 1;
@@ -54,7 +58,7 @@ contract ReentrancyTest is BaseTest {
         assertTrue(rtoken.attempted());
         assertFalse(rtoken.lastOk());
         assertEq(bytes4(rtoken.lastRet()), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
-        assertEq(_bal(provider), 99 * USDC); // paid exactly once
+        assertEq(_bal(provider), 98.5e6); // paid exactly once (1% fee, 0.5% evaluator fee)
         assertEq(_bal(treasury), 1 * USDC);
         assertEq(_bal(address(escrow)), 0);
     }

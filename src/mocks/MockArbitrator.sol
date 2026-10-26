@@ -17,6 +17,8 @@ contract MockArbitrator is IArbitrator {
     }
 
     address public immutable owner;
+    /// @notice Flat fee per ruling in payment-token units (loser pays, E-17). Settable by owner.
+    uint256 public fee;
     uint256 public disputeCount;
     mapping(uint256 => Request) public requests;
 
@@ -28,12 +30,26 @@ contract MockArbitrator is IArbitrator {
         uint16 verdictPayoutBps
     );
     event RulingGiven(uint256 indexed disputeId, uint16 payoutBps);
+    event FeeSet(uint256 fee);
 
     error NotOwner();
     error AlreadyRuled();
 
-    constructor(address owner_) {
+    constructor(address owner_, uint256 fee_) {
         owner = owner_;
+        fee = fee_;
+        emit FeeSet(fee_);
+    }
+
+    function setFee(uint256 fee_) external {
+        if (msg.sender != owner) revert NotOwner();
+        fee = fee_;
+        emit FeeSet(fee_);
+    }
+
+    /// @inheritdoc IArbitrator
+    function arbitrationFee(address, uint256) external view returns (uint256) {
+        return fee;
     }
 
     function requestRuling(uint256 jobId, address challenger, uint16 verdictPayoutBps, bytes32 reasonHash)

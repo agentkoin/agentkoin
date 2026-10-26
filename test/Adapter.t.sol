@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {BaseTest} from "./Base.t.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MockUSDC} from "../src/mocks/MockUSDC.sol";
+import {MockERC8183Kernel} from "../src/mocks/MockERC8183Kernel.sol";
+import {IERC8183} from "../src/interfaces/IERC8183.sol";
+import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
+import {EvaluatorRegistry} from "../src/EvaluatorRegistry.sol";
+
+/// E-1: an external ERC-8183 kernel names the adapter as evaluator.
+contract AdapterTest is BaseTest {
+    MockERC8183Kernel internal kernel;
+    address internal kernelTreasury = makeAddr("kernelTreasury");
+    uint256 internal constant BUDGET = 100e6;
+
+    function setUp() public override {
+        super.setUp();
+        kernel = new MockERC8183Kernel(IERC20(address(usdc)), kernelTreasury, 100, 50); // 1% platform, 0.5% evaluator
+        vm.prank(client);
+        usdc.approve(address(kernel), type(uint256).max);
+    }
+
+    // ---------------- helpers ----------------
+
+    function _kernelJob(uint256 expiresIn) internal returns (uint256 kid) {
+        vm.startPrank(client);
+        kid = kernel.createJob(provider, address(adapter), block.timestamp + expiresIn, "translate doc", address(0));
+        kernel.setBudget(kid, BUDGET, "");
+        kernel.fund(kid, BUDGET, "");
+        vm.stopPrank();
+    }
+
+    function _assigned(uint256 expiresIn) internal returns (uint256 kid, uint256 id) {
+        kid = _kernelJob(expiresIn);
+        vm.prank(client);
+        id = adapter.assign(address(kernel), kid, evaluator);
+        vm.prank(evaluator);
+        adapter.acceptAssignment(id);
+    }
+
+    function _submitted() internal returns (uint256 kid, uint256 id) {
+        (kid, id) = _assigned(7 days);
+        vm.prank(provider);
+        kernel.submit(kid, DELIVERABLE, "");
+        adapter.noteSubmission(id);
+    }
+
+    function _held(uint16 bps) internal returns (uint256 kid, uint256 id) {
+        (kid, id) = _submitted();
+        vm.prank(evaluator);
+        adapter.verdict(id, bps, REASON);
+    }
+
+    function _kstatus(uint256 kid) internal view returns (IERC8183.JobStatus) {
+        return kernel.getJob(kid).status;
+    }
+
+    function _astate(uint256 id) internal view returns (ERC8183EvaluatorAdapter.State) {
+        return adapter.getJob(id).state;
+    }
+
+    // ---------------- happy path ----------------
+
+    function test_Adapter_HoldsThroughWindow_ThenCompletes() public {
+        (uint256 kid, uint256 id) = _held(10_000);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.Held));
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Submitted)); // not yet on kernel
+        assertEq(registry.evaluatorInfo(evaluator).exposure, BUDGET);
+
+        vm.warp(block.timestamp + 48 hours);
+        vm.expectRevert(ERC8183EvaluatorAdapter.ChallengeWindowOpen.selector);
+        adapter.finalize(id);
+
+        uint256 p0 = usdc.balanceOf(provider);
+        uint256 e0 = usdc.balanceOf(evaluator);
+        vm.warp(block.timestamp + 1);
+        vm.prank(outsider); // permissionless
+        adapter.finalize(id);
+
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Completed));
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.Executed));
+        assertEq(usdc.balanceOf(provider) - p0, 98.5e6); // kernel: 1% platform, 0.5% evaluator fee
+        assertEq(usdc.balanceOf(evaluator) - e0, 0.5e6); // kernel evaluator fee forwarded
+        assertEq(usdc.balanceOf(kernelTreasury), 1e6);
+        assertEq(usdc.balanceOf(address(adapter)), 0);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        assertEq(registry.evaluatorInfo(evaluator).openJobs, 0);
+    }
+
+    function test_Adapter_Reject_RefundsClientOnKernel() public {
+        (uint256 kid, uint256 id) = _held(0);
+        uint256 c0 = usdc.balanceOf(client);
+        vm.warp(block.timestamp + 48 hours + 1);
+        adapter.finalize(id);
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Rejected));
+        assertEq(usdc.balanceOf(client) - c0, BUDGET);
+    }
+
+    // ---------------- partial mapping (lossy) ----------------
+
+    function test_Adapter_PartialAtThreshold_Completes() public {
+        (uint256 kid, uint256 id) = _held(5000);
+        assertTrue(adapter.getJob(id).completes);
+        vm.warp(block.timestamp + 48 hours + 1);
+        adapter.finalize(id);
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Completed)); // lossy: 50% verdict pays 100%
+    }
+
+    function test_Adapter_PartialBelowThreshold_Rejects() public {
+        (uint256 kid, uint256 id) = _held(4999);
+        assertFalse(adapter.getJob(id).completes);
+        vm.warp(block.timestamp + 48 hours + 1);
+        adapter.finalize(id);
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Rejected)); // lossy: 49.99% verdict pays 0
+    }
+
+    function test_Adapter_ThresholdConfigurable_AndPinnedPerJob() public {
+        (, uint256 oldId) = _submitted(); // pinned to v1 (5000)
+        ERC8183EvaluatorAdapter.Config memory c = adapter.currentConfig();
+        c.completeThresholdBps = 8000;
+        vm.prank(owner);
+        adapter.setConfig(c);
+        assertTrue(adapter.mapsToComplete(1, 6000));
+        assertFalse(adapter.mapsToComplete(2, 6000));
+        vm.prank(evaluator);
+        adapter.verdict(oldId, 6000, REASON);
+        assertTrue(adapter.getJob(oldId).completes);
+
+        uint256 kid2 = _kernelJob(7 days);
+        vm.prank(client);
+        uint256 id2 = adapter.assign(address(kernel), kid2, evaluator);
+        vm.prank(evaluator);
+        adapter.acceptAssignment(id2);
+        vm.prank(provider);
+        kernel.submit(kid2, DELIVERABLE, "");
+        vm.prank(evaluator);
+        adapter.verdict(id2, 6000, REASON); // verdict notes submission itself
+        assertFalse(adapter.getJob(id2).completes);
+    }
+
+    function test_Adapter_Config_Validation() public {
+        ERC8183EvaluatorAdapter.Config memory c = adapter.currentConfig();
+        c.completeThresholdBps = 0;
+        vm.prank(owner);
+        vm.expectRevert(ERC8183EvaluatorAdapter.InvalidConfig.selector);
+        adapter.setConfig(c);
+        c.completeThresholdBps = 10_001;
+        vm.prank(owner);
+        vm.expectRevert(ERC8183EvaluatorAdapter.InvalidConfig.selector);
+        adapter.setConfig(c);
+        ERC8183EvaluatorAdapter.Config memory cur = adapter.currentConfig();
+        vm.prank(outsider);
+        vm.expectRevert();
+        adapter.setConfig(cur);
+    }
+
+    // ---------------- challenge ----------------
+
+    function test_Adapter_Challenge_Overturned_LoserPays() public {
+        (uint256 kid, uint256 id) = _held(10_000);
+        uint256 c0 = usdc.balanceOf(client);
+        vm.prank(client);
+        adapter.challenge(id, REASON);
+        assertEq(c0 - usdc.balanceOf(client), 5.5e6); // 5 bond + 0.5 arbitration fee
+        assertEq(usdc.balanceOf(address(arb)), ARB_FEE);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.Disputed));
+
+        vm.prank(owner);
+        arb.giveRuling(1, 0);
+
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Rejected));
+        assertEq(registry.stakeOf(evaluator), 74.5e6); // 0.5 reimbursed + 25 slashed
+        // client: -5.5, +0.5 fee back, +5 bond back, +12.5 slash share, +100 kernel refund
+        assertEq(usdc.balanceOf(client) - c0, 112.5e6);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        assertEq(usdc.balanceOf(address(adapter)), 0);
+    }
+
+    function test_Adapter_Challenge_SameMappedOutcome_NotOverturned() public {
+        (uint256 kid, uint256 id) = _held(10_000);
+        uint256 e0 = usdc.balanceOf(evaluator);
+        vm.prank(client);
+        adapter.challenge(id, REASON);
+        vm.prank(owner);
+        arb.giveRuling(1, 7000); // still >= 5000 => complete; binary outcome unchanged
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Completed));
+        assertEq(registry.stakeOf(evaluator), 100e6);
+        // 2.5 bond share + 0.5 kernel evaluator fee forwarded
+        assertEq(usdc.balanceOf(evaluator) - e0, 3e6);
+        assertEq(usdc.balanceOf(treasury), 2.5e6);
+        assertEq(usdc.balanceOf(address(adapter)), 0);
+    }
+
+    function test_Adapter_Challenge_ByProvider_OverturnReject() public {
+        (uint256 kid, uint256 id) = _held(1000);
+        uint256 p0 = usdc.balanceOf(provider);
+        vm.prank(provider);
+        adapter.challenge(id, REASON);
+        vm.prank(owner);
+        arb.giveRuling(1, 10_000);
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Completed));
+        // provider: -5.5 +0.5 +5 +12.5 + 98.5 kernel payout
+        assertEq(usdc.balanceOf(provider) - p0, 111e6);
+    }
+
+    function test_Adapter_Challenge_Guards() public {
+        (, uint256 id) = _held(10_000);
+        vm.prank(outsider);
+        vm.expectRevert(ERC8183EvaluatorAdapter.Unauthorized.selector);
+        adapter.challenge(id, REASON);
+        vm.prank(address(arb)); // not disputed yet
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Held)
+        );
+        adapter.rule(id, 0);
+        vm.prank(client);
+        adapter.challenge(id, REASON);
+        vm.prank(outsider);
+        vm.expectRevert(ERC8183EvaluatorAdapter.Unauthorized.selector);
+        adapter.rule(id, 0);
+    }
+
+    function test_Adapter_ChallengeWindowClosed() public {
+        (, uint256 id) = _held(10_000);
+        vm.warp(block.timestamp + 48 hours + 1);
+        vm.prank(client);
+        vm.expectRevert(ERC8183EvaluatorAdapter.ChallengeWindowClosed.selector);
+        adapter.challenge(id, REASON);
+    }
+
+    function test_Adapter_StaleDispute_ExecutesHeldVerdict() public {
+        (uint256 kid, uint256 id) = _assigned(40 days);
+        vm.prank(provider);
+        kernel.submit(kid, DELIVERABLE, "");
+        vm.prank(evaluator);
+        adapter.verdict(id, 10_000, REASON);
+        uint256 c0 = usdc.balanceOf(client);
+        vm.prank(client);
+        adapter.challenge(id, REASON);
+        vm.warp(block.timestamp + 30 days - 1);
+        vm.expectRevert(ERC8183EvaluatorAdapter.ArbitrationTimeoutNotReached.selector);
+        adapter.resolveStaleDispute(id);
+        vm.warp(block.timestamp + 1);
+        adapter.resolveStaleDispute(id);
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Completed));
+        assertEq(c0 - usdc.balanceOf(client), ARB_FEE); // bond back, fee not recoverable
+    }
+
+    // ---------------- missed verdict ----------------
+
+    function test_Adapter_TimeoutRelease_SlashesAndRejects() public {
+        (uint256 kid, uint256 id) = _submitted();
+        vm.warp(block.timestamp + 24 hours);
+        vm.expectRevert(ERC8183EvaluatorAdapter.EvalWindowOpen.selector);
+        adapter.timeoutRelease(id);
+        vm.warp(block.timestamp + 1);
+        uint256 c0 = usdc.balanceOf(client);
+        uint256 p0 = usdc.balanceOf(provider);
+        adapter.timeoutRelease(id);
+        assertEq(registry.stakeOf(evaluator), 90e6);
+        assertEq(usdc.balanceOf(provider) - p0, 5e6); // harmed party share
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Rejected));
+        assertEq(usdc.balanceOf(client) - c0, BUDGET);
+        assertEq(kernel.getJob(kid).evaluator, address(adapter));
+        vm.prank(evaluator);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Executed)
+        );
+        adapter.verdict(id, 10_000, REASON);
+    }
+
+    function test_Adapter_TimeoutNeedsSubmission() public {
+        (, uint256 id) = _assigned(7 days);
+        vm.warp(block.timestamp + 5 days);
+        vm.expectRevert(ERC8183EvaluatorAdapter.NotSubmitted.selector);
+        adapter.timeoutRelease(id);
+        vm.expectRevert(ERC8183EvaluatorAdapter.NotSubmitted.selector);
+        adapter.noteSubmission(id);
+    }
+
+    /// E-22: slash base pinned when the evaluator accepts.
+    function test_Adapter_SlashBasePinned() public {
+        (, uint256 id) = _submitted();
+        EvaluatorRegistry.Config memory rc = registry.config();
+        rc.minStake = 50e6;
+        vm.prank(owner);
+        registry.setConfig(rc);
+        vm.warp(block.timestamp + 25 hours);
+        adapter.timeoutRelease(id);
+        assertEq(registry.stakeOf(evaluator), 90e6); // 10% of pinned 100, not of 50
+    }
+
+    // ---------------- assignment guards ----------------
+
+    function test_Adapter_Assign_Guards() public {
+        uint256 kid = _kernelJob(7 days);
+        vm.prank(outsider);
+        vm.expectRevert(ERC8183EvaluatorAdapter.Unauthorized.selector);
+        adapter.assign(address(kernel), kid, evaluator);
+        vm.prank(client);
+        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.EvaluatorNotActive.selector, evaluator2));
+        adapter.assign(address(kernel), kid, evaluator2);
+        vm.prank(client);
+        vm.expectRevert(ERC8183EvaluatorAdapter.InvalidParty.selector);
+        adapter.assign(address(kernel), kid, provider);
+        vm.prank(client);
+        adapter.assign(address(kernel), kid, evaluator);
+        vm.prank(client);
+        vm.expectRevert(ERC8183EvaluatorAdapter.AlreadyAssigned.selector);
+        adapter.assign(address(kernel), kid, evaluator);
+
+        // kernel job naming another evaluator
+        vm.startPrank(client);
+        uint256 kid2 = kernel.createJob(provider, outsider, block.timestamp + 7 days, "x", address(0));
+        vm.expectRevert(ERC8183EvaluatorAdapter.NotAdapterEvaluator.selector);
+        adapter.assign(address(kernel), kid2, evaluator);
+        // Open (unfunded) job
+        uint256 kid3 = kernel.createJob(provider, address(adapter), block.timestamp + 7 days, "x", address(0));
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Open)
+        );
+        adapter.assign(address(kernel), kid3, evaluator);
+        vm.stopPrank();
+    }
+
+    function test_Adapter_Assign_ExpiryTooSoon() public {
+        uint256 kid = _kernelJob(72 hours - 1);
+        vm.prank(client);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ERC8183EvaluatorAdapter.ExpiryTooSoon.selector, block.timestamp + 72 hours - 1, block.timestamp + 72 hours
+            )
+        );
+        adapter.assign(address(kernel), kid, evaluator);
+    }
+
+    function test_Adapter_Assign_TokenMismatch() public {
+        MockUSDC other = new MockUSDC();
+        MockERC8183Kernel k2 = new MockERC8183Kernel(IERC20(address(other)), kernelTreasury, 0, 0);
+        other.mint(client, BUDGET);
+        vm.startPrank(client);
+        other.approve(address(k2), BUDGET);
+        uint256 kid = k2.createJob(provider, address(adapter), block.timestamp + 7 days, "x", address(0));
+        k2.setBudget(kid, BUDGET, "");
+        k2.fund(kid, BUDGET, "");
+        vm.expectRevert(ERC8183EvaluatorAdapter.TokenMismatch.selector);
+        adapter.assign(address(k2), kid, evaluator);
+        vm.stopPrank();
+    }
+
+    /// Opt-in: an assignment the evaluator did not accept carries no liability and can be withdrawn.
+    function test_Adapter_UnacceptedAssignment_NoLiability_Withdrawable() public {
+        uint256 kid = _kernelJob(7 days);
+        vm.prank(client);
+        uint256 id = adapter.assign(address(kernel), kid, evaluator);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        vm.prank(provider);
+        kernel.submit(kid, DELIVERABLE, "");
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Proposed)
+        );
+        adapter.timeoutRelease(id);
+        vm.prank(outsider);
+        vm.expectRevert(ERC8183EvaluatorAdapter.Unauthorized.selector);
+        adapter.acceptAssignment(id);
+        vm.prank(client);
+        adapter.withdrawAssignment(id);
+        // re-assign to a different staked evaluator
+        _stake(evaluator2, 100e6);
+        vm.prank(client);
+        uint256 id2 = adapter.assign(address(kernel), kid, evaluator2);
+        vm.prank(evaluator2);
+        adapter.acceptAssignment(id2); // kernel already Submitted: window starts now
+        assertEq(adapter.getJob(id2).submittedAt, block.timestamp);
+    }
+
+    function test_Adapter_OnlyEvaluatorVerdicts_AndBounds() public {
+        (, uint256 id) = _submitted();
+        vm.prank(outsider);
+        vm.expectRevert(ERC8183EvaluatorAdapter.Unauthorized.selector);
+        adapter.verdict(id, 10_000, REASON);
+        vm.prank(evaluator);
+        vm.expectRevert(ERC8183EvaluatorAdapter.InvalidPayout.selector);
+        adapter.verdict(id, 10_001, REASON);
+        vm.warp(block.timestamp + 24 hours + 1);
+        vm.prank(evaluator);
+        vm.expectRevert(ERC8183EvaluatorAdapter.EvalWindowClosed.selector);
+        adapter.verdict(id, 10_000, REASON);
+    }
+
+    /// The kernel's claimRefund after expiredAt is outside the adapter's control. If the kernel job
+    /// expired during a dispute, the ruling still settles stake/bonds; the kernel call fails safely.
+    function test_Adapter_KernelExpiredDuringDispute() public {
+        (uint256 kid, uint256 id) = _held(10_000);
+        vm.prank(client);
+        adapter.challenge(id, REASON);
+        vm.warp(block.timestamp + 8 days); // past kernel expiredAt (7d)
+        uint256 c0 = usdc.balanceOf(client);
+        kernel.claimRefund(kid);
+        assertEq(usdc.balanceOf(client) - c0, BUDGET);
+        vm.prank(owner);
+        arb.giveRuling(1, 0);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.KernelCallFailed));
+        assertEq(uint8(_kstatus(kid)), uint8(IERC8183.JobStatus.Expired));
+        assertEq(registry.stakeOf(evaluator), 74.5e6);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        assertEq(usdc.balanceOf(address(adapter)), 0);
+    }
+
+    /// Only the adapter (the kernel's named evaluator) can complete on the kernel.
+    function test_Kernel_OnlyEvaluatorCompletes() public {
+        (uint256 kid,) = _submitted();
+        vm.prank(evaluator);
+        vm.expectRevert(MockERC8183Kernel.Unauthorized.selector);
+        kernel.complete(kid, REASON, "");
+    }
+
+    function test_Kernel_FundBudgetMismatch() public {
+        vm.startPrank(client);
+        uint256 kid = kernel.createJob(provider, address(adapter), block.timestamp + 7 days, "x", address(0));
+        kernel.setBudget(kid, BUDGET, "");
+        vm.expectRevert(MockERC8183Kernel.BudgetMismatch.selector);
+        kernel.fund(kid, BUDGET - 1, "");
+        vm.stopPrank();
+    }
+
+    function testFuzz_Adapter_MappingAndConservation(uint16 verdictBps, uint16 rulingBps, bool challenged) public {
+        verdictBps = uint16(bound(verdictBps, 0, 10_000));
+        rulingBps = uint16(bound(rulingBps, 0, 10_000));
+        address arbAddr = address(arb);
+        uint256 total0 = usdc.balanceOf(client) + usdc.balanceOf(provider) + usdc.balanceOf(evaluator)
+            + usdc.balanceOf(treasury) + usdc.balanceOf(kernelTreasury) + usdc.balanceOf(address(registry))
+            + usdc.balanceOf(arbAddr);
+        (uint256 kid, uint256 id) = _held(verdictBps);
+        bool expectComplete = verdictBps >= 5000;
+        if (challenged) {
+            vm.prank(client);
+            adapter.challenge(id, REASON);
+            vm.prank(owner);
+            arb.giveRuling(1, rulingBps);
+            bool rc = rulingBps >= 5000;
+            assertEq(registry.stakeOf(evaluator), rc != expectComplete ? 74.5e6 : 100e6);
+            expectComplete = rc;
+        } else {
+            vm.warp(block.timestamp + 48 hours + 1);
+            adapter.finalize(id);
+        }
+        assertEq(
+            uint8(_kstatus(kid)),
+            uint8(expectComplete ? IERC8183.JobStatus.Completed : IERC8183.JobStatus.Rejected)
+        );
+        uint256 total1 = usdc.balanceOf(client) + usdc.balanceOf(provider) + usdc.balanceOf(evaluator)
+            + usdc.balanceOf(treasury) + usdc.balanceOf(kernelTreasury) + usdc.balanceOf(address(registry))
+            + usdc.balanceOf(arbAddr);
+        assertEq(total1, total0);
+        assertEq(usdc.balanceOf(address(adapter)), 0);
+        assertEq(usdc.balanceOf(address(kernel)), 0);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+    }
+}

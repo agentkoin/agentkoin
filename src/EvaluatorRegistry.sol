@@ -27,6 +27,11 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
         address treasury; // receives the remainder of each slash
     }
 
+    struct PendingSlasher {
+        bool allowed;
+        uint64 eta;
+    }
+
     struct Evaluator {
         uint256 stake;
         uint256 exposure; // sum of amounts of open jobs naming this evaluator
@@ -36,7 +41,12 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
     }
 
     IERC20 public immutable token;
+    /// @notice Delay between proposing and executing a slasher change (R-5). Fixed at deploy so
+    ///         the owner cannot shorten it later. default 48h.
+    uint64 public immutable slasherTimelock;
     Config internal _config;
+    /// @notice Pending slasher changes: slasher => (allowed, executable-at). eta 0 = none.
+    mapping(address => PendingSlasher) public pendingSlasher;
     mapping(address => bool) public isSlasher;
     mapping(address => Evaluator) internal _evaluators;
 
@@ -49,6 +59,9 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
         address treasury
     );
     event SlasherSet(address indexed slasher, bool allowed);
+    event SlasherChangeProposed(address indexed slasher, bool allowed, uint64 eta);
+    event SlasherChangeCancelled(address indexed slasher);
+    event Reimbursed(address indexed evaluator, uint256 indexed jobId, address indexed to, uint256 amount, address slasher);
     event Staked(address indexed evaluator, uint256 amount, uint256 newStake);
     event UnstakeRequested(address indexed evaluator, uint64 unbondingEndsAt);
     event Withdrawn(address indexed evaluator, uint256 amount);
@@ -61,7 +74,8 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
         uint256 amount,
         address harmedParty,
         uint256 toHarmedParty,
-        uint256 toTreasury
+        uint256 toTreasury,
+        address slasher
     );
 
     // ---- errors ----
@@ -76,16 +90,32 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
     error NotSlasher();
     error EvaluatorNotActive(address evaluator);
     error ExposureCapExceeded(uint256 requested, uint256 available);
+    error NoPendingChange();
+    error TimelockNotElapsed(uint64 eta);
 
     modifier onlySlasher() {
         if (!isSlasher[msg.sender]) revert NotSlasher();
         _;
     }
 
-    constructor(IERC20 token_, Config memory config_, address owner_) Ownable(owner_) {
+    /// @param initialSlashers Slashers authorised at deploy (R-5). Further changes only via
+    ///        proposeSlasher/executeSlasher after `slasherTimelock_` seconds.
+    constructor(
+        IERC20 token_,
+        Config memory config_,
+        address owner_,
+        address[] memory initialSlashers,
+        uint64 slasherTimelock_
+    ) Ownable(owner_) {
         if (address(token_) == address(0)) revert ZeroAddress();
         token = token_;
+        slasherTimelock = slasherTimelock_;
         _setConfig(config_);
+        for (uint256 i = 0; i < initialSlashers.length; i++) {
+            if (initialSlashers[i] == address(0)) revert ZeroAddress();
+            isSlasher[initialSlashers[i]] = true;
+            emit SlasherSet(initialSlashers[i], true);
+        }
     }
 
     // ---------------- admin ----------------
@@ -94,10 +124,29 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
         _setConfig(config_);
     }
 
-    function setSlasher(address slasher, bool allowed) external onlyOwner {
+    /// @notice Queue adding (allowed = true) or removing (false) a slasher. Both directions are
+    ///         timelocked: removal would freeze timeouts/slashes of open jobs in that slasher.
+    function proposeSlasher(address slasher, bool allowed) external onlyOwner {
         if (slasher == address(0)) revert ZeroAddress();
-        isSlasher[slasher] = allowed;
-        emit SlasherSet(slasher, allowed);
+        uint64 eta = uint64(block.timestamp) + slasherTimelock;
+        pendingSlasher[slasher] = PendingSlasher(allowed, eta);
+        emit SlasherChangeProposed(slasher, allowed, eta);
+    }
+
+    function cancelSlasher(address slasher) external onlyOwner {
+        if (pendingSlasher[slasher].eta == 0) revert NoPendingChange();
+        delete pendingSlasher[slasher];
+        emit SlasherChangeCancelled(slasher);
+    }
+
+    /// @notice Anyone, once the timelock elapsed: apply a queued slasher change.
+    function executeSlasher(address slasher) external {
+        PendingSlasher memory p = pendingSlasher[slasher];
+        if (p.eta == 0) revert NoPendingChange();
+        if (block.timestamp < p.eta) revert TimelockNotElapsed(p.eta);
+        delete pendingSlasher[slasher];
+        isSlasher[slasher] = p.allowed;
+        emit SlasherSet(slasher, p.allowed);
     }
 
     function _setConfig(Config memory c) internal {
@@ -181,7 +230,24 @@ contract EvaluatorRegistry is IEvaluatorRegistry, Ownable2Step, ReentrancyGuard 
         uint256 toTreasury = slashed - toHarmed;
         if (toHarmed > 0) token.safeTransfer(harmedParty, toHarmed);
         if (toTreasury > 0) token.safeTransfer(_config.treasury, toTreasury);
-        emit Slashed(evaluator, jobId, reason, slashed, harmedParty, toHarmed, toTreasury);
+        emit Slashed(evaluator, jobId, reason, slashed, harmedParty, toHarmed, toTreasury, msg.sender);
+    }
+
+    /// @notice Pay up to `amount` of stake 100% to `to` (arbitration-fee reimbursement, E-17).
+    function reimburse(address evaluator, uint256 jobId, uint256 amount, address to)
+        external
+        nonReentrant
+        onlySlasher
+        returns (uint256 paid)
+    {
+        if (to == address(0)) revert ZeroAddress();
+        Evaluator storage e = _evaluators[evaluator];
+        paid = amount > e.stake ? e.stake : amount;
+        if (paid == 0) return 0;
+        e.stake -= paid;
+        e.slashedTotal += paid;
+        token.safeTransfer(to, paid);
+        emit Reimbursed(evaluator, jobId, to, paid, msg.sender);
     }
 
     // ---------------- views ----------------

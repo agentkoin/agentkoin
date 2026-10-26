@@ -3,10 +3,15 @@ pragma solidity 0.8.28;
 
 import {EvaluatorRegistry} from "../src/EvaluatorRegistry.sol";
 import {JobEscrow} from "../src/JobEscrow.sol";
+import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
 
-/// @notice v0 default parameters from specs/SPEC-v0.md. Design choices, not data.
-///         All are runtime-settable via setConfig() by the owner.
+/// @notice v0 default parameters from specs/SPEC-v0.md plus decided assumptions (docs/ASSUMPTIONS.md).
+///         Design choices, not data. Configs are runtime-settable via setConfig() by the owner
+///         (versioned, pinned per job); slasherTimelock is fixed at registry deploy.
 library Defaults {
+    uint64 internal constant SLASHER_TIMELOCK = 48 hours; // R-5
+    uint256 internal constant MOCK_ARBITRATION_FEE = 5e5; // 0.5 mUSDC, mock arbitrator only (E-17)
+
     function registryConfig(address treasury) internal pure returns (EvaluatorRegistry.Config memory) {
         return EvaluatorRegistry.Config({
             minStake: 100e6, // 100 USDC
@@ -23,14 +28,30 @@ library Defaults {
             minChallengeBond: 1e6, // 1 USDC
             evalWindow: 24 hours,
             challengeWindow: 48 hours,
-            arbitrationTimeout: 30 days, // not in spec: see ASSUMPTIONS E-15
+            arbitrationTimeout: 30 days, // ASSUMPTIONS E-15 (decided: keep)
             challengeBondBps: 500, // 5%
-            missedVerdictSlashBps: 1000, // 10% of minStake
-            wrongVerdictSlashBps: 2500, // 25% of minStake
+            missedVerdictSlashBps: 1000, // 10% of minStake pinned at fund
+            wrongVerdictSlashBps: 2500, // 25% of minStake pinned at fund
             materialDiffBps: 2000,
             feeBps: 100, // 1%
-            failedChallengeEvaluatorShareBps: 5000, // not in spec: see ASSUMPTIONS E-10
-            instantBondCoverBps: 10000 // not in spec: see ASSUMPTIONS E-6
+            failedChallengeEvaluatorShareBps: 5000, // ASSUMPTIONS E-10 (decided: keep)
+            instantBondCoverBps: 10000, // ASSUMPTIONS E-6 (decided: keep)
+            evaluatorFeeBps: 50 // 0.5%, ASSUMPTIONS E-18
+        });
+    }
+
+    function adapterConfig() internal pure returns (ERC8183EvaluatorAdapter.Config memory) {
+        return ERC8183EvaluatorAdapter.Config({
+            evalWindow: 24 hours,
+            challengeWindow: 48 hours,
+            arbitrationTimeout: 30 days,
+            minExpiryMargin: 72 hours, // evalWindow + challengeWindow
+            minChallengeBond: 1e6,
+            challengeBondBps: 500,
+            missedVerdictSlashBps: 1000,
+            wrongVerdictSlashBps: 2500,
+            failedChallengeEvaluatorShareBps: 5000,
+            completeThresholdBps: 5000 // payoutBps >= 5000 => kernel.complete (lossy), ASSUMPTIONS E-1
         });
     }
 }
