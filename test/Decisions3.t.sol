@@ -159,4 +159,20 @@ contract Decisions3Test is BaseTest {
         r.refund(payer, 2 * USDC, 0, vb, n, claim);
         assertEq(usdc.balanceOf(payer) - p0, 2 * USDC, "attacker took 2 USDC it never paid to the route");
     }
+
+    /// Same issue on the pre-existing A-1 front-run settle path: the job is funded with someone
+    /// else's route balance, client = attacker, who cancels (not accepted) and is refunded.
+    function test_KnownIssue_SameNonceDoubleSign_ViaFrontRunSettle() public {
+        EscrowDepositRouteFactory.Offer memory o = _offer();
+        EscrowDepositRoute r = EscrowDepositRoute(f.deploy(o));
+        usdc.mint(address(r), 2 * USDC);
+        uint256 vb = block.timestamp + 1 hours;
+        bytes32 n = bytes32(uint256(4343));
+        usdc.transferWithAuthorization(payer, outsider, 1, 0, vb, n, _sign(outsider, 1, vb, n));
+        (, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, n, _sign(address(r), 2 * USDC, vb, n));
+        uint256 p0 = usdc.balanceOf(payer);
+        vm.prank(payer);
+        escrow.cancel(jobId);
+        assertEq(usdc.balanceOf(payer) - p0, 2 * USDC, "attacker refunded 2 USDC it never paid");
+    }
 }

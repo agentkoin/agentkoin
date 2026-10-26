@@ -78,13 +78,11 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
     (781200 s by default).
     - **Refuse:** `assign` and `acceptAssignment` (re-checked at opt-in, with the job's pinned config) revert
       `ExpiryTooSoon(expiredAt, minExpiredAt)`.
-    - **Flag:** when the adapter first observes `Submitted` it emits `ExpiryRisk(id, expiredAt, requiredExpiredAt)` if the remaining
-      time no longer covers the full window chain (for example a late submission).
+    - **Late submission:** refused, see E-1c (`ExpiryRisk` is only emitted together with that refusal).
     - **Exposed:** `adapter.requiredExpiryDuration(version)`, `adapter.quote(budget)`, the MCP `quote` output
       (`erc8183Adapter.requiredExpiryDurationSeconds`, `minKernelExpiry`, `minKernelExpiryRule`), the trust manifest
       `adapterConfig.requiredExpiryDuration` and `docs/interface.json` (`erc8183Adapter.expiryBound`).
-    - The bound covers the full path only if the submission is observed promptly after assignment. A provider who submits late
-      shortens the remaining time; see OPEN QUESTION E-1c.
+    - The bound at assign/accept covers the full path only if the submission comes promptly; a late submission is handled by E-1c.
   - **E-1b DECIDED (Research, 2026-10-26): follow the normative text.** The ERC-8183 normative text has
     `fund(jobId, expectedBudget, optParams)`; the reference implementation we read has no `expectedBudget`. `MockERC8183Kernel`
     follows the normative text. The adapter never calls `fund`, so only the mock is affected. The discrepancy is recorded here and in
@@ -94,13 +92,25 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
     kernel's own `reject`) before the adapter has seen a submission, the evaluator's exposure stayed locked forever.
     `closeKernelEnded(id)` (anyone) moves an `Active` job with no observed submission to `KernelEnded` and releases the exposure.
     No slash: the eval window never started, so the evaluator missed nothing.
-  - **OPEN QUESTION (E-1c): late submission vs. expiry.** If the provider submits after `expiredAt - required duration`, the adapter
-    still accepts the verdict path but only emits `ExpiryRisk`; a client can `claimRefund` on the kernel after `expiredAt` while a
-    verdict or dispute is pending (the adapter then ends in `KernelCallFailed`). Should the adapter refuse to start the eval window
-    (and release exposure without a slash) when the remaining time is too short?
-  - **OPEN QUESTION (E-1d): `closeKernelEnded` scope.** It covers `Active` jobs with no observed submission only. A `Proposed`
-    (unaccepted) assignment holds no exposure and is left as is (the client may `withdrawAssignment`). Should `Proposed` assignments on
-    an ended kernel job also be closable by anyone, for clean state?
+  - **E-1c DECIDED (Research, 2026-10-26): refuse a late submission.** When the adapter first observes the kernel job `Submitted`
+    (`noteSubmission`, anyone; or the first `verdict` call) and `expiredAt < now + requiredExpiryDuration(pinned config version)`:
+    - no eval window starts (`submittedAt` stays 0); the job moves to the terminal state `ExpiryRefused`;
+    - `ExpiryRisk(id, expiredAt, requiredExpiredAt)` is emitted (only ever together with this refusal; the old flag-only path is
+      removed);
+    - the evaluator's exposure is released, with no slash (`timeoutRelease` needs a started window, so it cannot apply);
+    - the assignment slot is cleared; the kernel job falls to the kernel's own refund path (`claimRefund` after `expiredAt`). A new
+      `assign` for it is refused by the E-1a bound.
+    - The refusal is a state change, not a revert, so it persists even when triggered by `verdict` (which then returns without
+      recording a verdict). Boundary: exactly the required time left still starts the window.
+    - Tests: `test_E1c_*` in `test/Adapter.t.sol`; invariants `invariant_E1c_NoEvalWindowBelowRequiredExpiry` (every started window
+      has `expiredAt >= submittedAt + requiredExpiryDuration(version)`; `ExpiryRisk` iff `ExpiryRefused`) and
+      `invariant_E1c_NoSlashOnRefusedOrEnded`. Demo scenario D2.
+  - **E-1d DECIDED (Research, 2026-10-26): permissionless close of `Proposed` assignments on ended kernel jobs.** `closeKernelEnded(id)`
+    (anyone) now also accepts a `Proposed` (never accepted) assignment once the kernel job is no longer Funded/Submitted: state
+    `KernelEnded`, assignment slot cleared, event `KernelJobEnded`; no exposure to release. Hardening that goes with it:
+    `acceptAssignment` reverts `WrongKernelStatus` unless the kernel job is Funded/Submitted, so an evaluator cannot take on liability
+    for an ended job. Tests: `test_E1d_CloseProposed_OnEndedKernelJob`; `invariant_NoStrandedExposure` now also requires that every
+    Proposed/Active assignment on an ended kernel job is closable and clears its slot. Demo scenario D3.
   - The adapter does not support hooked kernels (the mock reverts `HookNotSupported`); hooks are out of scope (unchanged).
 - **E-2** Our `createJob` signature follows the spec (`provider, evaluator, amount, deadline, specHash`), not
   ERC-8183 (`provider, evaluator, expiredAt, description, hook`). No `setBudget`/`setProvider`/hooks:
@@ -165,9 +175,12 @@ Adapter configs are versioned and pinned per adapter job, like Escrow configs.
     replaced by `arbitrationCost(uint256 jobId, uint256 amount) view returns (uint256)` (`jobId` 0 = prospective job, used by `quote`).
     The mock keeps a flat 0.5 USDC. Future work: Kleros (court/juror-dependent cost, prepaid in ETH) and UMA (bond + final fee)
     adapters behind this interface. Assumed: the cost is quoted and paid in the job's token.
-  - **OPEN QUESTION (E-17c): prepaying arbitrators.** Hold-until-ruling means the arbitrator is paid only after it rules. Arbitrators
-    that require payment with the request (Kleros `createDispute{value: cost}`) cannot be plugged in directly; they need a wrapper
-    that fronts the cost, or a different fee flow for that arbitrator type. Which arbitrators must v1 support?
+  - **E-17c DECIDED (Research, 2026-10-26): document only; not built.** Hold-until-ruling means the arbitrator is paid only after it
+    rules. Arbitrators that require payment with the request (Kleros `createDispute{value: cost}`) cannot be plugged in directly.
+    Future work: a Kleros "pay-on-request" wrapper that implements `IArbitrator`, fronts the cost to Kleros at `requestRuling` (from
+    its own float or a funded pool), and is repaid by the arbitrable's transfer inside `rule()`; open design points for that wrapper:
+    who funds the float, ETH vs. token conversion, and what happens to the fronted cost on a stale dispute (the arbitrable refunds the
+    challenger, so the wrapper would not be repaid). No code for this exists in v0.1.
 - **E-18 DECIDED (Research, 2026-10-26): `evaluatorFeeBps`, default 50.** Paid to the evaluator from the provider's gross on settled
   Complete/Partial, separate from the protocol fee (`provider net = gross - gross*feeBps - gross*evaluatorFeeBps`). Config validation:
   `feeBps + evaluatorFeeBps <= 10000`. Implementation choices: paid only when the verdict **stands** (finalize, non-material ruling,
@@ -248,17 +261,43 @@ Agent-side parameters are all set through environment variables. The defaults ar
   - Route nonce scope (unchanged): a route tracks `settled[from][nonce]`; one route serves many buyers of the same offer. Two
     concurrent authorizations from the same buyer with different nonces both settle (two jobs). That is intended.
   - **A-1a DECIDED (Research, 2026-10-26): permissionless sweep after 30d.** Funds that reach a route outside `settle` (plain
-    `transfer`, or an unsettled front-run) can be swept to the escrow treasury in two steps, both callable by anyone:
+    `transfer`, or an unsettled front-run) can be swept (to the route's fixed `sweepTo`, A-1d; only unattributable excess, A-1c) in two steps, both callable by anyone:
     `startSweep()` snapshots the balance and sets `sweepableAt = now + sweepDelay` (event `SweepStarted`); after the delay
-    `sweep()` moves `min(snapshot, current balance)` to `JobEscrow.treasury()` (event `Swept`). `sweepDelay` is a factory constructor
+    `sweep()` moves `min(snapshot, current balance)` to the route's fixed `sweepTo` (A-1d; event `Swept`). `sweepDelay` is a factory constructor
     parameter (`ROUTE_SWEEP_DELAY`, default 30 days) and is the same for every route of that factory. Errors: `NothingToSweep`,
     `SweepPending`, `SweepNotStarted`, `SweepDelayNotElapsed`. Shown in demo scenario G.
-  - **OPEN QUESTION (A-1c): sweep vs. an unsettled front-run payer.** A buyer whose authorization was submitted directly to the token
-    and never settled has their payment counted in a sweep snapshot. If nobody calls `settle` within `sweepDelay`, the funds go to the
-    treasury, not back to the buyer (`settle` after the sweep fails with `InsufficientRouteBalance`). Should the route instead refund
-    known unsettled authorizations to `from`, or should the delay start only from the last deposit?
-  - **OPEN QUESTION (A-1d): owner-settable treasury.** `sweep` pays `JobEscrow.treasury()` at the time of the sweep, which the escrow
-    owner can change. Should swept funds go to a fixed address set at factory deploy?
+  - **A-1c DECIDED (Research, 2026-10-26): refund first; only unattributable excess is sweepable.**
+    - `route.refund(from, value, validAfter, validBefore, nonce, signature)` (anyone, nonReentrant) returns an attributable payment to
+      its payer. Attributable = the signed EIP-3009 authorization (`to = route`) is presented, `token.authorizationState(from, nonce)`
+      is true, and `settled[from][nonce]` is false. Any value (also wrong-amount payments that `settle` rejects). Errors:
+      `AlreadySettled`, `AuthorizationNotUsed`, `InvalidSignature`, `InsufficientRouteBalance`. Event `DepositRefunded`. It marks the
+      authorization settled, so it cannot also be settled (and vice versa).
+    - During a pending sweep, every attributable outflow (front-run `settle` or `refund`) is deducted from the snapshot
+      (`sweepAmount = max(0, sweepAmount - value)`). Deposits that arrive after the snapshot therefore can never be swept by it. The
+      deduction is conservative: a post-snapshot deposit that leaves also shrinks the sweep, which can only leave strays for a later
+      cycle, never take a payer's funds.
+    - Contract limit (inherent): the route has no record of which authorization paid it until someone presents the signed struct. An
+      attributable payment that is **in** a snapshot and never presented during the whole `sweepDelay` (30d) is still swept. The keeper
+      (`agent/lib/keeper.mjs`) closes this in practice: it settles, or refunds when settle is impossible or `--refund` is set, every
+      front-run authorization it sees **before** any sweep step. Shown in `test_A1c_Limit_UnpresentedPaymentIsSwept`.
+    - Tests: `test/Decisions3.t.sol` (`test_A1c_*`); invariant `invariant_A1c_AttributableFundsNeverSwept` (route balance >= all
+      unsettled attributable deposits, with a refund-first keeper model that refunds only snapshot deposits, so post-snapshot deposits
+      are protected by the contract alone). Mutation check: removing the deduction makes that invariant fail. Demo scenario G.
+  - **A-1d DECIDED (Research, 2026-10-26): sweep destination immutable per route.** `EscrowDepositRouteFactory(token, escrow,
+    sweepDelay, sweepTo)` takes an immutable `sweepTo` (non-zero, else `InvalidSweepTo`); each route copies it into its own immutable
+    `sweepTo` at creation. Escrow `setTreasury` no longer affects sweeps. `sweepTo` is not part of the CREATE2 init code, so
+    `routeFor(offer)` is unchanged. Local deploy uses the escrow treasury at deploy time. Tests: `test_A1d_SweepToFixedAtCreation`;
+    invariant `invariant_A1d_SweepToImmutable` with a handler that rotates the escrow treasury.
+  - **OPEN QUESTION (A-1e, found 2026-10-26): same-nonce double-sign on the front-run paths.** EIP-3009 records only that
+    `(from, nonce)` was used, not which struct. A payer can sign two authorizations with one nonce: A (`to = route`, full amount) and
+    B (`to = elsewhere`, 1 unit), execute B, then present A to `refund` (or to front-run `settle`, which opens a job the attacker can
+    cancel/refund). Both checks pass, and the route pays out funds that belong to someone else (strays or another payer's unsettled
+    deposit). This predates this round (it exists in the A-1 front-run `settle` path); `refund` makes it more direct. Demonstrated by
+    `test_KnownIssue_SameNonceDoubleSign_ClaimsOthersFunds`. Not fixed. Options: (a) only an allowlisted keeper may use the front-run
+    paths, and it checks the `Transfer`/`AuthorizationUsed` log proves `to = route` and `value` (adds a trusted role); (b) accept only
+    `receiveWithAuthorization` via `settle` (removes the front-run path, but standard x402 facilitators call
+    `transferWithAuthorization`); (c) on-chain receipt/log proofs (heavy). Exposure today is bounded by what sits unsettled in a route.
+    Which option for v1?
   - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays.** Public facilitators call `transferWithAuthorization`
     on the token directly, so funds land in the route and someone must call `settle`. `agent/scripts/keeper.mjs`
     (`agent/lib/keeper.mjs`) reads MockUSDC `AuthorizationUsed` logs, decodes the top-level tx calldata (both
