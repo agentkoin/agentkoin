@@ -534,4 +534,44 @@ contract AdapterTest is BaseTest {
         assertEq(usdc.balanceOf(address(kernel)), 0);
         assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
     }
+
+    // ---------------- closeKernelEnded (found by invariant suite) ----------------
+
+    /// Regression: accepted, provider never submits, kernel expires, client claims refund on the
+    /// kernel. Previously the adapter job stayed Active forever with exposure/openJobs locked, so
+    /// the evaluator could never withdraw stake.
+    function test_Adapter_CloseKernelEnded_ReleasesExposure() public {
+        (uint256 kid, uint256 id) = _assigned(KEXP);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, BUDGET);
+        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Funded));
+        adapter.closeKernelEnded(id);
+
+        vm.warp(block.timestamp + KEXP);
+        kernel.claimRefund(kid);
+        uint256 stake0 = registry.evaluatorInfo(evaluator).stake;
+        vm.prank(outsider);
+        adapter.closeKernelEnded(id);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.KernelEnded));
+        EvaluatorRegistry.Evaluator memory info = registry.evaluatorInfo(evaluator);
+        assertEq(info.exposure, 0);
+        assertEq(info.openJobs, 0);
+        assertEq(info.stake, stake0, "no slash");
+
+        // evaluator can now exit
+        vm.prank(evaluator);
+        registry.requestUnstake();
+        vm.warp(block.timestamp + registry.config().unbondingPeriod);
+        vm.prank(evaluator);
+        registry.withdraw();
+        assertEq(registry.evaluatorInfo(evaluator).stake, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded));
+        adapter.closeKernelEnded(id);
+    }
+
+    function test_Adapter_CloseKernelEnded_NotAfterSubmissionSeen() public {
+        (, uint256 id) = _submitted();
+        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.Active));
+        adapter.closeKernelEnded(id);
+    }
 }

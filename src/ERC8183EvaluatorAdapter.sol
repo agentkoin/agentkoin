@@ -40,7 +40,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         Disputed, // challenged; awaiting arbitrator
         Executed, // kernel complete()/reject() succeeded
         KernelCallFailed, // kernel call reverted (e.g. kernel already expired/refunded); stake side settled
-        Withdrawn // client withdrew a Proposed assignment
+        Withdrawn, // client withdrew a Proposed assignment
+        KernelEnded // kernel job ended outside the adapter (e.g. claimRefund) before a submission was seen; exposure released
     }
 
     struct Config {
@@ -136,6 +137,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     event EvaluatorFeeForwarded(uint256 indexed id, address indexed evaluator, uint256 amount);
     /// @notice Flag: kernel expiredAt is earlier than the latest time this job may still need the
     ///         kernel (submittedAt + eval + challenge + arbitrationTimeout + margin). E-1a.
+    event KernelJobEnded(uint256 indexed id, uint8 kernelStatus);
     event ExpiryRisk(uint256 indexed id, uint256 expiredAt, uint256 requiredExpiredAt);
     event ArbitrationFeeEscrowed(uint256 indexed id, address indexed challenger, address indexed arbitrator, uint256 fee);
     event ArbitrationFeePaid(uint256 indexed id, address indexed arbitrator, uint256 fee);
@@ -283,6 +285,23 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
         if (kj.status != IERC8183.JobStatus.Submitted) revert NotSubmitted();
         _noteSubmission(id, j, kj.expiredAt);
+    }
+
+    /// @notice Anyone: close an accepted assignment whose kernel job is no longer Funded/Submitted
+    ///         (e.g. the client called claimRefund after expiredAt, or the provider never submitted)
+    ///         while the adapter never saw a submission. Releases the evaluator's exposure; no
+    ///         slash, since no evaluation window ever started. Without this, exposure and openJobs
+    ///         stayed locked forever and the evaluator could never withdraw (found by the adapter
+    ///         invariant suite, see docs/SECURITY-NOTES.md).
+    function closeKernelEnded(uint256 id) external nonReentrant {
+        AdapterJob storage j = _job(id);
+        if (j.state != State.Active) revert WrongState(j.state);
+        if (j.submittedAt != 0) revert WrongState(j.state);
+        IERC8183.JobStatus ks = IERC8183(j.kernel).getJob(j.kernelJobId).status;
+        if (ks == IERC8183.JobStatus.Funded || ks == IERC8183.JobStatus.Submitted) revert WrongKernelStatus(ks);
+        j.state = State.KernelEnded;
+        registry.releaseExposure(j.evaluator, id, j.budget);
+        emit KernelJobEnded(id, uint8(ks));
     }
 
     // ---------------- evaluator ----------------
