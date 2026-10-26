@@ -6,3 +6,6 @@ node_modules/
 *.log
 /demo/.state/
 deployments/local.json
+agent/node_modules/
+# throwaway local keys (never commit, never fund on a real network)
+agent/.keys/

@@ -1,0 +1,234 @@
+{
+  "$schema": "http://127.0.0.1:4020/schemas/trust-manifest-0.1.json",
+  "v": "agentcoin-trust/0.1",
+  "issuer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+  "agent": {
+    "agentRegistry": "eip155:31337:0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
+    "agentId": "1"
+  },
+  "chainId": 31337,
+  "network": "eip155:31337",
+  "issuedAt": "2026-10-26T14:13:11.091Z",
+  "snapshotBlock": "8",
+  "contracts": {
+    "escrow": {
+      "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "codeHash": "0x42a850ee572ff07b2cd278dbc2938454c4174f62eec7b60d6bc33d5b770016cf"
+    },
+    "evaluatorRegistry": {
+      "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "codeHash": "0x7d656f2a146d3c0ebbfd48d32e712ee8107676f04b59751639d7a5bacd3247f2"
+    },
+    "token": {
+      "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "codeHash": "0x5d8b32385c075f75e45af6061ead73f2f30b10bbd42ada78bbbf0ef0b1fd9b17",
+      "symbol": "mUSDC",
+      "decimals": 6,
+      "note": "MockUSDC test token, not Circle USDC"
+    },
+    "arbitrator": {
+      "address": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+      "codeHash": "0x99444cab296d45bf1abe1884b343493aafba1f7830ccb0aa11ab4df57e7ee377",
+      "kind": "MockArbitrator (owner-ruled stub for Kleros/UMA)"
+    },
+    "identityRegistry": {
+      "address": "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
+      "codeHash": "0x5fdae579efaa82c5039fcd9116877a687e1badbca2b074217c0218aaa3ad937a",
+      "kind": "MockIdentityRegistry (ERC-8004 subset, local)"
+    },
+    "treasury": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+  },
+  "fees": {
+    "feeBps": 100,
+    "chargedOn": "provider payout (settlement or instant release); 0 on reject or refund",
+    "buyerBond": "none"
+  },
+  "escrowConfig": {
+    "version": 1,
+    "instantThreshold": "1000000",
+    "minChallengeBond": "1000000",
+    "evalWindow": "86400",
+    "challengeWindow": "172800",
+    "arbitrationTimeout": "2592000",
+    "challengeBondBps": "500",
+    "missedVerdictSlashBps": "1000",
+    "wrongVerdictSlashBps": "2500",
+    "materialDiffBps": "2000",
+    "feeBps": "100",
+    "failedChallengeEvaluatorShareBps": "5000",
+    "instantBondCoverBps": "10000"
+  },
+  "registryConfig": {
+    "minStake": "100000000",
+    "unbondingPeriod": "604800",
+    "exposureMultiplier": "5",
+    "slashHarmedShareBps": "5000",
+    "treasury": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+  },
+  "evaluators": [
+    {
+      "address": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "active": true,
+      "stake": "200000000",
+      "exposure": "0",
+      "availableExposure": "1000000000",
+      "openJobs": 0,
+      "unbondingEndsAt": "0",
+      "slashedTotal": "0",
+      "snapshotBlock": "8"
+    }
+  ],
+  "sla": {
+    "quoteP95Ms": null,
+    "note": "not measured"
+  },
+  "disputeRules": [
+    {
+      "path": "specs/SPEC-v0.md",
+      "sha256": "0xbe66b2d4865d06a260bfd5b94e3cf218ccca2833f15012897763adea628752bb"
+    },
+    {
+      "path": "docs/ASSUMPTIONS.md",
+      "sha256": "0x92e9ffa152a99a716c2c5edccb7afe33e35f580ec9aefb1443ccd98bc0f6882c"
+    }
+  ],
+  "audits": [],
+  "attestations": [
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "evaluator-stake",
+      "subject": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "contract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "blockNumber": "8",
+      "claim": {
+        "stake": "200000000",
+        "active": true,
+        "slashedTotal": "0"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0x18dd55dc7c46c95003e87a55f6ceeabe61e41dff91e2d4e8076b6fa47e37ffc2",
+        "value": "0x7c8425455844eb379b179b25e7fba477d9e2e00c17ff217877ac1bf231a44b9e6d2cb75b6f4b448e4b81555c5e88f6bf983795cdbd883187cd680da22b5f06601b"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "contract-code",
+      "subject": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "blockNumber": "8",
+      "claim": {
+        "name": "escrow",
+        "codeHash": "0x42a850ee572ff07b2cd278dbc2938454c4174f62eec7b60d6bc33d5b770016cf"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0xf6940508c88c5a91b8bdc41e156ed6cd35de66dd3955a20bfa600e5bce4b5b49",
+        "value": "0xd715eba2d14fdae2d77f2b925675ae913edcd70ad3976ca8d7a6335de5b09d7c44da6988ebfb3187b38634bc81c61f45d025a1a8ca23414150cd814f317ce99d1b"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "contract-code",
+      "subject": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "blockNumber": "8",
+      "claim": {
+        "name": "evaluatorRegistry",
+        "codeHash": "0x7d656f2a146d3c0ebbfd48d32e712ee8107676f04b59751639d7a5bacd3247f2"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0x01f221a9b9f122a0d88d8e345e6c31b199926169d3469d6fd33608cb69971df6",
+        "value": "0x99ceee4e8671e6bd4ef384ec96ac197cbc39dfe50750c7538e4d851442febf4324431b9d81879f3277633c5d41d83a500324dcc9ce8a15016ab4d3444f29982a1c"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "contract-code",
+      "subject": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "blockNumber": "8",
+      "claim": {
+        "name": "token",
+        "codeHash": "0x5d8b32385c075f75e45af6061ead73f2f30b10bbd42ada78bbbf0ef0b1fd9b17"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0x5b58d7fb23028091e634d5d3b23016eb9e26715977eeab839dfb88fd0ef5416b",
+        "value": "0x2baa4877b495fff38b5e462c2d0738ca57e688f05d37fba9344c6a68e62ff9bd4b73ad8a1b548396be1ad5ac376468b05a2c4f6f70705945320b3d7f59e56d651c"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "contract-code",
+      "subject": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+      "blockNumber": "8",
+      "claim": {
+        "name": "arbitrator",
+        "codeHash": "0x99444cab296d45bf1abe1884b343493aafba1f7830ccb0aa11ab4df57e7ee377"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0xdfccf00d583822d7fe7570413734baede6efc95be253932c77b0e753216b0386",
+        "value": "0x7ef95bdf9560ee079d66f08bdf5bfac8bf19bde5a719d4bc83896a80bd27a2553d73caa301bde63603f669678c2e00e4f6c25a06f85a66690c8d7230718dd82a1b"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 31337,
+      "type": "contract-code",
+      "subject": "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
+      "blockNumber": "8",
+      "claim": {
+        "name": "identityRegistry",
+        "codeHash": "0x5fdae579efaa82c5039fcd9116877a687e1badbca2b074217c0218aaa3ad937a"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0xa927a63178a801174a3ac56c55a9649a6aac187e63613c6262daab98d7b12b5f",
+        "value": "0x8399b53f8ab9a740fbf0432613844e23bf6408e3744067993c0b6482e65e66cf33cff673495a09e635b74509dd7eb1abe13928986098cbfff6f3acb97e60f5641b"
+      }
+    }
+  ],
+  "endpoints": {
+    "agentRegistration": "http://127.0.0.1:4020/.well-known/agent-registration.json",
+    "agentCard": "http://127.0.0.1:4020/.well-known/agent-card.json",
+    "quote": "http://127.0.0.1:4020/v1/quote",
+    "mcp": "stdio:node agent/mcp/server.mjs"
+  },
+  "limitations": [
+    "local Anvil prototype (chainId 31337); not deployed to any public network",
+    "contracts unaudited",
+    "arbitrator is an owner-controlled mock",
+    "throwaway operator key"
+  ],
+  "signature": {
+    "scheme": "eip191",
+    "canonicalization": "RFC8785",
+    "digest": "keccak256",
+    "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+    "signedDigest": "0x063f6f7fdb6e726709ce15e78c8049f2f8796bdb659093c3773034401808d820",
+    "value": "0xb646adc51d091d3bbfd22e0fa22431c82c7b09f6dabea824cc3ccbdda18870ea69a62c191d73de267ee165af19b5fba07fb7d16041ba85de788c9ec12de38d961b"
+  }
+}

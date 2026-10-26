@@ -5,6 +5,7 @@ import {Script, console2} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {MockArbitrator} from "../src/mocks/MockArbitrator.sol";
+import {MockIdentityRegistry} from "../src/mocks/MockIdentityRegistry.sol";
 import {EvaluatorRegistry} from "../src/EvaluatorRegistry.sol";
 import {JobEscrow} from "../src/JobEscrow.sol";
 import {IEvaluatorRegistry} from "../src/interfaces/IEvaluatorRegistry.sol";
@@ -34,6 +35,7 @@ contract DeployLocal is Script {
             deployer
         );
         registry.setSlasher(address(escrow), true);
+        MockIdentityRegistry identity = new MockIdentityRegistry();
         vm.stopBroadcast();
 
         string memory o = "deploy";
@@ -42,6 +44,8 @@ contract DeployLocal is Script {
         vm.serializeAddress(o, "registry", address(registry));
         vm.serializeAddress(o, "arbitrator", address(arb));
         vm.serializeAddress(o, "treasury", treasury);
+        vm.serializeAddress(o, "identityRegistry", address(identity));
+        vm.serializeUint(o, "deployBlock", block.number);
         string memory json = vm.serializeAddress(o, "escrow", address(escrow));
         vm.writeJson(json, "./deployments/local.json");
         console2.log(json);
