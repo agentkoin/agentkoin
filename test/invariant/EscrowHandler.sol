@@ -42,6 +42,9 @@ contract EscrowHandler is Test {
     mapping(address => uint256) public routeSwept;
     uint256 public routeJobsOpened;
     uint256 public routeSettles;
+    uint256 public routeRefunds;
+    uint256 public sweepRefunds; // refund-first refunds done right before a due sweep
+    uint256 public positiveSweeps;
 
     struct PendingAuth {
         uint256 offer;
@@ -50,6 +53,7 @@ contract EscrowHandler is Test {
         bytes32 nonce;
         bytes sig;
         bool done;
+        bool inSnapshot; // was unsettled when a sweep snapshot was taken for its route
     }
 
     PendingAuth[] internal pending;
@@ -455,7 +459,7 @@ contract EscrowHandler is Test {
         if (frontRun) {
             usdc.transferWithAuthorization(payers[pi], route, o.amount, 0, vb, nonce, sig);
             routeIn[route] += o.amount;
-            pending.push(PendingAuth(oi, pi, vb, nonce, sig, false));
+            pending.push(PendingAuth(oi, pi, vb, nonce, sig, false, false));
             return;
         }
         _begin();
@@ -496,22 +500,73 @@ contract EscrowHandler is Test {
         routeIn[r] += amount;
     }
 
+    /// A-1d: rotating the escrow treasury must not redirect any route's sweep.
+    function setEscrowTreasury(uint256 t) external {
+        _c("setEscrowTreasury");
+        if (t % 8 != 0) return; // thinned
+        vm.prank(admin);
+        escrow.setTreasury(makeAddr(string.concat("treasury", vm.toString((t >> 3) % 3))));
+    }
+
+    /// A-1c: refund an attributable (presented) front-run deposit to its payer. Permissionless.
+    function refundPending(uint256 s) external {
+        _c("refundPending");
+        if (pending.length == 0) return;
+        PendingAuth storage p = pending[s % pending.length];
+        if (p.done) return;
+        _refund(p);
+    }
+
+    function _refund(PendingAuth storage p) internal returns (bool) {
+        EscrowDepositRouteFactory.Offer memory o = offers[p.offer];
+        address r = factory.deploy(o);
+        uint256 b0 = usdc.balanceOf(payers[p.payer]);
+        try EscrowDepositRoute(r).refund(payers[p.payer], o.amount, 0, p.validBefore, p.nonce, p.sig) {
+            require(usdc.balanceOf(payers[p.payer]) - b0 == o.amount, "refund amount");
+            p.done = true;
+            routeOut[r] += o.amount;
+            routeRefunds++;
+            okCalls["refundPending"]++;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     function startSweep(uint256 rs) external {
         _c("startSweep");
         uint256 i = rs % routes.length;
         factory.deploy(offers[i]);
         try EscrowDepositRoute(routes[i]).startSweep() {
             okCalls[cur]++;
+            for (uint256 k = 0; k < pending.length; k++) {
+                if (!pending[k].done && pending[k].offer == i) pending[k].inSnapshot = true;
+            }
         } catch {}
     }
 
+    /// Keeper model (A-1c refund first): before executing a due sweep, refund every attributable
+    /// deposit that was in the snapshot and is still unsettled. Deposits that arrived after the
+    /// snapshot are deliberately NOT refunded here: the contract alone must protect them.
     function sweep(uint256 rs) external {
         _c("sweep");
         uint256 i = rs % routes.length;
         if (routes[i].code.length == 0) return;
-        try EscrowDepositRoute(routes[i]).sweep() returns (uint256 amt) {
+        EscrowDepositRoute r = EscrowDepositRoute(routes[i]);
+        uint64 at = r.sweepableAt();
+        if (at != 0 && block.timestamp >= at) {
+            for (uint256 k = 0; k < pending.length; k++) {
+                PendingAuth storage p = pending[k];
+                if (!p.done && p.inSnapshot && p.offer == i) {
+                    require(_refund(p), "refund-first failed");
+                    sweepRefunds++;
+                }
+            }
+        }
+        try r.sweep() returns (uint256 amt) {
             routeOut[routes[i]] += amt;
             routeSwept[routes[i]] += amt;
+            if (amt > 0) positiveSweeps++;
             okCalls[cur]++;
         } catch {}
     }

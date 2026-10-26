@@ -482,7 +482,9 @@ contract AdapterTest is BaseTest {
         assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
         vm.prank(client);
         vm.expectRevert(
-            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded)
+            abi.encodeWithSelector(
+                ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded
+            )
         );
         adapter.withdrawAssignment(id);
     }

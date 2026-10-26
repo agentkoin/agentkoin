@@ -123,19 +123,57 @@ contract AdapterInvariantTest is Test {
         assertEq(handler.acceptViolations(), 0, "accepted below min kernel expiry");
     }
 
+    /// E-1c: an eval window is only ever started with at least the pinned required duration left
+    ///       before kernel expiry; every refusal released exposure (checked in the accounting
+    ///       invariant) and is final.
+    function invariant_E1c_NoEvalWindowBelowRequiredExpiry() public view {
+        for (uint256 id = 1; id <= adapter.jobCount(); id++) {
+            ERC8183EvaluatorAdapter.AdapterJob memory j = adapter.getJob(id);
+            if (j.submittedAt != 0) {
+                assertGe(
+                    kernel.getJob(j.kernelJobId).expiredAt,
+                    uint256(j.submittedAt) + adapter.requiredExpiryDuration(j.configVersion),
+                    "eval window started below required expiry"
+                );
+            }
+            if (j.state == ERC8183EvaluatorAdapter.State.ExpiryRefused) {
+                assertEq(j.submittedAt, 0, "refused job has an eval window");
+                assertEq(handler.expiryRiskEvents(id), 1, "refusal without exactly one ExpiryRisk");
+            } else {
+                assertEq(handler.expiryRiskEvents(id), 0, "ExpiryRisk without refusal (E-1c: no flag-only path)");
+            }
+        }
+    }
+
+    /// E-1c / E-1d: jobs refused for expiry or closed because the kernel job ended are never slashed.
+    function invariant_E1c_NoSlashOnRefusedOrEnded() public view {
+        for (uint256 id = 1; id <= adapter.jobCount(); id++) {
+            ERC8183EvaluatorAdapter.State st = adapter.getJob(id).state;
+            if (st == ERC8183EvaluatorAdapter.State.ExpiryRefused || st == ERC8183EvaluatorAdapter.State.KernelEnded) {
+                assertEq(handler.slashEvents(id), 0, "refused/ended job was slashed");
+            }
+        }
+    }
+
     /// Liveness: an accepted assignment whose kernel job ended outside the adapter before any
     /// submission was seen must have an exit that releases the evaluator's exposure.
     /// (Before the closeKernelEnded fix this failed: exposure stayed locked forever.)
     function invariant_NoStrandedExposure() public {
         for (uint256 id = 1; id <= adapter.jobCount(); id++) {
             ERC8183EvaluatorAdapter.AdapterJob memory j = adapter.getJob(id);
-            if (j.state != ERC8183EvaluatorAdapter.State.Active || j.submittedAt != 0) continue;
+            bool proposed = j.state == ERC8183EvaluatorAdapter.State.Proposed;
+            if (!(proposed || j.state == ERC8183EvaluatorAdapter.State.Active) || j.submittedAt != 0) continue;
             IERC8183.JobStatus ks = kernel.getJob(j.kernelJobId).status;
             if (ks == IERC8183.JobStatus.Funded || ks == IERC8183.JobStatus.Submitted) continue;
             uint256 snap = vm.snapshotState();
             uint256 before = registry.evaluatorInfo(j.evaluator).exposure;
-            adapter.closeKernelEnded(id); // must not revert
-            assertEq(registry.evaluatorInfo(j.evaluator).exposure, before - j.budget, "exposure not released");
+            adapter.closeKernelEnded(id); // must not revert (E-1d: Proposed too)
+            assertEq(
+                registry.evaluatorInfo(j.evaluator).exposure,
+                proposed ? before : before - j.budget,
+                "exposure not released"
+            );
+            assertEq(adapter.assignmentOf(keccak256(abi.encode(j.kernel, j.kernelJobId))), 0, "slot not cleared");
             vm.revertToState(snap);
         }
     }
@@ -163,5 +201,6 @@ contract AdapterInvariantTest is Test {
             line = string.concat(line, " ", names[i], "=", vm.toString(handler.okCalls(names[i])));
         }
         console2.log(line);
+        console2.log("expiryRefusals", handler.expiryRefusals());
     }
 }

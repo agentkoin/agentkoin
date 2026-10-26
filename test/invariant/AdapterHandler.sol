@@ -29,6 +29,9 @@ contract AdapterHandler is Test {
     mapping(address => uint256) public staked;
     mapping(uint256 => uint256) public kernelExecutedEvents; // adapter id => KernelExecuted count
     mapping(uint256 => uint256) public kernelTerminalEvents; // kernel job id => Completed/Rejected/Expired count
+    mapping(uint256 => uint256) public slashEvents; // adapter id => adapter Slashed count
+    mapping(uint256 => uint256) public expiryRiskEvents; // adapter id => ExpiryRisk count
+    uint256 public expiryRefusals; // total ExpiryRisk events (E-1c refusal reach)
     uint256 public acceptViolations; // accepted with kernel expiredAt < now + required duration
     mapping(string => uint256) public calls;
     mapping(string => uint256) public okCalls;
@@ -87,6 +90,11 @@ contract AdapterHandler is Test {
             bytes32 t = l.topics[0];
             if (l.emitter == address(adapter) && t == ERC8183EvaluatorAdapter.KernelExecuted.selector) {
                 kernelExecutedEvents[uint256(l.topics[1])] += 1;
+            } else if (l.emitter == address(adapter) && t == ERC8183EvaluatorAdapter.Slashed.selector) {
+                slashEvents[uint256(l.topics[1])] += 1;
+            } else if (l.emitter == address(adapter) && t == ERC8183EvaluatorAdapter.ExpiryRisk.selector) {
+                expiryRiskEvents[uint256(l.topics[1])] += 1;
+                expiryRefusals += 1;
             } else if (
                 l.emitter == address(kernel)
                     && (t == MockERC8183Kernel.JobCompleted.selector
@@ -337,7 +345,8 @@ contract AdapterHandler is Test {
 
     function closeKernelEnded(uint256 s) external {
         _c("closeKernelEnded");
-        (uint256 id, bool ok) = _pick(s, _bit(ERC8183EvaluatorAdapter.State.Active));
+        (uint256 id, bool ok) =
+            _pick(s, _bit(ERC8183EvaluatorAdapter.State.Active) | _bit(ERC8183EvaluatorAdapter.State.Proposed)); // E-1d: Proposed assignments are closable too
         if (!ok) return;
         _begin();
         try adapter.closeKernelEnded(id) {

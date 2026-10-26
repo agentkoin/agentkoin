@@ -41,7 +41,8 @@ contract EscrowInvariantTest is Test {
             admin
         );
         require(registry.isSlasher(address(escrow)), "slasher");
-        factory = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
+        factory =
+            new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin);
         targetContract(address(handler));
     }
@@ -132,6 +133,25 @@ contract EscrowInvariantTest is Test {
         }
     }
 
+    /// A-1c refund first: attributable funds (front-run deposits from a known authorization `from`
+    /// that are still unsettled) are never swept, so every one of them is still settleable or
+    /// refundable from the route's balance. (Keeper refunds snapshot deposits before a due sweep;
+    /// deposits arriving after the snapshot are protected by the contract's deduction alone.)
+    function invariant_A1c_AttributableFundsNeverSwept() public view {
+        for (uint256 i = 0; i < handler.routeCount(); i++) {
+            address r = handler.routes(i);
+            assertGe(usdc.balanceOf(r), handler.pendingUnsettled(r), "attributable funds swept");
+        }
+    }
+
+    /// A-1d: every deployed route sweeps to the destination fixed at creation.
+    function invariant_A1d_SweepToImmutable() public view {
+        for (uint256 i = 0; i < handler.routeCount(); i++) {
+            address r = handler.routes(i);
+            if (r.code.length != 0) assertEq(EscrowDepositRoute(r).sweepTo(), treasury, "sweepTo changed");
+        }
+    }
+
     /// x402 exact: every successful settle opened at most one job, each from one authorization.
     function invariant_RouteJobsMatchSettles() public view {
         assertLe(handler.routeJobsOpened(), handler.routeSettles());
@@ -140,7 +160,7 @@ contract EscrowInvariantTest is Test {
     /// Successful-call counts per action for the run (printed with -vv). Shows the handler reaches
     /// deep states (rulings, stale disputes, sweeps), not just reverting calls.
     function afterInvariant() public view {
-        string[16] memory names = [
+        string[17] memory names = [
             "createAndFund",
             "submit",
             "verdict",
@@ -156,12 +176,14 @@ contract EscrowInvariantTest is Test {
             "settlePending",
             "startSweep",
             "sweep",
-            "fund"
+            "fund",
+            "refundPending"
         ];
         string memory line = "ok:";
         for (uint256 i = 0; i < names.length; i++) {
             line = string.concat(line, " ", names[i], "=", vm.toString(handler.okCalls(names[i])));
         }
         console2.log(line);
+        console2.log("sweepRefunds", handler.sweepRefunds(), "positiveSweeps", handler.positiveSweeps());
     }
 }
