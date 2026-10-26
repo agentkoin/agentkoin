@@ -13,7 +13,7 @@ contract ReenteringArbitrator is IArbitrator {
     bool public lastOk;
     bytes public lastRet;
 
-    function arbitrationFee(address, uint256) external pure returns (uint256) {
+    function arbitrationCost(uint256, uint256) external pure returns (uint256) {
         return 0;
     }
 

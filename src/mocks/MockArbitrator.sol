@@ -17,7 +17,8 @@ contract MockArbitrator is IArbitrator {
     }
 
     address public immutable owner;
-    /// @notice Flat fee per ruling in payment-token units (loser pays, E-17). Settable by owner.
+    /// @notice Flat cost per ruling in payment-token units (E-17b: flat mock behind the quote-based
+    ///         arbitrationCost interface). Settable by owner. Paid by the arbitrable inside rule().
     uint256 public fee;
     uint256 public disputeCount;
     mapping(uint256 => Request) public requests;
@@ -48,7 +49,7 @@ contract MockArbitrator is IArbitrator {
     }
 
     /// @inheritdoc IArbitrator
-    function arbitrationFee(address, uint256) external view returns (uint256) {
+    function arbitrationCost(uint256, uint256) external view returns (uint256) {
         return fee;
     }
 

@@ -10,7 +10,8 @@ import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
 ///         (versioned, pinned per job); slasherTimelock is fixed at registry deploy.
 library Defaults {
     uint64 internal constant SLASHER_TIMELOCK = 48 hours; // R-5
-    uint256 internal constant MOCK_ARBITRATION_FEE = 5e5; // 0.5 mUSDC, mock arbitrator only (E-17)
+    uint256 internal constant MOCK_ARBITRATION_FEE = 5e5; // 0.5 mUSDC flat cost, mock arbitrator only (E-17b)
+    uint64 internal constant ROUTE_SWEEP_DELAY = 30 days; // A-1a
 
     function registryConfig(address treasury) internal pure returns (EvaluatorRegistry.Config memory) {
         return EvaluatorRegistry.Config({
@@ -43,9 +44,9 @@ library Defaults {
     function adapterConfig() internal pure returns (ERC8183EvaluatorAdapter.Config memory) {
         return ERC8183EvaluatorAdapter.Config({
             evalWindow: 24 hours,
-            challengeWindow: 48 hours,
-            arbitrationTimeout: 30 days,
-            minExpiryMargin: 72 hours, // evalWindow + challengeWindow
+            challengeWindow: 24 hours, // E-1a: shorter than JobEscrow (kernel expiry bound)
+            arbitrationTimeout: 7 days, // E-1a
+            expiryMargin: 1 hours, // E-1a: kernel expiredAt >= now + 24h + 24h + 7d + 1h
             minChallengeBond: 1e6,
             challengeBondBps: 500,
             missedVerdictSlashBps: 1000,

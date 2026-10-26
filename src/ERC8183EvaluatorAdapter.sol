@@ -18,9 +18,12 @@ import {IERC8183} from "./interfaces/IERC8183.sol";
 ///      mapping is LOSSY (a 6000 bps verdict pays 100% to the provider on the kernel).
 ///      The adapter is a slasher in EvaluatorRegistry (exposure lock + slashing on the same stake
 ///      the native JobEscrow uses). Adapter job ids are local to this contract.
-///      Liveness limit: the kernel's claimRefund() after expiredAt is outside the adapter's control.
-///      assign() requires expiredAt >= now + minExpiryMargin; a dispute that outlives expiredAt
-///      cannot change the kernel result (the kernel refunds the client), see executeFailed paths.
+///      Liveness limit (E-1a): the kernel's claimRefund() after expiredAt is outside the adapter's
+///      control. Adapter jobs therefore use their own shorter windows (defaults eval 24h,
+///      challenge 24h, arbitration timeout 7d) and assign()/acceptAssignment() refuse a kernel job
+///      whose expiredAt < now + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin
+///      (default margin 1h). If submission is noticed so late that the same bound no longer holds,
+///      ExpiryRisk is emitted (flag only). A kernel call after expiry fails into KernelCallFailed.
 contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -42,9 +45,9 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     struct Config {
         uint64 evalWindow; // seconds after submission noticed. default 24h
-        uint64 challengeWindow; // seconds after verdict. default 48h
-        uint64 arbitrationTimeout; // seconds after challenge. default 30d
-        uint64 minExpiryMargin; // kernel expiredAt - now at assign. default 72h
+        uint64 challengeWindow; // seconds after verdict. default 24h (E-1a)
+        uint64 arbitrationTimeout; // seconds after challenge. default 7d (E-1a)
+        uint64 expiryMargin; // extra seconds on top of the three windows. default 1h (E-1a)
         uint256 minChallengeBond; // default 1e6
         uint16 challengeBondBps; // default 500
         uint16 missedVerdictSlashBps; // of minStake pinned at accept. default 1000
@@ -131,6 +134,12 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     event KernelExecuted(uint256 indexed id, address indexed kernel, uint256 indexed kernelJobId, bool completed);
     event KernelCallFailed(uint256 indexed id, address indexed kernel, uint256 indexed kernelJobId, bool completed);
     event EvaluatorFeeForwarded(uint256 indexed id, address indexed evaluator, uint256 amount);
+    /// @notice Flag: kernel expiredAt is earlier than the latest time this job may still need the
+    ///         kernel (submittedAt + eval + challenge + arbitrationTimeout + margin). E-1a.
+    event ExpiryRisk(uint256 indexed id, uint256 expiredAt, uint256 requiredExpiredAt);
+    event ArbitrationFeeEscrowed(uint256 indexed id, address indexed challenger, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeePaid(uint256 indexed id, address indexed arbitrator, uint256 fee);
+    event ArbitrationFeeRefunded(uint256 indexed id, address indexed challenger, uint256 fee);
 
     error ZeroAddress();
     error InvalidConfig();
@@ -205,7 +214,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     /// @notice Kernel client names a staked evaluator for a kernel job whose evaluator is this adapter.
     ///         Kernel job must be Funded or Submitted, priced in `token`, and expire no sooner than
-    ///         now + minExpiryMargin.
+    ///         minKernelExpiry() (E-1a).
     function assign(address kernel, uint256 kernelJobId, address evaluator) external nonReentrant returns (uint256 id) {
         if (kernel == address(0) || evaluator == address(0)) revert ZeroAddress();
         bytes32 key = keccak256(abi.encode(kernel, kernelJobId));
@@ -218,7 +227,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         }
         if (IERC8183(kernel).paymentToken() != address(token)) revert TokenMismatch();
         Config storage c = _configs[currentConfigVersion];
-        uint256 minExpiry = block.timestamp + c.minExpiryMargin;
+        uint256 minExpiry = block.timestamp + _requiredDuration(c);
         if (kj.expiredAt < minExpiry) revert ExpiryTooSoon(kj.expiredAt, minExpiry);
         if (evaluator == kj.client || evaluator == kj.provider) revert InvalidParty();
         if (!registry.isActive(evaluator)) revert EvaluatorNotActive(evaluator);
@@ -253,12 +262,15 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         AdapterJob storage j = _job(id);
         if (msg.sender != j.evaluator) revert Unauthorized();
         if (j.state != State.Proposed) revert WrongState(j.state);
+        IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
+        // E-1a: re-check at opt-in (time passed since assign); refuses liability the kernel may not honour
+        uint256 minExpiry = block.timestamp + _requiredDuration(_configs[j.configVersion]);
+        if (kj.expiredAt < minExpiry) revert ExpiryTooSoon(kj.expiredAt, minExpiry);
         j.state = State.Active;
         j.slashBase = registry.minStake();
         registry.lockExposure(j.evaluator, id, j.budget);
         emit AssignmentAccepted(id, j.evaluator, j.slashBase);
-        IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
-        if (kj.status == IERC8183.JobStatus.Submitted) _noteSubmission(id, j);
+        if (kj.status == IERC8183.JobStatus.Submitted) _noteSubmission(id, j, kj.expiredAt);
     }
 
     /// @notice Anyone: record that the kernel job is Submitted. Starts the eval window.
@@ -270,7 +282,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.submittedAt != 0) return;
         IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
         if (kj.status != IERC8183.JobStatus.Submitted) revert NotSubmitted();
-        _noteSubmission(id, j);
+        _noteSubmission(id, j, kj.expiredAt);
     }
 
     // ---------------- evaluator ----------------
@@ -284,7 +296,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.submittedAt == 0) {
             IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
             if (kj.status != IERC8183.JobStatus.Submitted) revert NotSubmitted();
-            _noteSubmission(id, j);
+            _noteSubmission(id, j, kj.expiredAt);
         }
         Config storage c = _configs[j.configVersion];
         if (block.timestamp > uint256(j.submittedAt) + c.evalWindow) revert EvalWindowClosed();
@@ -317,7 +329,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     // ---------------- challenge / arbitration ----------------
 
     /// @notice Kernel client or provider challenges within challengeWindow. Pays challenge bond +
-    ///         arbitration fee (loser pays, E-17).
+    ///         the arbitrator's quoted arbitrationCost; both are held here until a ruling
+    ///         (loser pays, E-17; held fee, E-17a).
     function challenge(uint256 id, bytes32 reasonHash) external nonReentrant {
         AdapterJob storage j = _job(id);
         if (j.state != State.Held) revert WrongState(j.state);
@@ -328,7 +341,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (address(arb) == address(0)) revert NoArbitrator();
 
         uint256 bond = challengeBond(j.configVersion, j.budget);
-        uint256 fee = arb.arbitrationFee(address(this), j.budget);
+        uint256 fee = arb.arbitrationCost(id, j.budget);
         j.state = State.Disputed;
         j.disputedAt = uint64(block.timestamp);
         Dispute storage d = _disputes[id];
@@ -337,7 +350,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         d.bond = bond;
         d.arbFee = fee;
         token.safeTransferFrom(msg.sender, address(this), bond + fee);
-        if (fee > 0) token.safeTransfer(address(arb), fee);
+        if (fee > 0) emit ArbitrationFeeEscrowed(id, msg.sender, address(arb), fee);
         d.disputeId = arb.requestRuling(id, msg.sender, j.payoutBps, reasonHash);
         emit Challenged(id, msg.sender, address(arb), bond, fee, d.disputeId, reasonHash);
     }
@@ -371,13 +384,17 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
             _out(treasury, d.bond - toEval);
             emit ChallengeBondDistributed(id, d.challenger, 0, toEval, d.bond - toEval);
         }
+        if (d.arbFee > 0) {
+            _out(d.arbitrator, d.arbFee);
+            emit ArbitrationFeePaid(id, d.arbitrator, d.arbFee);
+        }
         j.payoutBps = payoutBps;
         j.completes = rulingCompletes;
         _execute(id, j);
     }
 
     /// @notice Anyone, if the arbitrator has not ruled within arbitrationTimeout: execute the held
-    ///         verdict and return the challenge bond (the arbitration fee is not recoverable here).
+    ///         verdict and return the challenge bond and the held arbitration cost (E-17a).
     function resolveStaleDispute(uint256 id) external nonReentrant {
         AdapterJob storage j = _job(id);
         if (j.state != State.Disputed) revert WrongState(j.state);
@@ -387,6 +404,10 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         emit DisputeTimedOut(id);
         _out(d.challenger, d.bond);
         emit ChallengeBondDistributed(id, d.challenger, d.bond, 0, 0);
+        if (d.arbFee > 0) {
+            _out(d.challenger, d.arbFee);
+            emit ArbitrationFeeRefunded(id, d.challenger, d.arbFee);
+        }
         _execute(id, j);
     }
 
@@ -423,6 +444,41 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (bond < c.minChallengeBond) bond = c.minChallengeBond;
     }
 
+    /// @notice Seconds a kernel job must still have before expiredAt when the adapter takes it on:
+    ///         evalWindow + challengeWindow + arbitrationTimeout + expiryMargin (E-1a).
+    function requiredExpiryDuration(uint32 version) public view returns (uint256) {
+        return _requiredDuration(_configs[version]);
+    }
+
+    /// @notice Earliest kernel expiredAt that assign() accepts right now (current config).
+    function minKernelExpiry() public view returns (uint256) {
+        return block.timestamp + _requiredDuration(_configs[currentConfigVersion]);
+    }
+
+    /// @notice Price and timing facts for a prospective adapter job under the current config.
+    /// @return challengeBond_ bond to challenge a verdict on a job with this budget
+    /// @return arbitrationCost_ arbitrator quote the challenger pays with the bond (0 if none)
+    /// @return requiredExpiry_ minimum kernel expiredAt - now, in seconds
+    /// @return minKernelExpiry_ earliest kernel expiredAt accepted at this block
+    /// @return configVersion config version a new assignment would pin
+    function quote(uint256 budget)
+        external
+        view
+        returns (
+            uint256 challengeBond_,
+            uint256 arbitrationCost_,
+            uint256 requiredExpiry_,
+            uint256 minKernelExpiry_,
+            uint32 configVersion
+        )
+    {
+        configVersion = currentConfigVersion;
+        challengeBond_ = challengeBond(configVersion, budget);
+        if (address(arbitrator) != address(0)) arbitrationCost_ = arbitrator.arbitrationCost(0, budget);
+        requiredExpiry_ = _requiredDuration(_configs[configVersion]);
+        minKernelExpiry_ = block.timestamp + requiredExpiry_;
+    }
+
     /// @notice The kernel action a payout would map to under a config version.
     function mapsToComplete(uint32 version, uint16 payoutBps) external view returns (bool) {
         return payoutBps >= _configs[version].completeThresholdBps;
@@ -435,9 +491,15 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.state == State.None) revert JobNotFound(id);
     }
 
-    function _noteSubmission(uint256 id, AdapterJob storage j) internal {
+    function _requiredDuration(Config storage c) internal view returns (uint256) {
+        return uint256(c.evalWindow) + c.challengeWindow + c.arbitrationTimeout + c.expiryMargin;
+    }
+
+    function _noteSubmission(uint256 id, AdapterJob storage j, uint256 expiredAt) internal {
         j.submittedAt = uint64(block.timestamp);
         emit SubmissionNoted(id, j.submittedAt);
+        uint256 required = block.timestamp + _requiredDuration(_configs[j.configVersion]);
+        if (expiredAt < required) emit ExpiryRisk(id, expiredAt, required);
     }
 
     /// @dev State is final before the external kernel call. A reverting kernel (e.g. already

@@ -41,6 +41,7 @@ contract DeployLocal is Script {
         address treasury = vm.envOr("TREASURY", deployer);
         uint64 slasherTimelock = uint64(vm.envOr("SLASHER_TIMELOCK", uint256(Defaults.SLASHER_TIMELOCK)));
         uint256 arbFee = vm.envOr("ARBITRATION_FEE", Defaults.MOCK_ARBITRATION_FEE);
+        uint64 sweepDelay = uint64(vm.envOr("ROUTE_SWEEP_DELAY", uint256(Defaults.ROUTE_SWEEP_DELAY)));
 
         vm.startBroadcast();
         usdc = new MockUSDC();
@@ -59,7 +60,7 @@ contract DeployLocal is Script {
         if (address(escrow) != slashers[0] || address(adapter) != slashers[1]) revert PredictionMismatch();
         identity = new MockIdentityRegistry();
         kernel = new MockERC8183Kernel(IERC20(address(usdc)), treasury, KERNEL_PLATFORM_FEE_BP, KERNEL_EVALUATOR_FEE_BP);
-        routes = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow));
+        routes = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), sweepDelay);
         vm.stopBroadcast();
         _write(treasury);
     }

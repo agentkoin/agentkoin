@@ -84,7 +84,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         address challenger;
         address arbitrator;
         uint256 bond;
-        uint256 arbFee; // arbitration fee prepaid by the challenger (E-17)
+        uint256 arbFee; // arbitration cost paid by the challenger, held here until a ruling (E-17a)
         uint256 disputeId;
         bytes32 reasonHash;
     }
@@ -132,7 +132,12 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint256 disputeId,
         bytes32 reasonHash
     );
+    /// @notice Challenger's arbitration cost moved into this contract (held until a ruling, E-17a).
+    event ArbitrationFeeEscrowed(uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee);
+    /// @notice Held arbitration cost paid to the arbitrator when it ruled.
     event ArbitrationFeePaid(uint256 indexed jobId, address indexed challenger, address indexed arbitrator, uint256 fee);
+    /// @notice Held arbitration cost returned to the challenger on a stale dispute (E-17a).
+    event ArbitrationFeeRefunded(uint256 indexed jobId, address indexed challenger, uint256 fee);
     event ArbitrationFeeReimbursed(uint256 indexed jobId, address indexed challenger, address indexed from, uint256 amount);
     event EvaluatorFeePaid(uint256 indexed jobId, address indexed evaluator, uint256 amount);
     event Ruled(
@@ -394,7 +399,8 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     // challenge / arbitration
     // =====================================================================
 
-    /// @notice Client or provider challenges a verdict within challengeWindow by posting a challenge bond.
+    /// @notice Client or provider challenges a verdict within challengeWindow by posting a challenge
+    ///         bond plus the arbitrator's quoted arbitrationCost. Both are held in this contract.
     ///         On instant-release jobs only the client may challenge.
     function challenge(uint256 jobId, bytes32 reasonHash) external nonReentrant {
         Job storage j = _job(jobId);
@@ -409,7 +415,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (address(arb) == address(0)) revert NoArbitrator();
 
         uint256 bond = _challengeBond(c, j.amount);
-        uint256 fee = arb.arbitrationFee(address(this), j.amount);
+        uint256 fee = arb.arbitrationCost(jobId, j.amount);
         j.state = State.Disputed;
         j.disputedAt = uint64(block.timestamp);
         Dispute storage d = _disputes[jobId];
@@ -420,10 +426,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         d.reasonHash = reasonHash;
 
         token.safeTransferFrom(msg.sender, address(this), bond + fee);
-        if (fee > 0) {
-            token.safeTransfer(address(arb), fee);
-            emit ArbitrationFeePaid(jobId, msg.sender, address(arb), fee);
-        }
+        if (fee > 0) emit ArbitrationFeeEscrowed(jobId, msg.sender, address(arb), fee);
         d.disputeId = arb.requestRuling(jobId, msg.sender, j.payoutBps, reasonHash);
         emit Challenged(jobId, msg.sender, address(arb), bond, d.disputeId, reasonHash);
     }
@@ -452,11 +455,17 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
             // evaluator fee only when the verdict stands (E-18)
             _distribute(jobId, j, payoutBps, !overturned);
         }
+        // E-17a: the held arbitration cost goes to the arbitrator only now, when it ruled
+        if (d.arbFee > 0) {
+            _transferOut(d.arbitrator, d.arbFee);
+            emit ArbitrationFeePaid(jobId, d.challenger, d.arbitrator, d.arbFee);
+        }
         _closeOut(jobId, j);
     }
 
     /// @notice Anyone, if the arbitrator has not ruled within arbitrationTimeout: settle per the
-    ///         original verdict and return the challenge bond in full.
+    ///         original verdict and return the challenge bond and the held arbitration cost in full
+    ///         (E-17a). A later rule() from the arbitrator reverts (state is no longer Disputed).
     function resolveStaleDispute(uint256 jobId) external nonReentrant {
         Job storage j = _job(jobId);
         if (j.state != State.Disputed) revert WrongState(j.state);
@@ -467,6 +476,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         emit DisputeTimedOut(jobId);
         _transferOut(d.challenger, d.bond);
         emit ChallengeBondDistributed(jobId, d.challenger, d.bond, 0, 0);
+        if (d.arbFee > 0) {
+            _transferOut(d.challenger, d.arbFee);
+            emit ArbitrationFeeRefunded(jobId, d.challenger, d.arbFee);
+        }
         if (!j.instant) _distribute(jobId, j, j.payoutBps, true);
         _closeOut(jobId, j);
     }
@@ -509,7 +522,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     /// @return evaluatorFeeAtFullPayout evaluator fee if the job settles Complete via a verdict
     /// @return providerNetAtFullPayout provider receipt if the job settles Complete via a verdict
     /// @return challengeBond bond required to challenge a verdict on this job
-    /// @return arbitrationFee arbitration fee the challenger prepays (0 if no arbitrator)
+    /// @return arbitrationFee arbitrator's arbitrationCost(0, amount) the challenger pays with the bond (0 if no arbitrator)
     /// @return instantEligible whether submit would release instantly given providerBond
     /// @return configVersion config version the job would pin
     function quote(uint256 amount, uint256 providerBond)
@@ -531,7 +544,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         evaluatorFeeAtFullPayout = (amount * c.evaluatorFeeBps) / BPS;
         providerNetAtFullPayout = amount - feeAtFullPayout - evaluatorFeeAtFullPayout;
         challengeBond = _challengeBond(c, amount);
-        if (address(arbitrator) != address(0)) arbitrationFee = arbitrator.arbitrationFee(address(this), amount);
+        if (address(arbitrator) != address(0)) arbitrationFee = arbitrator.arbitrationCost(0, amount);
         instantEligible = amount <= c.instantThreshold && providerBond * BPS >= amount * c.instantBondCoverBps;
     }
 

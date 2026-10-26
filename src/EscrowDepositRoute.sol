@@ -20,6 +20,14 @@ interface IEIP3009 {
     function DOMAIN_SEPARATOR() external view returns (bytes32);
 }
 
+interface IJobEscrowTreasury {
+    function treasury() external view returns (address);
+}
+
+interface IRouteFactory {
+    function sweepDelay() external view returns (uint64);
+}
+
 interface IJobEscrowFor {
     function createAndFundFor(
         address client,
@@ -40,6 +48,11 @@ interface IJobEscrowFor {
 /// @dev If someone submits the authorization directly to the token (front-run), the funds still
 ///      land here; settle() then verifies the same signature locally and opens the job from the
 ///      route's balance, or refunds the authorizer if the job cannot be opened.
+///      Sweep (A-1a): a settled payment never stays here (the escrow pulls it in the same call), so
+///      any balance is unsettled: a stray transfer, or a front-run authorization nobody settled yet.
+///      Anyone may startSweep() to snapshot that balance; after the factory's sweepDelay (default
+///      30d) anyone may sweep() up to the snapshot to the escrow treasury. A front-run payer can
+///      still settle() during the delay. Funds that arrive after the snapshot need a new sweep.
 contract EscrowDepositRoute is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -58,15 +71,24 @@ contract EscrowDepositRoute is ReentrancyGuard {
 
     /// @notice authorizer => nonce => settled by this route
     mapping(address => mapping(bytes32 => bool)) public settled;
+    /// @notice Pending sweep: balance snapshot and the time sweep() becomes callable (0 = none).
+    uint256 public sweepAmount;
+    uint64 public sweepableAt;
 
     event DepositSettled(address indexed from, bytes32 indexed nonce, uint256 indexed jobId, bool viaFrontRun);
     event DepositRefunded(address indexed from, bytes32 indexed nonce, uint256 amount);
+    event SweepStarted(address indexed caller, uint256 amount, uint64 sweepableAt);
+    event Swept(address indexed caller, address indexed treasury, uint256 amount);
 
     error WrongValue(uint256 value, uint256 expected);
     error AlreadySettled();
     error InvalidSignature();
     error AuthorizationNotUsed();
     error InsufficientRouteBalance();
+    error NothingToSweep();
+    error SweepPending(uint64 sweepableAt);
+    error SweepNotStarted();
+    error SweepDelayNotElapsed(uint64 sweepableAt);
 
     constructor(
         IERC20 token_,
@@ -129,6 +151,31 @@ contract EscrowDepositRoute is ReentrancyGuard {
         }
     }
 
+    /// @notice Anyone: start the sweep clock for the route's current (unsettled) balance.
+    function startSweep() external nonReentrant {
+        if (sweepableAt != 0) revert SweepPending(sweepableAt);
+        uint256 bal = token.balanceOf(address(this));
+        if (bal == 0) revert NothingToSweep();
+        uint64 at = uint64(block.timestamp) + IRouteFactory(factory).sweepDelay();
+        sweepAmount = bal;
+        sweepableAt = at;
+        emit SweepStarted(msg.sender, bal, at);
+    }
+
+    /// @notice Anyone, after sweepDelay: move min(snapshot, balance) to the escrow treasury.
+    function sweep() external nonReentrant returns (uint256 amount) {
+        uint64 at = sweepableAt;
+        if (at == 0) revert SweepNotStarted();
+        if (block.timestamp < at) revert SweepDelayNotElapsed(at);
+        uint256 bal = token.balanceOf(address(this));
+        amount = sweepAmount < bal ? sweepAmount : bal;
+        sweepAmount = 0;
+        sweepableAt = 0;
+        address t = IJobEscrowTreasury(escrow).treasury();
+        if (amount > 0) token.safeTransfer(t, amount);
+        emit Swept(msg.sender, t, amount);
+    }
+
     function _open(address from) internal returns (uint256) {
         return IJobEscrowFor(escrow).createAndFundFor(
             from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash
@@ -150,12 +197,18 @@ contract EscrowDepositRouteFactory {
 
     IERC20 public immutable token;
     address public immutable escrow;
+    /// @notice Seconds between startSweep() and sweep() on every route of this factory (A-1a).
+    uint64 public immutable sweepDelay;
 
     event RouteDeployed(address indexed route, address indexed provider, address indexed evaluator, uint256 amount, uint64 deadlineSeconds, bytes32 specHash);
 
-    constructor(IERC20 token_, address escrow_) {
+    error InvalidSweepDelay();
+
+    constructor(IERC20 token_, address escrow_, uint64 sweepDelay_) {
+        if (sweepDelay_ == 0) revert InvalidSweepDelay();
         token = token_;
         escrow = escrow_;
+        sweepDelay = sweepDelay_;
     }
 
     function routeFor(Offer calldata o) public view returns (address) {

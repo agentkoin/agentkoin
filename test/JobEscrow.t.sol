@@ -349,8 +349,12 @@ contract JobEscrowTest is BaseTest {
         vm.expectRevert(JobEscrow.ArbitrationTimeoutNotReached.selector);
         escrow.resolveStaleDispute(id);
         vm.warp(block.timestamp + 1);
+        vm.expectEmit(true, true, true, true, address(escrow));
+        emit JobEscrow.ArbitrationFeeRefunded(id, client, ARB_FEE);
         escrow.resolveStaleDispute(id);
-        assertEq(usdc.balanceOf(client), c0 - ARB_FEE); // bond returned in full; arbitration fee not recoverable
+        assertEq(usdc.balanceOf(client), c0); // E-17a: bond and held arbitration fee both returned
+        assertEq(usdc.balanceOf(address(arb)), 0);
+        assertEq(usdc.balanceOf(address(escrow)), 0);
         assertEq(uint8(_state(id)), uint8(JobEscrow.State.Settled));
         // late ruling cannot change anything
         vm.prank(owner);

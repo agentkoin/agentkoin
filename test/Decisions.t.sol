@@ -6,6 +6,7 @@ import {JobEscrow} from "../src/JobEscrow.sol";
 import {EvaluatorRegistry} from "../src/EvaluatorRegistry.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {EscrowDepositRoute, EscrowDepositRouteFactory} from "../src/EscrowDepositRoute.sol";
+import {Defaults} from "../script/Defaults.sol";
 
 /// Tests for the decided assumptions E-17, E-18, E-22 (escrow) and A-1 (EIP-3009 + deposit route).
 contract DecisionsTest is BaseTest {
@@ -81,18 +82,26 @@ contract DecisionsTest is BaseTest {
 
     // ---------------- E-17 loser pays ----------------
 
-    function test_E17_FeeQuotedAndPrepaid() public {
+    function test_E17_FeeQuotedAndHeldUntilRuling() public {
         (,,,, uint256 arbFee,,) = escrow.quote(100 * USDC, 0);
         assertEq(arbFee, ARB_FEE);
-        assertEq(arb.arbitrationFee(address(escrow), 100 * USDC), ARB_FEE);
+        assertEq(arb.arbitrationCost(0, 100 * USDC), ARB_FEE);
         uint256 id = _openAndSubmit(100 * USDC);
         _verdict(id, JobEscrow.Outcome.Complete, 10_000);
         vm.expectEmit(true, true, true, true, address(escrow));
-        emit JobEscrow.ArbitrationFeePaid(id, client, address(arb), ARB_FEE);
+        emit JobEscrow.ArbitrationFeeEscrowed(id, client, address(arb), ARB_FEE);
         vm.prank(client);
         escrow.challenge(id, REASON);
         assertEq(escrow.getDispute(id).arbFee, ARB_FEE);
+        // E-17a: held in escrow, not yet with the arbitrator
+        assertEq(usdc.balanceOf(address(arb)), 0);
+        assertEq(usdc.balanceOf(address(escrow)), 100 * USDC + 5 * USDC + ARB_FEE);
+        vm.expectEmit(true, true, true, true, address(escrow));
+        emit JobEscrow.ArbitrationFeePaid(id, client, address(arb), ARB_FEE);
+        vm.prank(owner);
+        arb.giveRuling(1, 10_000);
         assertEq(usdc.balanceOf(address(arb)), ARB_FEE);
+        assertEq(usdc.balanceOf(address(escrow)), 0);
     }
 
     function test_E17_MaterialChallenge_FeeReimbursedByEvaluator() public {
@@ -236,7 +245,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_StandardExactPayment_OpensEscrowJob() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow));
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         assertEq(payTo.code.length, 0); // counterfactual
@@ -264,7 +273,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_OfferBoundIntoAddress() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow));
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         EscrowDepositRouteFactory.Offer memory o2 = _offer();
         o2.provider = outsider;
@@ -281,7 +290,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_FrontRunDirectTransfer_StillOpensJob() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow));
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         (address payer, uint256 pk) = makeAddrAndKey("payer");
@@ -297,7 +306,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_FrontRun_RefundsIfJobCannotOpen() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow));
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         o.evaluator = evaluator2; // not staked => createAndFundFor reverts
         address payTo = f.routeFor(o);
