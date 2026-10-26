@@ -8,7 +8,7 @@
   },
   "chainId": 31337,
   "network": "eip155:31337",
-  "issuedAt": "2026-10-26T16:38:45.018Z",
+  "issuedAt": "2026-10-26T17:07:09.734Z",
   "snapshotBlock": "7",
   "contracts": {
     "escrow": {
@@ -43,7 +43,7 @@
     },
     "depositRouteFactory": {
       "address": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-      "codeHash": "0x25850a80500b79300c4c7cb0242683bad96acf0b49881ec735dd562a4ffb19a5",
+      "codeHash": "0x69a2294763760fc117d4f05b2480abfc155634cedaf8e5009be9ee0ee087779b",
       "kind": "EscrowDepositRouteFactory (x402 exact payTo routes)"
     },
     "treasury": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -267,15 +267,15 @@
       "blockNumber": "7",
       "claim": {
         "name": "depositRouteFactory",
-        "codeHash": "0x25850a80500b79300c4c7cb0242683bad96acf0b49881ec735dd562a4ffb19a5"
+        "codeHash": "0x69a2294763760fc117d4f05b2480abfc155634cedaf8e5009be9ee0ee087779b"
       },
       "signature": {
         "scheme": "eip191",
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x2dcee470a0af2ac67b46c34888ecc5ce4d815ea326f586d79429948e249fab00",
-        "value": "0xdc6aa6337a2a91c5bfa8b6282e535d5fd920260e997338eebf0fc39b683f55dc123cc78d0ce1eb4156ce3695d65522bd8b5342a4ebfc564d15e86ff4f7a87ada1b"
+        "signedDigest": "0x180a1474011059538930b07fa9c6cb2ac04e0eb6187b00101f39c3f8e08b6d81",
+        "value": "0xf71dfd8649e83c2c4a89b4ccaf407374ee25233f55659275572b31490a4c68852027884b0eb5b9cbce92768b65bc9bffcb15054395b003924295220fd7066b1d1b"
       }
     }
   ],
@@ -296,7 +296,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x55e0177fe3b366530328b321a336a2ea02bb82714d6f0ecb35915ac9b17858c0",
-    "value": "0x43988527e258166a1c5303d5b4320e8555637ae50337d2dc18d674022c6bc08658141eeedb638651d7992e8941ac9782a3cf170188eeba1f0ba6f6e88accccce1b"
+    "signedDigest": "0xf32228ebc9523ba2167dbc42fe205d230726befd5f3fff5e5405c275230be793",
+    "value": "0x0522b949610fd3282daabca0008a6fe56a84e0d6dbbc1be76574f5e7547c023354f045090202c168fffddf8197418e24e4f740cdc89a9b94fd4691f611fd107d1b"
   }
 }

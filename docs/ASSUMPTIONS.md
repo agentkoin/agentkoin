@@ -37,7 +37,10 @@ Entries marked **DECIDED (Research, 2026-10-26)** record the Research decision a
 | expiryMargin | Adapter | 1h (required kernel expiry = now + 24h + 24h + 7d + 1h = 781200 s) | Research E-1a |
 | sweepDelay | DepositRouteFactory (constructor, `ROUTE_SWEEP_DELAY`) | 30 days | Research A-1a |
 | keeperTimelock | DepositRouteFactory (constructor, immutable, `KEEPER_TIMELOCK`) | 48h | Research A-1e (same pattern as slasherTimelock) |
-| route keepers | DepositRouteFactory (constructor list; then `proposeKeeper`/`executeKeeper`) | local: deployer (Anvil #0, env `ROUTE_KEEPER`) | Research A-1e |
+| route keepers | DepositRouteFactory (constructor list; then `proposeKeeper`/`executeKeeper`) | local: Anvil #7, #8, #9 (env `ROUTE_KEEPERS`, comma-separated) | Research A-1e (v0.1.2) |
+| keeper threshold k | DepositRouteFactory (`Config.threshold`; then `proposeThreshold`/`executeThreshold`) | 2 (of 3) (`KEEPER_THRESHOLD`, env `KEEPER_THRESHOLD`); k = 1 only on chainId 31337/1337/11155111/84532 | Research A-1e (v0.1.2) |
+| recoveryHorizon | RecoveryVault (immutable, from factory `Config.recoveryHorizon`) | 365 days (`RECOVERY_HORIZON`, env `RECOVERY_HORIZON`) | Research v0.1.2 decision 2 |
+| keeper confirmations | agent keeper (`--confirmations`, env `AGENTCOIN_KEEPER_CONFIRMATIONS`) | 2 blocks (+ RPC `finalized` tag off Anvil) | Research v0.1.2 decision 3 |
 | challengeBondBps / minChallengeBond | Adapter | 500 / 1 USDC | mirrors Escrow |
 | missedVerdictSlashBps / wrongVerdictSlashBps | Adapter | 1000 / 2500 of pinned minStake | mirrors Escrow |
 | failedChallengeEvaluatorShareBps | Adapter | 5000 | mirrors Escrow |
@@ -263,7 +266,8 @@ Agent-side parameters are all set through environment variables. The defaults ar
   - `accepts[1]` is the non-standard `agentcoin-escrow` scheme (buyer funds the job and sends `{jobId, txHash}`), unchanged.
   - Route nonce scope (unchanged): a route tracks `settled[from][nonce]`; one route serves many buyers of the same offer. Two
     concurrent authorizations from the same buyer with different nonces both settle (two jobs). That is intended.
-  - **A-1a DECIDED (Research, 2026-10-26): sweep after 30d** (start made keeper-only by A-1e). Funds that reach a route outside
+  - **A-1a DECIDED (Research, 2026-10-26): sweep after 30d** (start made keeper-only by A-1e; destination changed to the
+    RecoveryVault by v0.1.2, see A-1f). Funds that reach a route outside
     `settle` and are not credited by a keeper attestation can be swept (to the route's fixed `sweepTo`, A-1d) in two steps:
     `startSweep()` (allowlisted keeper only since v0.1.1) snapshots the balance and sets `sweepableAt = now + sweepDelay` (event
     `SweepStarted`); after the delay anyone may call `sweep()`, which moves `min(snapshot, current balance)` to `sweepTo` (event
@@ -275,10 +279,13 @@ Agent-side parameters are all set through environment variables. The defaults ar
     - During a pending sweep, every attested credit is deducted from the snapshot (`sweepAmount = max(0, sweepAmount - value)`), so
       deposits that arrive after the snapshot can never be swept by it. The deduction is conservative: a post-snapshot deposit that
       is attested also shrinks the sweep, which can only leave strays for a later cycle, never take a payer's funds.
-    - Invariant `invariant_A1c_AttributableFundsNeverSwept` (route balance >= all uncredited attributable deposits, with a keeper model
-      that attests only snapshot deposits before a due sweep, so post-snapshot deposits are protected by the contract alone).
-  - **A-1d DECIDED (Research, 2026-10-26): sweep destination immutable per route.** `EscrowDepositRouteFactory(token, escrow,
-    sweepDelay, sweepTo)` takes an immutable `sweepTo` (non-zero, else `InvalidSweepTo`); each route copies it into its own immutable
+    - Invariant (v0.1.2, renamed `invariant_A1c_AttributableFundsRecoverable`): route balance + the route's unclaimed RecoveryVault
+      funds + what the vault released after the horizon >= all uncredited attributable deposits. Since v0.1.2 a swept attributable
+      deposit is no longer lost: it stays claimable from the vault (A-1f), so the handler also lets keepers lag behind sweeps.
+  - **A-1d DECIDED (Research, 2026-10-26): sweep destination immutable per route.** v0.1.1 took an immutable `sweepTo` in the
+    factory constructor. **v0.1.2:** the constructor is `EscrowDepositRouteFactory(token, escrow, owner, Config{sweepDelay, treasury,
+    recoveryHorizon, keeperTimelock, threshold}, keepers)`; it deploys one `RecoveryVault(token, treasury, recoveryHorizon)` and that
+    vault is every route's immutable `sweepTo` (`InvalidTreasury` if the treasury is zero). Each route copies it into its own immutable
     `sweepTo` at creation. Escrow `setTreasury` no longer affects sweeps. `sweepTo` is not part of the CREATE2 init code, so
     `routeFor(offer)` is unchanged. Local deploy uses the escrow treasury at deploy time. Tests: `test_A1d_SweepToFixedAtCreation`;
     invariant `invariant_A1d_SweepToImmutable` with a handler that rotates the escrow treasury.
@@ -307,7 +314,7 @@ Agent-side parameters are all set through environment variables. The defaults ar
       the snapshot only holds **unattributable** funds: mints (`from = 0`), and any Transfer the keeper declines or misses. Attestations
       during the delay are deducted from the snapshot (A-1c). `sweep()` stays permissionless after the delay. With the keeper honest
       and live, a payer's Transfer is never swept; if the keeper misses a deposit that then lands in a snapshot and stays unattested
-      for the 30d delay, it is swept to `sweepTo` (recoverable only off-chain from the treasury). Without any refund path, funds that
+      for the 30d delay, it is swept to `sweepTo` (v0.1.1: the treasury, recoverable only off-chain; since v0.1.2: the RecoveryVault, claimable by k-of-n attestation for the horizon, A-1f). Without any refund path, funds that
       no keeper will attest stay in the route until swept: that is the intended end state for unattributable funds.
     - Regression tests: `test_Regression_SameNonceDoubleSign_NoRefundNoCredit`, `test_Regression_SameNonceDoubleSign_ViaFrontRunSettle_Fails`
       (were the two `test_KnownIssue_*` tests); unit tests `test_A1e_*` in `test/Decisions3.t.sol`, `test/Decisions.t.sol`,
@@ -316,17 +323,83 @@ Agent-side parameters are all set through environment variables. The defaults ar
       (double-sign, settle of a used authorization, duplicate attest, non-keeper attest/startSweep all fail). Mutation check: removing the
       `AlreadyAttested` check makes both invariants fail. Demo scenarios F and G.
     - Evaluated, not built: per-payment commitment routes (no keeper), see `docs/A-1e-commitment-routes.md`.
-  - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays** (keeper made a trusted attester by A-1e).
+      **v0.1.2 decision 4: no `exact-committed` scheme is built; the evaluation doc is kept as is.**
+    - **v0.1.2 (DECIDED, Research 2026-10-26, shipped as v0.1.2-local): k-of-n keeper attestation.** Replaces the single-keeper
+      credit above (the off-chain log checks, the credit policy and `AlreadyAttested` are unchanged).
+      - `attestDeposit(offer, txHash, logIndex, from, value, refundOnly) -> (credited, jobId, refunded)` is a **vote**. Votes are keyed
+        by `transferId = keccak256(abi.encode(txHash, logIndex))` and carry `digest = keccak256(abi.encode(route, from, value,
+        refundOnly))`. On-chain `claimOf(id) = {digest, epoch, round, count, status}` with status `None | Pending | Credited | Frozen`.
+      - Credit happens only at the k-th matching vote from k distinct current keepers (`threshold`, default 2 of 3). Each vote emits
+        `AttestationRecorded(id, keeper, digest, count, epoch)`; a keeper voting twice in a round reverts `AlreadyVoted(id)`; the credit
+        emits `DepositAttested(route, transferId, from, value, jobId, refunded, fromVault)` (the v0.1.1 event with txHash/logIndex/keeper
+        was replaced to avoid stack-too-deep; txHash/logIndex are in the votes' calldata and `transferId` identifies them).
+      - **Conflict freeze:** a vote whose digest differs from the round's recorded digest does not revert: it sets status `Frozen` and
+        emits `DepositFrozen(id, keeper, recordedDigest, conflictingDigest)`. Nothing is credited; further votes revert
+        `DepositIsFrozen(id)`. The freeze is sticky across keeper-set changes.
+      - **Resolving a frozen deposit (defined here):** only the factory owner, through the same timelock as keeper changes:
+        `proposeResolution(id, Credit | Reset, route, from, value, refundOnly)` (`ResolutionProposed`, eta = now + keeperTimelock, 48h),
+        `cancelResolution(id)` (owner), `executeResolution(id, offer)` (anyone after eta; `DepositResolved(id, kind, jobId, refunded)`).
+        `Credit` pays exactly like a k-th vote with the given values (`WrongRoute` if `offer` does not map to `route`; same
+        route-or-vault payout and `InsufficientUnclaimed` bound). `Reset` returns the claim to `None` and starts a new voting round (all
+        votes discarded). `NotFrozen(id)` if the claim is not frozen. **OPEN QUESTION:** this trusts the (timelocked) owner; an
+        arbitration-based resolution (e.g. the escrow's IArbitrator) was not built.
+      - **Keeper-set / threshold changes:** keepers via `proposeKeeper/executeKeeper` (unchanged, 48h); threshold via
+        `proposeThreshold(k)` (owner) → `executeThreshold()` (anyone after `keeperTimelock`) / `cancelThreshold()`, events
+        `ThresholdChangeProposed`, `ThresholdChangeCancelled`, `ThresholdSet(k, n, epoch)`. Every executed change increments
+        `keeperEpoch`; `KeeperSet(keeper, allowed, epoch)`. Votes are scoped to (epoch, round): the first vote after an epoch change
+        on a Pending claim discards the stale votes (`AttestationRoundReset(id, round, epoch)`) and starts at count 1. So removing a
+        keeper or lowering k can never finalize votes cast under the old set (test `test_Epoch_LoweringK_DoesNotFinalizeStaleVotes`:
+        k 3 → 2 with 2 stale votes; one fresh vote does not credit). Cost: honest pending votes must be re-cast after a change.
+        `k <= n` is checked at construction, at `executeThreshold` and at `executeKeeper` (removal below k reverts `InvalidThreshold`).
+      - **k = 1 gate:** `k < 2` is accepted only when `block.chainid` is 31337 (Anvil), 1337, 11155111 (Sepolia) or 84532 (Base
+        Sepolia) (`lowThresholdAllowed()`); on any other chain construction / `executeThreshold` revert
+        `ThresholdBelowTwoOnProductionChain(chainId)`. k = 0 always reverts `InvalidThreshold`.
+      - `startSweep` stays callable by any single keeper (it only moves funds into the vault, from where they remain claimable).
+      - Tests: `test/Decisions4.t.sol` (1-of-3 no credit / 2-of-3 / 3-of-3, freeze per field, resolution Credit/Reset/cancel/timelock,
+        epoch changes mid-attestation, threshold gate). Invariant `invariant_A1e_NoCreditBelowK` (no credit with fewer than k matching
+        current-epoch votes; a malicious keeper in the handler that only attests wrong values never completes a credit; k >= 2, k <= n).
+      - **OPEN QUESTION:** one malicious or buggy keeper can freeze any deposit it sees first-or-second (griefing: funds delayed by at
+        least the 48h resolution timelock, not lost). k colluding keepers can still credit false values up to the route/vault funds.
+  - **A-1f DECIDED (Research v0.1.2): no sweep to treasury; RecoveryVault.** `src/RecoveryVault.sol`, one per factory
+    (`factory.vault()`), every route's `sweepTo`.
+    - `sweep()` and `flushToVault()` move tokens to the vault and call `vault.recordSweep(amount)`, which only accepts a deployed route
+      of its factory (`NotRoute`) and checks that the tokens actually arrived (`NotReceived`). Per route: `unclaimed[route]`,
+      `lastSweptAt[route]`; global `totalUnclaimed`. Event `SweptIn`.
+    - **Claim:** a payer's Transfer that was swept is claimed through the same k-of-n `attestDeposit`. If the route balance is below
+      the value, the factory first flushes the whole route balance into the vault (`FlushedToVault`, cancels a pending sweep), then the
+      vault pays `from` (`payout`, factory-only, `Claimed(route, transferId, to, value)`). Vault claims are always **refunds** (no job;
+      `fromVault = true`). Double claims are prevented by the same `transferId` (`AlreadyAttested`); a claim above the route's unclaimed
+      funds reverts `InsufficientUnclaimed(available, value)`; per transfer id the credit never exceeds the attested value, and the
+      attested value is bounded by the funds that actually arrived for that route (not by the individual Transfer: that is the keepers'
+      check, see SECURITY-NOTES).
+    - **Horizon:** `releaseExpired(route)` (anyone) after `lastSweptAt[route] + horizon` (default 365d, factory `Config.recoveryHorizon`,
+      immutable in the vault; `InvalidConfig` if 0) sends that route's unclaimed funds to the treasury (`ReleasedToTreasury`);
+      `HorizonNotElapsed(at)`, `NothingToRelease`. `releasableAt(route)`. Each sweep into the vault restarts the route's horizon
+      (OPEN QUESTION: per-deposit horizons would be stricter but need per-deposit attribution of swept funds, which the vault does not
+      have). After release a claim reverts `InsufficientUnclaimed` (payers lose funds unclaimed for the horizon: intended).
+    - Invariant `invariant_Vault_BalanceEqualsUnclaimed`: vault balance == totalUnclaimed == Σ unclaimed[route], and per route
+      unclaimed == swept/flushed in − claims − releases. Unit tests in `test/Decisions4.t.sol` (`test_Vault_*`).
+    - **OPEN QUESTION:** tokens sent to the vault directly (not via a route) are not attributed to any route and stay in the vault
+      forever (no admin withdraw by design). The invariant checks `balance == totalUnclaimed` only because the handler never does that.
+  - **A-1g DECIDED (Research v0.1.2): keeper waits for finality.** The agent keeper acts only on Transfer logs at or below
+    `safeHead = latest − confirmations` (default 2, `--confirmations`, `AGENTCOIN_KEEPER_CONFIRMATIONS`) and, when the RPC supports the
+    `finalized` block tag, also at or below the finalized block (`min` of both). On Anvil (31337) the tag is not used (it has no real
+    finality); `--finalized-tag` forces it, and an RPC error falls back to depth. Logs above the safe head are reported
+    `pending-finality` and the next pass starts at or below them (never skipped). Before voting the keeper also re-reads the block at
+    the receipt's height and requires the same `blockHash` (`reorged-out` otherwise). Reorg handling: a reorg shallower than the
+    confirmation depth / finality cannot reach a vote; a deeper reorg after k votes is not handled (the credit stands; recovery would be
+    off-chain). With k-of-n, a single keeper on a forked view cannot credit; at most it freezes (conflicting digest) or casts a vote for
+    a transfer id that never matches k. Demo scenario F shows `pending-finality`.  - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays** (keeper made a trusted attester by A-1e).
     Public facilitators call `transferWithAuthorization` on the token directly, so funds land in the route without `settle`.
     `agent/scripts/keeper.mjs` (`agent/lib/keeper.mjs`) scans MockUSDC `Transfer` logs whose `to` is a route of a known offer
     (`factory.routeFor`), verifies each log from its receipt, skips atomic-settle transfers, mints and already-attested logs, and calls
     `factory.attestDeposit` with the log's `(txHash, logIndex, from, value)`. All attestations run before any sweep step. It can also
     `--start-sweep` (keeper-only) / `--sweep` routes and `--refund` (attest in refund mode). It runs `--once` or every `--interval-ms`
-    with `AGENTCOIN_KEEPER_KEY` (default Anvil #0, allowlisted by `DeployLocal`). Because it reads `Transfer` logs (not calldata),
-    payments made inside another contract call (multicall, smart-wallet batch) are seen too. Limits: needs the offer list; no reorg
-    handling. Demo scenario F.
+    with `--keeper 0|1|2` (Anvil #7/#8/#9, allowlisted by `DeployLocal`, v0.1.2) or `AGENTCOIN_KEEPER_KEY`; one process per keeper. Because it reads `Transfer` logs (not calldata),
+    payments made inside another contract call (multicall, smart-wallet batch) are seen too. Limits: needs the offer list; finality
+    and reorg handling as in A-1g. Demo scenarios F, F2, G.
     Production options (not built): a facilitator-side hook that calls the atomic `settle`; `receiveWithAuthorization` (the payee must be
-    the caller, so a facilitator can only route through `settle`); several independent keepers; Permit2 / EIP-7702 flows. The in-process
+    the caller, so a facilitator can only route through `settle`); several independent keepers (built locally in v0.1.2 as k-of-n); Permit2 / EIP-7702 flows. The in-process
     mock facilitator still calls `factory.settle` directly (atomic path).
 - **A-2** The SPEC §5 402 fields `price, escrowContract, evaluator, evaluatorStake, instantThreshold, feeBps,
   trustManifestUrl` sit in `accepts[0].extra`, the x402 slot for scheme-specific data. `asset` and `payTo`

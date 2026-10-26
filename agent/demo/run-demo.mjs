@@ -374,9 +374,9 @@ await mine(Number(DEFAULT_CONFIRMATIONS));
 const kpF2 = await keeperPass({ c, offers: [o], signer: K[1], fromBlock: fromBlockF2 });
 expect("keeper #8 votes honestly (1/2)", kpF2.actions.map((a) => `${a.kind}:${a.votes}`).join(","), "vote-recorded:1/2");
 const liF2 = BigInt(kpF2.actions[0].logIndex);
-const bad = await send(K[2], c.routeFactory, "attestDeposit", [o, plain.hash, liF2, A.client, o.amount - 1n, false]); // malicious/buggy keeper #9
-const fz = parseEventLogs({ abi: ABI.routeFactory, logs: bad.receipt.logs, eventName: "DepositFrozen" });
-log(`  keeper #9 attests value ${o.amount - 1n} instead of ${o.amount}: tx ${bad.hash}, DepositFrozen ${fz.length ? `recorded ${fz[0].args.recordedDigest} vs ${fz[0].args.conflictingDigest}` : "missing"}`);
+const badVote = await send(K[2], c.routeFactory, "attestDeposit", [o, plain.hash, liF2, A.client, o.amount - 1n, false]); // malicious/buggy keeper #9
+const fz = parseEventLogs({ abi: ABI.routeFactory, logs: badVote.receipt.logs, eventName: "DepositFrozen" });
+log(`  keeper #9 attests value ${o.amount - 1n} instead of ${o.amount}: tx ${badVote.hash}, DepositFrozen ${fz.length ? `recorded ${fz[0].args.recordedDigest} vs ${fz[0].args.conflictingDigest}` : "missing"}`);
 expect("conflicting attestation emits DepositFrozen", fz.length, 1);
 const cvF2 = await claimView(c, plain.hash, liF2, A.keeper0);
 expect("claim status", cvF2.status, "Frozen");
