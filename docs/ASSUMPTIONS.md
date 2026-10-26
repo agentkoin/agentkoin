@@ -36,6 +36,8 @@ Entries marked **DECIDED (Research, 2026-10-26)** record the Research decision a
 | evalWindow / challengeWindow / arbitrationTimeout | Adapter | 24h / 24h / 7d | Research E-1a |
 | expiryMargin | Adapter | 1h (required kernel expiry = now + 24h + 24h + 7d + 1h = 781200 s) | Research E-1a |
 | sweepDelay | DepositRouteFactory (constructor, `ROUTE_SWEEP_DELAY`) | 30 days | Research A-1a |
+| keeperTimelock | DepositRouteFactory (constructor, immutable, `KEEPER_TIMELOCK`) | 48h | Research A-1e (same pattern as slasherTimelock) |
+| route keepers | DepositRouteFactory (constructor list; then `proposeKeeper`/`executeKeeper`) | local: deployer (Anvil #0, env `ROUTE_KEEPER`) | Research A-1e |
 | challengeBondBps / minChallengeBond | Adapter | 500 / 1 USDC | mirrors Escrow |
 | missedVerdictSlashBps / wrongVerdictSlashBps | Adapter | 1000 / 2500 of pinned minStake | mirrors Escrow |
 | failedChallengeEvaluatorShareBps | Adapter | 5000 | mirrors Escrow |
@@ -255,59 +257,77 @@ Agent-side parameters are all set through environment variables. The defaults ar
     whole tx (payer not charged). Funds sit in escrow, not with the provider, until verdict + challenge window.
   - Server order: verify → settle → produce resource → provider `submit` → respond with `PAYMENT-RESPONSE`. Settle happens before
     the resource is produced because the deliverable references the escrow `jobId`; the response is still only sent after settle succeeds.
-  - Front-running: if someone submits the authorization directly to the token, funds land in the route. A later `settle` verifies the
-    signature locally and the route balance, then opens the job, or refunds `from` if the job cannot be opened.
+  - Front-running (changed in v0.1.1, A-1e): if someone submits the authorization directly to the token, funds land in the route and
+    `settle` with that authorization now reverts (the token rejects the used nonce). Those funds are credited only by an allowlisted
+    keeper attestation of the Transfer log (A-1e below).
   - `accepts[1]` is the non-standard `agentcoin-escrow` scheme (buyer funds the job and sends `{jobId, txHash}`), unchanged.
   - Route nonce scope (unchanged): a route tracks `settled[from][nonce]`; one route serves many buyers of the same offer. Two
     concurrent authorizations from the same buyer with different nonces both settle (two jobs). That is intended.
-  - **A-1a DECIDED (Research, 2026-10-26): permissionless sweep after 30d.** Funds that reach a route outside `settle` (plain
-    `transfer`, or an unsettled front-run) can be swept (to the route's fixed `sweepTo`, A-1d; only unattributable excess, A-1c) in two steps, both callable by anyone:
-    `startSweep()` snapshots the balance and sets `sweepableAt = now + sweepDelay` (event `SweepStarted`); after the delay
-    `sweep()` moves `min(snapshot, current balance)` to the route's fixed `sweepTo` (A-1d; event `Swept`). `sweepDelay` is a factory constructor
-    parameter (`ROUTE_SWEEP_DELAY`, default 30 days) and is the same for every route of that factory. Errors: `NothingToSweep`,
-    `SweepPending`, `SweepNotStarted`, `SweepDelayNotElapsed`. Shown in demo scenario G.
-  - **A-1c DECIDED (Research, 2026-10-26): refund first; only unattributable excess is sweepable.**
-    - `route.refund(from, value, validAfter, validBefore, nonce, signature)` (anyone, nonReentrant) returns an attributable payment to
-      its payer. Attributable = the signed EIP-3009 authorization (`to = route`) is presented, `token.authorizationState(from, nonce)`
-      is true, and `settled[from][nonce]` is false. Any value (also wrong-amount payments that `settle` rejects). Errors:
-      `AlreadySettled`, `AuthorizationNotUsed`, `InvalidSignature`, `InsufficientRouteBalance`. Event `DepositRefunded`. It marks the
-      authorization settled, so it cannot also be settled (and vice versa).
-    - During a pending sweep, every attributable outflow (front-run `settle` or `refund`) is deducted from the snapshot
-      (`sweepAmount = max(0, sweepAmount - value)`). Deposits that arrive after the snapshot therefore can never be swept by it. The
-      deduction is conservative: a post-snapshot deposit that leaves also shrinks the sweep, which can only leave strays for a later
-      cycle, never take a payer's funds.
-    - Contract limit (inherent): the route has no record of which authorization paid it until someone presents the signed struct. An
-      attributable payment that is **in** a snapshot and never presented during the whole `sweepDelay` (30d) is still swept. The keeper
-      (`agent/lib/keeper.mjs`) closes this in practice: it settles, or refunds when settle is impossible or `--refund` is set, every
-      front-run authorization it sees **before** any sweep step. Shown in `test_A1c_Limit_UnpresentedPaymentIsSwept`.
-    - Tests: `test/Decisions3.t.sol` (`test_A1c_*`); invariant `invariant_A1c_AttributableFundsNeverSwept` (route balance >= all
-      unsettled attributable deposits, with a refund-first keeper model that refunds only snapshot deposits, so post-snapshot deposits
-      are protected by the contract alone). Mutation check: removing the deduction makes that invariant fail. Demo scenario G.
+  - **A-1a DECIDED (Research, 2026-10-26): sweep after 30d** (start made keeper-only by A-1e). Funds that reach a route outside
+    `settle` and are not credited by a keeper attestation can be swept (to the route's fixed `sweepTo`, A-1d) in two steps:
+    `startSweep()` (allowlisted keeper only since v0.1.1) snapshots the balance and sets `sweepableAt = now + sweepDelay` (event
+    `SweepStarted`); after the delay anyone may call `sweep()`, which moves `min(snapshot, current balance)` to `sweepTo` (event
+    `Swept`). `sweepDelay` is a factory constructor parameter (`ROUTE_SWEEP_DELAY`, default 30 days) and is the same for every route of
+    that factory. Errors: `NotKeeper`, `NothingToSweep`, `SweepPending`, `SweepNotStarted`, `SweepDelayNotElapsed`. Demo scenario G.
+  - **A-1c DECIDED (Research, 2026-10-26), revised by A-1e (v0.1.1): attributable funds first; only unattributable excess is
+    sweepable.** The permissionless `route.refund(...)` from v0.1 is **removed** (it was the direct form of the A-1e exploit).
+    Attributable payments are now returned or credited only through keeper attestations (A-1e). Kept from v0.1:
+    - During a pending sweep, every attested credit is deducted from the snapshot (`sweepAmount = max(0, sweepAmount - value)`), so
+      deposits that arrive after the snapshot can never be swept by it. The deduction is conservative: a post-snapshot deposit that
+      is attested also shrinks the sweep, which can only leave strays for a later cycle, never take a payer's funds.
+    - Invariant `invariant_A1c_AttributableFundsNeverSwept` (route balance >= all uncredited attributable deposits, with a keeper model
+      that attests only snapshot deposits before a due sweep, so post-snapshot deposits are protected by the contract alone).
   - **A-1d DECIDED (Research, 2026-10-26): sweep destination immutable per route.** `EscrowDepositRouteFactory(token, escrow,
     sweepDelay, sweepTo)` takes an immutable `sweepTo` (non-zero, else `InvalidSweepTo`); each route copies it into its own immutable
     `sweepTo` at creation. Escrow `setTreasury` no longer affects sweeps. `sweepTo` is not part of the CREATE2 init code, so
     `routeFor(offer)` is unchanged. Local deploy uses the escrow treasury at deploy time. Tests: `test_A1d_SweepToFixedAtCreation`;
     invariant `invariant_A1d_SweepToImmutable` with a handler that rotates the escrow treasury.
-  - **OPEN QUESTION (A-1e, found 2026-10-26): same-nonce double-sign on the front-run paths.** EIP-3009 records only that
-    `(from, nonce)` was used, not which struct. A payer can sign two authorizations with one nonce: A (`to = route`, full amount) and
-    B (`to = elsewhere`, 1 unit), execute B, then present A to `refund` (or to front-run `settle`, which opens a job the attacker can
-    cancel/refund). Both checks pass, and the route pays out funds that belong to someone else (strays or another payer's unsettled
-    deposit). This predates this round (it exists in the A-1 front-run `settle` path); `refund` makes it more direct. Demonstrated by
-    `test_KnownIssue_SameNonceDoubleSign_ClaimsOthersFunds`. Not fixed. Options: (a) only an allowlisted keeper may use the front-run
-    paths, and it checks the `Transfer`/`AuthorizationUsed` log proves `to = route` and `value` (adds a trusted role); (b) accept only
-    `receiveWithAuthorization` via `settle` (removes the front-run path, but standard x402 facilitators call
-    `transferWithAuthorization`); (c) on-chain receipt/log proofs (heavy). Exposure today is bounded by what sits unsettled in a route.
-    Which option for v1?
-  - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays.** Public facilitators call `transferWithAuthorization`
-    on the token directly, so funds land in the route and someone must call `settle`. `agent/scripts/keeper.mjs`
-    (`agent/lib/keeper.mjs`) reads MockUSDC `AuthorizationUsed` logs, decodes the top-level tx calldata (both
-    `transferWithAuthorization` overloads), keeps only routes of known offers (`factory.routeFor`), and calls `factory.settle` when
-    `route.settled(from, nonce)` is false. It can also `--start-sweep` / `--sweep` routes. It runs `--once` or every `--interval-ms`.
-    Limits: it only sees authorizations whose top-level tx is a direct token call (not ones made inside another contract, e.g. a
-    multicall or a smart-wallet batch); it needs the offer list. Shown in demo scenario F.
-    Production options (not built): a facilitator-side hook that calls `settle`; `receiveWithAuthorization` (the payee must be the
-    caller, so a facilitator can only route through `settle`); a route-side keeper service; trace-based indexing to catch nested calls;
-    Permit2 / EIP-7702 flows. The in-process mock facilitator still calls `factory.settle` directly.
+  - **A-1e DECIDED (Research, 2026-10-26, shipped as v0.1.1-local): no permissionless crediting; atomic settle or keeper
+    attestation.** Problem (found in v0.1): EIP-3009 records only that `(from, nonce)` was used, not which struct. A payer could sign
+    A (`to = route`, full amount) and B (`to = elsewhere`, 1 unit) with one nonce, execute B, then present A to `refund` or to the
+    front-run `settle` and be paid out of other people's funds in the route. Decision:
+    - `route.refund` and the front-run branch of `settle` are removed. A payment is credited only by
+      (i) the **atomic path**: `settle` itself calls `transferWithAuthorization`, so the credited authorization is provably the one that
+      moved the funds (a used nonce makes the token revert, payer not charged); or
+      (ii) a **keeper attestation**: `EscrowDepositRouteFactory.attestDeposit(offer, txHash, logIndex, from, value, refundOnly)`,
+      callable only by allowlisted keepers, citing one token `Transfer` log into `routeFor(offer)`. The keeper checks the log off-chain
+      (token emitter, `to = route`, `from`, `value`, receipt succeeded, no `DepositSettled` from that route in the same tx, `from != 0`).
+      The contract cannot see logs or tx hashes, so these checks are the keeper's trust assumption (docs/SECURITY-NOTES.md).
+    - Double credit: `attested[keccak256(abi.encode(txHash, logIndex))]` is set before crediting; a repeat reverts
+      `AlreadyAttested(txHash, logIndex)`, across all routes. The route also requires `balance >= value` (`InsufficientRouteBalance`).
+    - Credit policy: `value == offer.amount` and `!refundOnly` opens the escrow job for `from` (refund to `from` if the job cannot
+      open); any other value, or `refundOnly`, refunds `from`. Events: factory `DepositAttested(route, txHash, logIndex, from, value,
+      keeper, jobId, refunded)`, route `DepositAttested(transferId, from, value, jobId, refunded)`; route `attestedTotal`.
+    - Keeper role: same pattern as registry slashers (R-5): initial keepers in the factory constructor (`KeeperSet`), later changes
+      only via `proposeKeeper(keeper, allowed)` (owner, Ownable2Step) → `executeKeeper` (anyone) after the immutable
+      `keeperTimelock` (default 48h, `Defaults.KEEPER_TIMELOCK`), `cancelKeeper` (owner). Events `KeeperChangeProposed`,
+      `KeeperChangeCancelled`, `KeeperSet`. Errors `NotKeeper`, `ZeroAddress`, `NoPendingChange`, `TimelockNotElapsed`,
+      `InvalidAttestation` (zero txHash, zero from, zero value). The factory owner controls nothing else (no sweep/escrow settings).
+    - Sweep interaction: `startSweep` is keeper-only. Keeper policy: attest every attributable Transfer it has seen, then snapshot, so
+      the snapshot only holds **unattributable** funds: mints (`from = 0`), and any Transfer the keeper declines or misses. Attestations
+      during the delay are deducted from the snapshot (A-1c). `sweep()` stays permissionless after the delay. With the keeper honest
+      and live, a payer's Transfer is never swept; if the keeper misses a deposit that then lands in a snapshot and stays unattested
+      for the 30d delay, it is swept to `sweepTo` (recoverable only off-chain from the treasury). Without any refund path, funds that
+      no keeper will attest stay in the route until swept: that is the intended end state for unattributable funds.
+    - Regression tests: `test_Regression_SameNonceDoubleSign_NoRefundNoCredit`, `test_Regression_SameNonceDoubleSign_ViaFrontRunSettle_Fails`
+      (were the two `test_KnownIssue_*` tests); unit tests `test_A1e_*` in `test/Decisions3.t.sol`, `test/Decisions.t.sol`,
+      `test/Decisions2.t.sol`. Invariants `invariant_A1e_CreditNeverExceedsTransfer` (per transfer id credited <= its Transfer value; per
+      route credited (atomic + attested) <= attributable Transfers in; `attestedTotal` agrees) and `invariant_A1e_AttacksFail`
+      (double-sign, settle of a used authorization, duplicate attest, non-keeper attest/startSweep all fail). Mutation check: removing the
+      `AlreadyAttested` check makes both invariants fail. Demo scenarios F and G.
+    - Evaluated, not built: per-payment commitment routes (no keeper), see `docs/A-1e-commitment-routes.md`.
+  - **A-1b DECIDED (Research, 2026-10-26): local keeper, mock facilitator stays** (keeper made a trusted attester by A-1e).
+    Public facilitators call `transferWithAuthorization` on the token directly, so funds land in the route without `settle`.
+    `agent/scripts/keeper.mjs` (`agent/lib/keeper.mjs`) scans MockUSDC `Transfer` logs whose `to` is a route of a known offer
+    (`factory.routeFor`), verifies each log from its receipt, skips atomic-settle transfers, mints and already-attested logs, and calls
+    `factory.attestDeposit` with the log's `(txHash, logIndex, from, value)`. All attestations run before any sweep step. It can also
+    `--start-sweep` (keeper-only) / `--sweep` routes and `--refund` (attest in refund mode). It runs `--once` or every `--interval-ms`
+    with `AGENTCOIN_KEEPER_KEY` (default Anvil #0, allowlisted by `DeployLocal`). Because it reads `Transfer` logs (not calldata),
+    payments made inside another contract call (multicall, smart-wallet batch) are seen too. Limits: needs the offer list; no reorg
+    handling. Demo scenario F.
+    Production options (not built): a facilitator-side hook that calls the atomic `settle`; `receiveWithAuthorization` (the payee must be
+    the caller, so a facilitator can only route through `settle`); several independent keepers; Permit2 / EIP-7702 flows. The in-process
+    mock facilitator still calls `factory.settle` directly (atomic path).
 - **A-2** The SPEC §5 402 fields `price, escrowContract, evaluator, evaluatorStake, instantThreshold, feeBps,
   trustManifestUrl` sit in `accepts[0].extra`, the x402 slot for scheme-specific data. `asset` and `payTo`
   are core fields. `price` duplicates `amount` so that the spec field name exists.

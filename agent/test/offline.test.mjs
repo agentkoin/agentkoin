@@ -121,7 +121,7 @@ test("A-6: open_job builds unsigned txs by default; server signing is an explici
   assert.deepEqual(t.config.outputSchema.mode.options, ["unsigned", "demo-signed"]);
 });
 
-test("E-1c/E-1d/A-1c/A-1d surface: interface.json and ABIs match the decisions", async () => {
+test("E-1c/E-1d/A-1d/A-1e surface: interface.json and ABIs match the decisions", async () => {
   const { ABI, ADAPTER_STATES } = await import("../lib/config.mjs");
   const iface = JSON.parse(readFileSync(new URL("../../docs/interface.json", import.meta.url)));
   assert.equal(ADAPTER_STATES.at(-1), "ExpiryRefused");
@@ -131,7 +131,14 @@ test("E-1c/E-1d/A-1c/A-1d surface: interface.json and ABIs match the decisions",
   assert.ok(tr.some((t) => t.from === "Proposed" && t.to === "KernelEnded" && t.fn === "closeKernelEnded"));
   assert.ok(!/flag only/.test(iface.erc8183Adapter.expiryBound.lateSubmission), "no ExpiryRisk-only path");
   const routeFns = ABI.route.filter((x) => x.type === "function").map((x) => x.name);
-  assert.ok(routeFns.includes("refund") && routeFns.includes("sweepTo"));
+  assert.ok(routeFns.includes("sweepTo") && routeFns.includes("creditAttested"));
+  assert.ok(!routeFns.includes("refund"), "A-1e: no permissionless refund");
+  const fFns = ABI.routeFactory.filter((x) => x.type === "function").map((x) => x.name);
+  for (const fn of ["attestDeposit", "attested", "transferId", "isKeeper", "proposeKeeper", "cancelKeeper", "executeKeeper", "keeperTimelock"]) assert.ok(fFns.includes(fn), fn);
+  assert.ok(!fFns.some((n) => /setKeeper/i.test(n)), "keeper changes only via timelock");
+  assert.ok(!ABI.route.some((x) => x.type === "event" && x.name === "DepositRefunded"));
+  assert.ok(iface.x402.accepts.some((a) => a.scheme === "exact-attest"));
+  assert.ok(!iface.x402.accepts.some((a) => a.scheme === "exact-refund"));
   const sweepTo = ABI.route.find((x) => x.name === "sweepTo");
   assert.equal(sweepTo.stateMutability, "view");
   assert.ok(!ABI.route.some((x) => x.type === "function" && /setSweep/i.test(x.name)), "no sweep destination setter");

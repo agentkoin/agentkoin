@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// LOCAL ONLY keeper CLI (A-1b). Usage:
+// LOCAL ONLY keeper CLI (A-1b, A-1e). The signer must be an allowlisted keeper on the route factory
+// (DeployLocal allowlists the deployer, Anvil key #0, by default). It verifies each Transfer log into
+// a watched route off-chain and submits factory.attestDeposit(offer, txHash, logIndex, from, value, refundOnly).
+// Usage:
 //   node scripts/keeper.mjs [--once] [--interval-ms 2000] [--from-block N] [--offers offers.json] [--start-sweep] [--sweep] [--refund]
-// Default offer set = the x402 demo offer (agent/x402/server.mjs). Uses an Anvil dev key for gas.
+// Default offer set = the x402 demo offer (agent/x402/server.mjs). --refund attests in refund mode only.
 import { readFileSync } from "node:fs";
 import { contracts, wallet, assertChain } from "../lib/chain.mjs";
 import { ANVIL_KEYS } from "../lib/config.mjs";

@@ -270,19 +270,19 @@
           "verifyingContract": "token"
         },
         "payTo": "EscrowDepositRouteFactory.routeFor(offer) (CREATE2, offer-bound)",
-        "settle": "EscrowDepositRouteFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature) -> escrow job with client = from"
+        "settle": "EscrowDepositRouteFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature) -> atomic only: executes transferWithAuthorization then opens the escrow job with client = from; reverts if the authorization was already used (A-1e)"
       },
       {
-        "scheme": "exact-refund",
-        "note": "A-1c refund first: route.refund(from, value, validAfter, validBefore, nonce, signature), permissionless, returns an attributable (presented, used, unsettled) EIP-3009 payment to its payer; any value. Errors AlreadySettled, AuthorizationNotUsed, InvalidSignature, InsufficientRouteBalance. Event DepositRefunded."
+        "scheme": "exact-attest",
+        "note": "A-1e (v0.1.1): the only way to credit funds that reached a route outside the atomic settle. EscrowDepositRouteFactory.attestDeposit(offer, txHash, logIndex, from, value, refundOnly), allowlisted keepers only (isKeeper; deploy-time list, changes via proposeKeeper/executeKeeper after keeperTimelock, default 48h; events KeeperSet, KeeperChangeProposed, KeeperChangeCancelled). Cites one token Transfer log into the route; the keeper verifies it off-chain (token emitter, to == route, from, value, no DepositSettled in the same tx, from != 0). attested[keccak256(abi.encode(txHash, logIndex))] blocks a second credit of the same log (AlreadyAttested). value == offer.amount and !refundOnly opens a job for `from` (refund if it cannot open); otherwise refunds `from`. Requires route balance >= value. Events DepositAttested (factory and route). There is no permissionless refund and no front-run settle: settle() only credits the authorization it executes itself."
       },
       {
         "scheme": "exact-sweep",
-        "note": "A-1a/A-1c/A-1d: only unattributable excess is sweepable. startSweep() snapshots the balance; attributable outflows (front-run settle, refund) during the delay are deducted from the snapshot; sweep() after sweepDelay (default 30d, factory-configurable) transfers min(snapshot, balance) to route.sweepTo(), which is immutable per route (copied from the factory's immutable sweepTo at creation). Limit: an attributable payment that is in the snapshot and never presented during the delay can be swept; the keeper refunds such payments before sweeping. Events SweepStarted, Swept."
+        "note": "A-1a/A-1d/A-1e: startSweep() is keeper-only (after attesting every attributable Transfer it knows of) and snapshots the balance; attested credits during the delay are deducted from the snapshot (conservatively); sweep() is permissionless after sweepDelay (default 30d, factory-configurable) and transfers min(snapshot, balance) to route.sweepTo(), immutable per route. Swept funds are unattributable ones (mints, transfers the keeper did not attest). Trust: a keeper that skips an attestation can let an attributable deposit be swept. Events SweepStarted, Swept."
       },
       {
         "scheme": "exact-keeper",
-        "note": "A-1b/A-1c: agent/scripts/keeper.mjs (local) watches EIP-3009 AuthorizationUsed events to routes and calls factory.settle for authorizations submitted directly to the token, or route.refund when settle is impossible (or refund mode); this runs before any sweep step. Known issue: same-nonce double-sign, see docs/SECURITY-NOTES.md. Production options: docs/SECURITY-NOTES.md"
+        "note": "A-1b/A-1e: agent/scripts/keeper.mjs (local, trusted allowlisted keeper) scans token Transfer logs to watched routes, verifies each log off-chain, skips atomic-settle transfers, mints and already-attested logs, and submits attestDeposit; this runs before any sweep step. Trust assumption: docs/SECURITY-NOTES.md. Alternative without a keeper (evaluated, not built): docs/A-1e-commitment-routes.md"
       },
       {
         "scheme": "agentcoin-escrow",
@@ -1862,6 +1862,46 @@
     "EscrowDepositRouteFactory": {
       "functions": [
         {
+          "name": "acceptOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "attestDeposit",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "tuple o",
+            "bytes32 txHash",
+            "uint256 logIndex",
+            "address from",
+            "uint256 value",
+            "bool refundOnly"
+          ],
+          "outputs": [
+            "uint256 jobId",
+            "bool refunded"
+          ]
+        },
+        {
+          "name": "attested",
+          "stateMutability": "view",
+          "inputs": [
+            "bytes32 "
+          ],
+          "outputs": [
+            "bool"
+          ]
+        },
+        {
+          "name": "cancelKeeper",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address keeper"
+          ],
+          "outputs": []
+        },
+        {
           "name": "deploy",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -1878,6 +1918,74 @@
           "outputs": [
             "address"
           ]
+        },
+        {
+          "name": "executeKeeper",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address keeper"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "isKeeper",
+          "stateMutability": "view",
+          "inputs": [
+            "address "
+          ],
+          "outputs": [
+            "bool"
+          ]
+        },
+        {
+          "name": "keeperTimelock",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint64"
+          ]
+        },
+        {
+          "name": "owner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "pendingKeeper",
+          "stateMutability": "view",
+          "inputs": [
+            "address "
+          ],
+          "outputs": [
+            "bool allowed",
+            "uint64 eta"
+          ]
+        },
+        {
+          "name": "pendingOwner",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "address"
+          ]
+        },
+        {
+          "name": "proposeKeeper",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address keeper",
+            "bool allowed"
+          ],
+          "outputs": []
+        },
+        {
+          "name": "renounceOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
         },
         {
           "name": "routeFor",
@@ -1929,9 +2037,76 @@
           "outputs": [
             "address"
           ]
+        },
+        {
+          "name": "transferId",
+          "stateMutability": "pure",
+          "inputs": [
+            "bytes32 txHash",
+            "uint256 logIndex"
+          ],
+          "outputs": [
+            "bytes32"
+          ]
+        },
+        {
+          "name": "transferOwnership",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "address newOwner"
+          ],
+          "outputs": []
         }
       ],
       "events": [
+        {
+          "name": "DepositAttested",
+          "inputs": [
+            "address indexed route",
+            "bytes32 indexed txHash",
+            "uint256 indexed logIndex",
+            "address from",
+            "uint256 value",
+            "address keeper",
+            "uint256 jobId",
+            "bool refunded"
+          ]
+        },
+        {
+          "name": "KeeperChangeCancelled",
+          "inputs": [
+            "address indexed keeper"
+          ]
+        },
+        {
+          "name": "KeeperChangeProposed",
+          "inputs": [
+            "address indexed keeper",
+            "bool allowed",
+            "uint64 eta"
+          ]
+        },
+        {
+          "name": "KeeperSet",
+          "inputs": [
+            "address indexed keeper",
+            "bool allowed"
+          ]
+        },
+        {
+          "name": "OwnershipTransferStarted",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
+        {
+          "name": "OwnershipTransferred",
+          "inputs": [
+            "address indexed previousOwner",
+            "address indexed newOwner"
+          ]
+        },
         {
           "name": "RouteDeployed",
           "inputs": [
@@ -1945,26 +2120,48 @@
         }
       ],
       "errors": [
+        "AlreadyAttested(bytes32,uint256)",
+        "InvalidAttestation()",
         "InvalidSweepDelay()",
-        "InvalidSweepTo()"
+        "InvalidSweepTo()",
+        "NoPendingChange()",
+        "NotKeeper()",
+        "OwnableInvalidOwner(address)",
+        "OwnableUnauthorizedAccount(address)",
+        "TimelockNotElapsed(uint64)",
+        "ZeroAddress()"
       ]
     },
     "EscrowDepositRoute": {
       "functions": [
-        {
-          "name": "TRANSFER_WITH_AUTHORIZATION_TYPEHASH",
-          "stateMutability": "view",
-          "inputs": [],
-          "outputs": [
-            "bytes32"
-          ]
-        },
         {
           "name": "amount",
           "stateMutability": "view",
           "inputs": [],
           "outputs": [
             "uint256"
+          ]
+        },
+        {
+          "name": "attestedTotal",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "creditAttested",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "bytes32 transferId",
+            "address from",
+            "uint256 value",
+            "bool refundOnly"
+          ],
+          "outputs": [
+            "uint256 jobId",
+            "bool refunded"
           ]
         },
         {
@@ -2006,19 +2203,6 @@
           "outputs": [
             "address"
           ]
-        },
-        {
-          "name": "refund",
-          "stateMutability": "nonpayable",
-          "inputs": [
-            "address from",
-            "uint256 value",
-            "uint256 validAfter",
-            "uint256 validBefore",
-            "bytes32 nonce",
-            "bytes signature"
-          ],
-          "outputs": []
         },
         {
           "name": "settle",
@@ -2065,7 +2249,7 @@
           "stateMutability": "nonpayable",
           "inputs": [],
           "outputs": [
-            "uint256 amount"
+            "uint256 amount_"
           ]
         },
         {
@@ -2103,11 +2287,13 @@
       ],
       "events": [
         {
-          "name": "DepositRefunded",
+          "name": "DepositAttested",
           "inputs": [
+            "bytes32 indexed transferId",
             "address indexed from",
-            "bytes32 indexed nonce",
-            "uint256 amount"
+            "uint256 value",
+            "uint256 indexed jobId",
+            "bool refunded"
           ]
         },
         {
@@ -2115,8 +2301,7 @@
           "inputs": [
             "address indexed from",
             "bytes32 indexed nonce",
-            "uint256 indexed jobId",
-            "bool viaFrontRun"
+            "uint256 indexed jobId"
           ]
         },
         {
@@ -2138,10 +2323,10 @@
       ],
       "errors": [
         "AlreadySettled()",
-        "AuthorizationNotUsed()",
         "InsufficientRouteBalance()",
-        "InvalidSignature()",
+        "NotKeeper()",
         "NothingToSweep()",
+        "OnlyFactory()",
         "ReentrancyGuardReentrantCall()",
         "SafeERC20FailedOperation(address)",
         "SweepDelayNotElapsed(uint64)",

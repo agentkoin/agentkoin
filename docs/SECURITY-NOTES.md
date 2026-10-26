@@ -20,7 +20,7 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
     - Within that window evaluators can see the change coming.
     - Unbonding takes 7 days, so an evaluator cannot fully exit before a malicious slasher becomes active. They can only stop taking new jobs.
 - **Adapter:** `setConfig` (versioned and pinned per job), `setTreasury` (its share of failed challenge bonds) and `setArbitrator` (snapshotted per dispute).
-- **Route factory:** has no owner. `sweepDelay` and `sweepTo` are fixed at construction, and routes are immutable CREATE2 contracts that copy `sweepTo` at creation.
+- **Route factory (v0.1.1):** its owner (Ownable2Step) controls only the keeper allowlist, and only through the 48h timelock (`proposeKeeper` → `executeKeeper`; `cancelKeeper`). `sweepDelay`, `sweepTo` and `keeperTimelock` are fixed at construction, and routes are immutable CREATE2 contracts that copy `sweepTo` at creation. A malicious owner can queue a malicious keeper, visible on-chain for 48h (`KeeperChangeProposed`) before it takes effect.
 - **Contracts are not upgradeable.** The owner cannot move escrowed job funds directly, but it controls where every fee and slash share ends up (not route sweeps, A-1d).
 - **Key management is out of scope.** In production this should be a multisig behind a timelock.
 
@@ -54,13 +54,14 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 - A malicious kernel can still refuse to pay, lie in `getJob`, or end the job early. The evaluator's risk is limited to its exposure lock, which `closeKernelEnded`, `KernelCallFailed` and `finalize` release.
 - Hooked kernels are not supported.
 
-### Keeper (A-1b)
-- `agent/scripts/keeper.mjs` is permissionless and needs no trust.
-  - `settle`, `refund`, `startSweep` and `sweep` are callable by anyone.
-  - A-1c refund first: within one pass it settles (or refunds, when settle is impossible or `--refund` is set) every front-run authorization it sees before any sweep step.
-  - `settle` re-verifies the payer's EIP-712 signature on-chain.
-- Its key only pays gas. The local default is the public Anvil deployer key; set `AGENTCOIN_KEEPER_KEY` to change it.
-- Liveness matters: an unsettled direct-to-token payment opens no job until someone calls `settle` (see the sweep risk below).
+### Route keeper (A-1b, A-1e): TRUSTED ROLE since v0.1.1
+- Only allowlisted keepers (`EscrowDepositRouteFactory.isKeeper`) can call `attestDeposit` and `route.startSweep`. The list is set at deploy (local: the deployer, Anvil #0, which is also `agent/scripts/keeper.mjs`'s default key) and changes only through the 48h keeper timelock, with events (`KeeperSet`, `KeeperChangeProposed`, `KeeperChangeCancelled`).
+- **What the contract enforces:** keeper-only; each `(txHash, logIndex)` credited at most once (`AlreadyAttested`); credit <= route balance; the credit goes to the attested `from` (job with client = `from`, or a refund to `from`); attested credits during a pending sweep are deducted from its snapshot.
+- **What only the keeper checks (trust assumption):** that the cited log exists, was emitted by the token, is a `Transfer` with `to = route` and the attested `from` and `value`, that the tx succeeded, and that it was not the atomic `settle` transfer (no `DepositSettled` from that route in the same tx). The EVM exposes neither logs nor tx hashes, so none of this can be checked on-chain without receipt proofs.
+- **What a malicious or compromised keeper can do:** credit any route balance to any address it names (fabricated `txHash`/`logIndex`/`from`/`value`), i.e. steal everything currently sitting uncredited in routes (front-run deposits awaiting attestation, unattributable funds, funds in a pending sweep), and start sweeps early. It cannot touch escrowed job funds, funds credited atomically (they never rest in the route), the `sweepTo` destination, or the sweep delay. Exposure = total uncredited route balances.
+- **What a lazy or offline keeper causes:** front-run deposits open no job and are not refunded until a keeper attests them; no sweep can start. If a keeper starts a sweep without attesting first and then stays offline for the whole 30-day delay, attributable deposits in that snapshot are swept to `sweepTo` (recoverable only off-chain from the treasury). Deposits that arrive after a snapshot are never swept by it.
+- The x402 facilitator path (atomic `settle`) needs no keeper and no trust beyond the token.
+- Mitigations not built: several independent keepers with a k-of-n attestation, receipt/log proofs, or per-payment commitment routes (no keeper at all; evaluated in `docs/A-1e-commitment-routes.md`).
 
 ### Slasher timelock
 - Only addresses in the registry's slasher set (escrow and adapter) can call `slash`, `reimburse`, `lockExposure` and `releaseExposure`.
@@ -69,8 +70,8 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 
 ## Known risks and limitations
 
-- **Same-nonce double-sign on the route front-run paths (A-1e, OPEN, found this round, not fixed).** EIP-3009 only records that `(from, nonce)` was used, not which struct. An attacker signs authorization A (`to = route`, full amount) and B (`to = elsewhere`, 1 unit) with the same nonce, executes B, then presents A to `route.refund` (or to front-run `factory.settle`, then cancels the unaccepted job for a refund). Both pass the signature and `authorizationState` checks, so the attacker takes funds that belong to others in the route (strays, or another payer's unsettled deposit). This predates this round: it already existed in the A-1 front-run `settle` path. Tests: `test_KnownIssue_SameNonceDoubleSign_*` in `test/Decisions3.t.sol`. Exposure is bounded by what sits unsettled in a route; the facilitator path (`settle` pulling the authorization itself) is not affected. Mitigation options are in ASSUMPTIONS A-1e.
-- **Sweep vs. an unpresented front-run payment (A-1c, residual).** Refund first: any attributable payment that is presented (`settle` or `refund`) is returned to the payer or opens their job, and attributable outflows during a pending sweep are deducted from its snapshot, so deposits made after a snapshot can never be swept by it (invariant `invariant_A1c_AttributableFundsNeverSwept`). Residual: a payment that is in the snapshot and is never presented during the whole 30-day delay is still swept, because the route cannot tell it apart from a stray without the signed struct. The keeper presents such payments before any sweep.
+- **Same-nonce double-sign (A-1e): FIXED in v0.1.1-local.** EIP-3009 only records that `(from, nonce)` was used, not which struct, so in v0.1 a payer could sign A (`to = route`) and B (`to = elsewhere`, 1 unit) with one nonce, execute B and present A to `route.refund` or the front-run `settle` to take other people's funds. Both paths are removed: `settle` credits only the authorization it executes itself (a used nonce reverts in the token), and everything else needs a keeper attestation of a specific Transfer log. Regression tests `test_Regression_SameNonceDoubleSign_*`; invariant `invariant_A1e_AttacksFail`. The fix moves the residual risk into the keeper trust assumption above.
+- **Sweep vs. an unattested deposit (A-1c/A-1e, residual).** Only a keeper can start a sweep, and its policy is to attest every attributable Transfer first, so a snapshot holds only unattributable funds (mints, transfers the keeper declines). Attested credits during the delay are deducted from the snapshot, so deposits made after a snapshot can never be swept by it (invariant `invariant_A1c_AttributableFundsNeverSwept`). Residual: if the keeper misses a deposit that is in a snapshot and does not attest it during the whole 30-day delay, it is swept. There is no on-chain refund path any more; unattributable funds end in `sweepTo`.
 - **Sweep destination (A-1d).** Fixed per route at creation (`route.sweepTo()`); the escrow owner's `setTreasury` cannot redirect sweeps. A wrong `sweepTo` at factory deploy cannot be fixed; a new factory gives new route addresses.
 - **Kernel expiry race (E-1a, E-1c).** ERC-8183 `claimRefund` after `expiredAt` cannot be hooked.
   - The adapter refuses kernel jobs whose expiry does not cover eval + challenge + arbitrationTimeout + margin (781200 s by default), checked at both `assign` and `acceptAssignment` (which also requires the kernel job to be Funded/Submitted, E-1d).
@@ -78,7 +79,7 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
   - Residual: the bound covers the full chain only if each step uses its full window. Within it, a kernel refund cannot pre-empt the adapter. If a kernel ends a job by other means (its own `reject`), the adapter's later call ends in `KernelCallFailed` after bonds and slashes were settled on the verdict and ruling.
 - **Proposed assignments on ended kernel jobs (E-1d).** Anyone can close them (`closeKernelEnded`), which frees the assignment slot; nothing was locked.
 - **Lossy Partial mapping (adapter).** Below `completeThresholdBps` the provider gets nothing from the kernel, and at or above it everything.
-- **Keeper decode limits.** The keeper sees only authorizations whose top-level transaction is a direct `transferWithAuthorization` call on the token. Nested calls (multicalls, smart wallets, other contracts) are missed and need trace-based indexing or a facilitator hook. It also only handles offers it is configured with.
+- **Keeper indexing limits.** Since v0.1.1 the keeper reads token `Transfer` logs (not calldata), so nested payments (multicalls, smart wallets) are seen. It only handles offers it is configured with, does not handle reorgs (an attestation of a log that is later reorged out would credit funds that may not be there; the balance check limits this to what the route holds), and relies on the RPC it reads.
 - **Reputation is computed off-chain** from events by rescanning on every call (A-8), and is not itself attested on-chain beyond the manifest snapshot.
 - **The arbitration fee is fixed at challenge time.** A later fee change does not affect open disputes. Fees are assumed to be in the job token.
 - **Mocks.** MockUSDC (EIP-3009, public `mint`), MockArbitrator, MockIdentityRegistry and MockERC8183Kernel are test fixtures. Real USDC differs: it has a blocklist and pause, `transferWithAuthorization` and fees behave differently, and it is an upgradeable proxy. None of this has been tested against real tokens or real kernels.
@@ -94,8 +95,10 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
     - no job is paid out twice;
     - registry stake, exposure and openJobs accounting per evaluator;
     - route balances equal inflow minus outflow;
-    - route jobs match settles;
-    - A-1c: route balance >= all unsettled attributable deposits (handler: `refundPending`; `sweep` modelled as a refund-first keeper that refunds only deposits that were in the snapshot, so later deposits rely on the contract alone);
+    - route jobs match settles + attestations;
+    - A-1c/A-1e: route balance >= all uncredited attributable deposits (handler: `attestPending` by an honest keeper; `startSweep` either attests first or lags; `sweep` modelled as a keeper that attests only deposits that were in the snapshot, so later deposits rely on the contract alone);
+    - A-1e: no credited amount exceeds the actual Transfer: per synthetic `(txHash, logIndex)` credited <= value, per route credited (atomic + attested) <= attributable Transfers in, and the route's `attestedTotal` agrees;
+    - A-1e: attack actions (same-nonce double-sign via `settle`, settling an already-used authorization, duplicate attestation of a credited id, non-keeper `attestDeposit` / `startSweep`) never succeed;
     - A-1d: every route's `sweepTo` stays the creation-time address while a handler action rotates the escrow treasury.
   - `AdapterInvariant` (adapter + registry + mock kernel):
     - the adapter balance equals held dispute funds;
@@ -114,7 +117,8 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 - **Handler bug (not a protocol bug):** an arithmetic overflow in the handler's assignment picker, caught by `fail_on_revert`.
 - **Mutation sanity checks** (each reverted afterwards):
   - removing the stale-dispute fee refund from `JobEscrow` makes `invariant_EscrowBalanceEqualsObligations` fail;
-  - removing the A-1c snapshot deduction (`_attributedOut`) makes `invariant_A1c_AttributableFundsNeverSwept` fail (`attributable funds swept: 0 < 2000000`);
+  - removing the A-1c snapshot deduction (`_attributedOut`) makes `invariant_A1c_AttributableFundsNeverSwept` fail (MUTDEDUCT);
+  - removing the A-1e `AlreadyAttested` check makes `invariant_A1e_CreditNeverExceedsTransfer` (`transfer id credited above its value: 1 != 0`) and `invariant_A1e_AttacksFail` (`duplicate attestation succeeded: 1 != 0`) fail;
   - disabling the E-1c refusal makes `invariant_E1c_NoEvalWindowBelowRequiredExpiry` fail.
 - **Not covered:**
   - formal verification;

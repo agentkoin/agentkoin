@@ -1,24 +1,24 @@
-// LOCAL ONLY x402 `exact` keeper (ASSUMPTIONS A-1b). Watches the token for EIP-3009 authorizations that
-// moved funds into a known EscrowDepositRoute without going through EscrowDepositRouteFactory.settle
-// (for example, someone submitted the buyer's authorization straight to the token). For each one
-// that the route has not settled, it calls factory.settle so the escrow job opens (or the route
-// refunds the payer if the job cannot be created). A-1c refund first: when settle is impossible
-// (e.g. wrong value) or `refund` is set, it calls route.refund so the attributable payment goes
-// back to its payer. All of this runs BEFORE any sweep step, so a sweep only ever takes
-// unattributable excess. Optionally drives the A-1a sweep.
-// Limits: it decodes the transaction's top-level calldata only. An authorization executed inside
-// another contract call is reported as "undecodable" and needs a trace-based keeper. See
-// docs/SECURITY-NOTES.md for production options.
-import { decodeFunctionData, getAddress, concat, toHex, parseEventLogs } from "viem";
+// LOCAL ONLY x402 `exact` keeper (ASSUMPTIONS A-1b, A-1e). TRUSTED ROLE: only addresses allowlisted
+// on EscrowDepositRouteFactory (deploy-time, then 48h-timelocked changes) can attest.
+//
+// Watches the token for Transfer logs into a known EscrowDepositRoute that did NOT go through the
+// atomic factory.settle path (for example, someone submitted the buyer's EIP-3009 authorization
+// straight to the token, or a buyer sent a plain transfer). For each such log it verifies off-chain:
+//   - the receipt exists and succeeded, and the log at (txHash, logIndex) is a Transfer emitted by
+//     the configured token with to == route, and the decoded from/value are the ones attested;
+//   - the same transaction has no DepositSettled from that route (the atomic path already credited
+//     it; the contract cannot check this because the EVM has no tx hash);
+//   - from != address(0) (mints are unattributable: left for the sweep);
+//   - factory.attested(transferId(txHash, logIndex)) is false (also enforced on-chain).
+// Then it calls factory.attestDeposit(offer, txHash, logIndex, from, value, refundOnly): value ==
+// offer.amount opens the escrow job for `from` (refund if the job cannot open); any other value, or
+// --refund, refunds `from`. All attestations run BEFORE any sweep step, so a keeper-started sweep
+// snapshot only holds unattributable funds. Optionally drives the A-1a sweep (startSweep is
+// keeper-only; sweep is permissionless after the delay).
+// Limits: getLogs-based; a reorg after attestation is out of scope for this local prototype.
+import { getAddress, parseEventLogs, zeroAddress } from "viem";
 import { publicClient, read, send } from "./chain.mjs";
 import { ABI } from "./config.mjs";
-
-/** Rebuild the 65-byte signature from either EIP-3009 overload. */
-function signatureOf(fn, args) {
-  if (args.length === 7) return args[6]; // (from,to,value,validAfter,validBefore,nonce,bytes signature)
-  const [, , , , , , v, r, s] = args; // (…, uint8 v, bytes32 r, bytes32 s)
-  return concat([r, s, toHex(v, { size: 1 })]);
-}
 
 async function routeView(c, route) {
   const code = await publicClient.getCode({ address: route });
@@ -28,68 +28,73 @@ async function routeView(c, route) {
 }
 
 /**
+ * Off-chain verification of one Transfer log. Returns { ok, reason, from, value }.
+ * Exported so tests / the demo can check a specific (txHash, logIndex).
+ */
+export async function verifyTransferLog(c, route, txHash, logIndex) {
+  const receipt = await publicClient.getTransactionReceipt({ hash: txHash }).catch(() => null);
+  if (!receipt || receipt.status !== "success") return { ok: false, reason: "no-successful-receipt" };
+  const raw = receipt.logs.find((l) => Number(l.logIndex) === Number(logIndex));
+  if (!raw || getAddress(raw.address) !== getAddress(c.usdc.address)) return { ok: false, reason: "log-not-from-token" };
+  const [ev] = parseEventLogs({ abi: ABI.usdc, logs: [raw], eventName: "Transfer" });
+  if (!ev) return { ok: false, reason: "not-a-transfer" };
+  if (getAddress(ev.args.to) !== getAddress(route)) return { ok: false, reason: "not-to-route" };
+  const routeLogs = receipt.logs.filter((l) => getAddress(l.address) === getAddress(route));
+  const atomic = parseEventLogs({ abi: ABI.route, logs: routeLogs, eventName: "DepositSettled" }).length > 0;
+  if (atomic) return { ok: false, reason: "atomic-settled", from: ev.args.from, value: ev.args.value };
+  if (ev.args.from === zeroAddress) return { ok: false, reason: "unattributable-mint", from: ev.args.from, value: ev.args.value };
+  return { ok: true, from: getAddress(ev.args.from), value: ev.args.value };
+}
+
+/**
  * One keeper pass.
  * @param {object} p
  * @param {object} p.c          contracts() handles
  * @param {object[]} p.offers   offers (EscrowDepositRouteFactory.Offer) whose routes are watched
- * @param {object} p.signer     viem wallet client that pays gas for settle / sweep
+ * @param {object} p.signer     viem wallet client of an allowlisted keeper
  * @param {bigint} [p.fromBlock]
- * @param {boolean} [p.startSweep] call startSweep() on routes holding a balance after settling
+ * @param {boolean} [p.startSweep] call startSweep() (keeper-only) on routes holding a balance after attesting
  * @param {boolean} [p.sweep]      call sweep() on routes whose sweep delay elapsed
- * @param {boolean} [p.refund]     A-1c: refund attributable deposits to their payers instead of settling
+ * @param {boolean} [p.refund]     attest every deposit in refund mode (never open a job)
  */
 export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep = false, sweep = false, refund = false }) {
   const toBlock = await publicClient.getBlockNumber();
   const routes = new Map();
   for (const o of offers) routes.set(getAddress(await read(c.routeFactory, "routeFor", [o])), o);
+  const isKeeper = await read(c.routeFactory, "isKeeper", [signer.account.address]);
 
-  const logs = await publicClient.getContractEvents({ ...c.usdc, eventName: "AuthorizationUsed", fromBlock, toBlock });
+  const logs = routes.size
+    ? await publicClient.getContractEvents({ ...c.usdc, eventName: "Transfer", args: { to: [...routes.keys()] }, fromBlock, toBlock })
+    : [];
   const actions = [];
   for (const l of logs) {
-    const tx = await publicClient.getTransaction({ hash: l.transactionHash });
-    let decoded;
-    try {
-      decoded = decodeFunctionData({ abi: ABI.usdc, data: tx.input });
-    } catch {
-      decoded = null;
-    }
-    if (!decoded || decoded.functionName !== "transferWithAuthorization") {
-      // receiveWithAuthorization can only be submitted by the payee (the route itself), or the call is nested
-      actions.push({ kind: "undecodable", tx: l.transactionHash, authorizer: l.args.authorizer, nonce: l.args.nonce });
-      continue;
-    }
-    const [from, to, value, validAfter, validBefore, nonce] = decoded.args;
-    const route = getAddress(to);
+    const route = getAddress(l.args.to);
     const o = routes.get(route);
-    if (!o) continue; // not one of our routes
-    const { deployed } = await routeView(c, route);
-    const settled = deployed ? await publicClient.readContract({ address: route, abi: ABI.route, functionName: "settled", args: [from, nonce] }) : false;
-    if (settled) {
-      actions.push({ kind: "already-settled", route, from, nonce });
+    if (!o) continue;
+    const txHash = l.transactionHash;
+    const logIndex = BigInt(l.logIndex);
+    const v = await verifyTransferLog(c, route, txHash, logIndex);
+    const base = { route, tx: txHash, logIndex: logIndex.toString(), from: v.from ?? l.args.from, value: (v.value ?? l.args.value).toString() };
+    if (!v.ok) {
+      actions.push({ kind: v.reason, ...base });
       continue;
     }
-    const sig = signatureOf(decoded.functionName, decoded.args);
-    const authArgs = [from, value, validAfter, validBefore, nonce, sig];
-    let settleError = null;
-    if (!refund) {
-      try {
-        const { hash, receipt } = await send(signer, c.routeFactory, "settle", [o, ...authArgs]);
-        const evs = parseEventLogs({ abi: ABI.route, logs: receipt.logs });
-        const ds = evs.find((e) => e.eventName === "DepositSettled");
-        const dr = evs.find((e) => e.eventName === "DepositRefunded");
-        actions.push({ kind: ds ? "settled" : "refunded", route, from, nonce, tx: hash, jobId: ds ? ds.args.jobId.toString() : null, frontRun: ds ? ds.args.viaFrontRun : true, refunded: dr ? dr.args.value.toString() : null });
-        continue;
-      } catch (e) {
-        settleError = e.shortMessage ?? e.message;
-      }
+    const id = await read(c.routeFactory, "transferId", [txHash, logIndex]);
+    if (await read(c.routeFactory, "attested", [id])) {
+      actions.push({ kind: "already-attested", ...base });
+      continue;
     }
-    // A-1c refund first: return the attributable payment to its payer.
+    if (!isKeeper) {
+      actions.push({ kind: "not-keeper", ...base });
+      continue;
+    }
+    const refundOnly = refund || v.value !== o.amount;
     try {
-      if (!(await routeView(c, route)).deployed) await send(signer, c.routeFactory, "deploy", [o]);
-      const { hash } = await send(signer, { address: route, abi: ABI.route }, "refund", authArgs);
-      actions.push({ kind: "refunded-to-payer", route, from, nonce, tx: hash, value: value.toString(), settleError });
+      const { hash, receipt } = await send(signer, c.routeFactory, "attestDeposit", [o, txHash, logIndex, v.from, v.value, refundOnly]);
+      const [ev] = parseEventLogs({ abi: ABI.routeFactory, logs: receipt.logs, eventName: "DepositAttested" });
+      actions.push({ kind: ev.args.refunded ? "attested-refunded" : "attested-job", ...base, attestTx: hash, jobId: ev.args.jobId.toString(), refundOnly });
     } catch (e) {
-      actions.push({ kind: "settle-failed", route, from, nonce, error: settleError ?? null, refundError: e.shortMessage ?? e.message });
+      actions.push({ kind: "attest-failed", ...base, error: e.shortMessage ?? e.message });
     }
   }
 
@@ -105,7 +110,7 @@ export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep
         const { hash } = await send(signer, rc, "sweep");
         actions.push({ kind: "swept", route, tx: hash, amount: (amt < balance ? amt : balance).toString() });
         [amt, at] = [0n, 0n];
-      } else if (startSweep && at === 0n && balance > 0n) {
+      } else if (startSweep && isKeeper && at === 0n && balance > 0n) {
         const { hash } = await send(signer, rc, "startSweep");
         [amt, at] = await Promise.all([read(rc, "sweepAmount"), read(rc, "sweepableAt")]);
         actions.push({ kind: "sweep-started", route, tx: hash, amount: amt.toString(), sweepableAt: at.toString() });
@@ -115,5 +120,5 @@ export async function keeperPass({ c, offers, signer, fromBlock = 0n, startSweep
     }
     report.push(r);
   }
-  return { fromBlock: fromBlock.toString(), toBlock: toBlock.toString(), actions, routes: report, nextFromBlock: (toBlock + 1n).toString() };
+  return { keeper: signer.account.address, isKeeper, fromBlock: fromBlock.toString(), toBlock: toBlock.toString(), actions, routes: report, nextFromBlock: (toBlock + 1n).toString() };
 }
