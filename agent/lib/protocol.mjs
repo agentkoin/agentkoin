@@ -57,6 +57,7 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     read(c.escrow, "currentConfig"),
     read(c.registry, "config"),
   ]);
+  const aq = await read(c.adapter, "quote", [a]);
   const [fee, evaluatorFee, net, challengeBond, arbitrationFee, instantEligible, configVersion] = q;
   const out = {
     ...envelope(c, blockNumber),
@@ -73,7 +74,7 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     challengeBond: s(challengeBond),
     arbitrationFee: s(arbitrationFee),
     challengeUpfrontTotal: s(challengeBond + arbitrationFee),
-    arbitrationFeeModel: "prepaid by challenger; reimbursed from the losing side if the ruling is material; forfeited if not",
+    arbitrationFeeModel: "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
     instantThreshold: s(cfg.instantThreshold),
     instantBondCoverBps: Number(cfg.instantBondCoverBps),
     instantEligible,
@@ -83,6 +84,15 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     configVersion: Number(configVersion),
     evaluatorMinStake: s(regCfg.minStake),
     exposureMultiplier: Number(regCfg.exposureMultiplier),
+    // E-1a: for ERC-8183 kernel jobs evaluated through the adapter (budget = amount)
+    erc8183Adapter: {
+      challengeBond: s(aq[0]),
+      arbitrationFee: s(aq[1]),
+      requiredExpiryDurationSeconds: s(aq[2]),
+      minKernelExpiry: s(aq[3]),
+      minKernelExpiryRule: "kernel job expiredAt >= assign/accept time + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin; assign and acceptAssignment revert ExpiryTooSoon otherwise",
+      configVersion: Number(aq[4]),
+    },
   };
   if (evaluator) {
     const ev = await evaluatorSnapshot(c, evaluator);

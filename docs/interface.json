@@ -117,13 +117,13 @@
       "to": "Settled",
       "fn": "resolveStaleDispute",
       "by": "anyone",
-      "when": "arbitrationTimeout elapsed; settles per verdict, challenge bond returned; arbitration fee not recovered"
+      "when": "arbitrationTimeout elapsed; settles per verdict; challenge bond and held arbitration cost refunded to the challenger (E-17a)"
     }
   ],
   "fees": {
     "protocolFee": "feeBps of provider gross (to treasury); 0 on reject/refund",
     "evaluatorFee": "evaluatorFeeBps of provider gross (to evaluator) on settled Complete/Partial when the verdict stands; 0 on reject, overturn, instant release",
-    "arbitrationFee": "IArbitrator.arbitrationFee(arbitrable, amount); challenger prepays with the bond; on a material ruling reimbursed from the losing side (evaluator stake on verdict path, provider bond on instant path); forfeited otherwise"
+    "arbitrationFee": "IArbitrator.arbitrationCost(jobId, amount) quoted at challenge time (jobId 0 = prospective quote); challenger pays it with the bond; held by the escrow/adapter until the ruling (E-17a); paid to the arbitrator inside rule(); on a material ruling the losing side reimburses the challenger (evaluator stake on verdict path, provider bond on instant path); on a stale dispute refunded to the challenger"
   },
   "erc8183Adapter": {
     "contract": "ERC8183EvaluatorAdapter",
@@ -136,7 +136,8 @@
       "Disputed",
       "Executed",
       "KernelCallFailed",
-      "Withdrawn"
+      "Withdrawn",
+      "KernelEnded"
     ],
     "kernelStates": [
       "Open",
@@ -146,6 +147,23 @@
       "Rejected",
       "Expired"
     ],
+    "expiryBound": {
+      "rule": "kernel expiredAt >= now + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin at assign and at acceptAssignment (E-1a)",
+      "defaults": {
+        "evalWindow": 86400,
+        "challengeWindow": 86400,
+        "arbitrationTimeout": 604800,
+        "expiryMargin": 3600,
+        "requiredExpiryDuration": 781200
+      },
+      "views": [
+        "requiredExpiryDuration(uint32 version)",
+        "minKernelExpiry()",
+        "quote(uint256 budget) -> (challengeBond, arbitrationCost, requiredExpiry, minKernelExpiry, configVersion)"
+      ],
+      "lateSubmission": "if the submission is first observed when the bound no longer holds, ExpiryRisk(id, expiredAt, requiredExpiredAt) is emitted (flag only)",
+      "erc8183FundNote": "follows the ERC-8183 normative text fund(jobId, expectedBudget, optParams); the reference implementation differs, see ASSUMPTIONS E-1b"
+    },
     "mapping": "payoutBps >= completeThresholdBps -> kernel.complete, else kernel.reject (lossy: ERC-8183 has no partial outcome)",
     "transitions": [
       {
@@ -153,7 +171,7 @@
         "to": "Proposed",
         "fn": "assign",
         "by": "kernel client",
-        "when": "kernel.evaluator == adapter, kernel status Funded|Submitted, paymentToken == token, expiredAt >= now + minExpiryMargin, evaluator active"
+        "when": "kernel.evaluator == adapter, kernel status Funded|Submitted, paymentToken == token, expiredAt >= now + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin (see minKernelExpiry), evaluator active"
       },
       {
         "from": "Proposed",
@@ -166,7 +184,14 @@
         "to": "Active",
         "fn": "acceptAssignment",
         "by": "named evaluator",
-        "when": "locks exposure, pins slashBase = registry minStake"
+        "when": "expiry bound re-checked against the pinned config; locks exposure, pins slashBase = registry minStake"
+      },
+      {
+        "from": "Active",
+        "to": "KernelEnded",
+        "fn": "closeKernelEnded",
+        "by": "anyone",
+        "when": "no submission observed and kernel job no longer Funded|Submitted (e.g. claimRefund after expiry); exposure released, no slash"
       },
       {
         "from": "Active",
@@ -187,7 +212,7 @@
         "to": "Disputed",
         "fn": "challenge",
         "by": "kernel client|provider",
-        "when": "within challengeWindow; bond + arbitration fee"
+        "when": "within challengeWindow; bond + arbitrationCost held by the adapter until the ruling"
       },
       {
         "from": "Held",
@@ -208,7 +233,7 @@
         "to": "Executed",
         "fn": "resolveStaleDispute",
         "by": "anyone",
-        "when": "arbitrationTimeout elapsed"
+        "when": "arbitrationTimeout elapsed; bond and held arbitration cost refunded to the challenger"
       },
       {
         "from": "Executed",
@@ -231,6 +256,14 @@
         },
         "payTo": "EscrowDepositRouteFactory.routeFor(offer) (CREATE2, offer-bound)",
         "settle": "EscrowDepositRouteFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature) -> escrow job with client = from"
+      },
+      {
+        "scheme": "exact-sweep",
+        "note": "A-1a: token balance in a route beyond settled payments (strays, unsettled front-run deposits) can be swept to escrow.treasury() by anyone: startSweep() snapshots the balance, sweep() after sweepDelay (default 30d, factory-configurable) transfers min(snapshot, balance). Events SweepStarted, Swept."
+      },
+      {
+        "scheme": "exact-keeper",
+        "note": "A-1b: agent/scripts/keeper.mjs (local) watches EIP-3009 AuthorizationUsed/Transfer events to routes and calls factory.settle for authorizations submitted directly to the token. Production options: docs/SECURITY-NOTES.md"
       },
       {
         "scheme": "agentcoin-escrow",
@@ -580,11 +613,28 @@
       ],
       "events": [
         {
+          "name": "ArbitrationFeeEscrowed",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
+            "address indexed arbitrator",
+            "uint256 fee"
+          ]
+        },
+        {
           "name": "ArbitrationFeePaid",
           "inputs": [
             "uint256 indexed jobId",
             "address indexed challenger",
             "address indexed arbitrator",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "ArbitrationFeeRefunded",
+          "inputs": [
+            "uint256 indexed jobId",
+            "address indexed challenger",
             "uint256 fee"
           ]
         },
@@ -1314,6 +1364,14 @@
           ]
         },
         {
+          "name": "closeKernelEnded",
+          "stateMutability": "nonpayable",
+          "inputs": [
+            "uint256 id"
+          ],
+          "outputs": []
+        },
+        {
           "name": "config",
           "stateMutability": "view",
           "inputs": [
@@ -1387,6 +1445,14 @@
           ]
         },
         {
+          "name": "minKernelExpiry",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
           "name": "noteSubmission",
           "stateMutability": "nonpayable",
           "inputs": [
@@ -1411,6 +1477,20 @@
           ]
         },
         {
+          "name": "quote",
+          "stateMutability": "view",
+          "inputs": [
+            "uint256 budget"
+          ],
+          "outputs": [
+            "uint256 challengeBond_",
+            "uint256 arbitrationCost_",
+            "uint256 requiredExpiry_",
+            "uint256 minKernelExpiry_",
+            "uint32 configVersion"
+          ]
+        },
+        {
           "name": "registry",
           "stateMutability": "view",
           "inputs": [],
@@ -1423,6 +1503,16 @@
           "stateMutability": "nonpayable",
           "inputs": [],
           "outputs": []
+        },
+        {
+          "name": "requiredExpiryDuration",
+          "stateMutability": "view",
+          "inputs": [
+            "uint32 version"
+          ],
+          "outputs": [
+            "uint256"
+          ]
         },
         {
           "name": "resolveStaleDispute",
@@ -1518,6 +1608,31 @@
       ],
       "events": [
         {
+          "name": "ArbitrationFeeEscrowed",
+          "inputs": [
+            "uint256 indexed id",
+            "address indexed challenger",
+            "address indexed arbitrator",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "ArbitrationFeePaid",
+          "inputs": [
+            "uint256 indexed id",
+            "address indexed arbitrator",
+            "uint256 fee"
+          ]
+        },
+        {
+          "name": "ArbitrationFeeRefunded",
+          "inputs": [
+            "uint256 indexed id",
+            "address indexed challenger",
+            "uint256 fee"
+          ]
+        },
+        {
           "name": "ArbitrationFeeReimbursed",
           "inputs": [
             "uint256 indexed id",
@@ -1602,6 +1717,14 @@
           ]
         },
         {
+          "name": "ExpiryRisk",
+          "inputs": [
+            "uint256 indexed id",
+            "uint256 expiredAt",
+            "uint256 requiredExpiredAt"
+          ]
+        },
+        {
           "name": "KernelCallFailed",
           "inputs": [
             "uint256 indexed id",
@@ -1617,6 +1740,13 @@
             "address indexed kernel",
             "uint256 indexed kernelJobId",
             "bool completed"
+          ]
+        },
+        {
+          "name": "KernelJobEnded",
+          "inputs": [
+            "uint256 indexed id",
+            "uint8 kernelStatus"
           ]
         },
         {
@@ -1758,6 +1888,14 @@
           ]
         },
         {
+          "name": "sweepDelay",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint64"
+          ]
+        },
+        {
           "name": "token",
           "stateMutability": "view",
           "inputs": [],
@@ -1779,7 +1917,9 @@
           ]
         }
       ],
-      "errors": []
+      "errors": [
+        "InvalidSweepDelay()"
+      ]
     },
     "EscrowDepositRoute": {
       "functions": [
@@ -1874,6 +2014,36 @@
           ]
         },
         {
+          "name": "startSweep",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": []
+        },
+        {
+          "name": "sweep",
+          "stateMutability": "nonpayable",
+          "inputs": [],
+          "outputs": [
+            "uint256 amount"
+          ]
+        },
+        {
+          "name": "sweepAmount",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint256"
+          ]
+        },
+        {
+          "name": "sweepableAt",
+          "stateMutability": "view",
+          "inputs": [],
+          "outputs": [
+            "uint64"
+          ]
+        },
+        {
           "name": "token",
           "stateMutability": "view",
           "inputs": [],
@@ -1899,6 +2069,22 @@
             "uint256 indexed jobId",
             "bool viaFrontRun"
           ]
+        },
+        {
+          "name": "SweepStarted",
+          "inputs": [
+            "address indexed caller",
+            "uint256 amount",
+            "uint64 sweepableAt"
+          ]
+        },
+        {
+          "name": "Swept",
+          "inputs": [
+            "address indexed caller",
+            "address indexed treasury",
+            "uint256 amount"
+          ]
         }
       ],
       "errors": [
@@ -1906,8 +2092,12 @@
         "AuthorizationNotUsed()",
         "InsufficientRouteBalance()",
         "InvalidSignature()",
+        "NothingToSweep()",
         "ReentrancyGuardReentrantCall()",
         "SafeERC20FailedOperation(address)",
+        "SweepDelayNotElapsed(uint64)",
+        "SweepNotStarted()",
+        "SweepPending(uint64)",
         "WrongValue(uint256,uint256)"
       ]
     },
@@ -2459,15 +2649,16 @@
     "IArbitrator": {
       "functions": [
         {
-          "name": "arbitrationFee",
+          "name": "arbitrationCost",
           "stateMutability": "view",
           "inputs": [
-            "address arbitrable",
+            "uint256 jobId",
             "uint256 amount"
           ],
           "outputs": [
             "uint256"
-          ]
+          ],
+          "note": "quote; jobId 0 = prospective job"
         },
         {
           "name": "requestRuling",
@@ -2480,7 +2671,7 @@
           "outputs": [
             "uint256 disputeId"
           ],
-          "note": "caller transfers arbitrationFee to the arbitrator before calling"
+          "note": "no payment with the request; the arbitrable holds the cost and transfers it inside rule() (E-17a). Prepay-style arbitrators (Kleros, UMA) need an adapter that fronts the cost (future work, ASSUMPTIONS E-17c)"
         }
       ]
     },

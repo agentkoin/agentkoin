@@ -10,14 +10,22 @@
 //  D.  ERC-8183 adapter: an external kernel mock names the adapter as evaluator -> staked evaluator assigned and
 //      accepts -> provider submits on the kernel -> verdict held through the challenge window -> finalize ->
 //      adapter calls kernel.complete -> kernel job Completed, provider paid by the kernel
+//  D1. E-1a min-expiry refusal: a kernel job expiring before the quoted minKernelExpiry -> assign reverts ExpiryTooSoon
+//  F.  A-1b keeper: the buyer's EIP-3009 authorization is submitted straight to the token (no facilitator);
+//      agent/scripts/keeper.mjs logic finds it and calls factory.settle -> escrow job opens, client = payer
+//  G.  A-1a sweep: stray USDC sent to a route -> startSweep -> (30d) -> sweep to the escrow treasury
+//  E.  E-17a stale dispute: client challenges, arbitrator never rules, arbitrationTimeout passes ->
+//      resolveStaleDispute -> verdict executes, bond + held arbitration fee refunded to the challenger
 import { keccak256, toBytes, parseEventLogs, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { randomBytes } from "node:crypto";
 import { connectMcp, call } from "../mcp/client-smoke.mjs";
 import { contracts, wallet, send, read, increaseTime, fmt6, publicClient } from "../lib/chain.mjs";
-import { ANVIL_KEYS, PUBLIC_BASE_URL, ADAPTER_STATES, KERNEL_STATES, LOCAL_CHAIN_ID } from "../lib/config.mjs";
+import { ANVIL_KEYS, PUBLIC_BASE_URL, ADAPTER_STATES, KERNEL_STATES, LOCAL_CHAIN_ID, ABI } from "../lib/config.mjs";
 import { jcs, omit } from "../lib/canonical.mjs";
 import { readFileSync } from "node:fs";
+import { keeperPass } from "../lib/keeper.mjs";
+import { offer as x402Offer } from "../x402/server.mjs";
 
 const c = contracts();
 const W = { client: wallet(ANVIL_KEYS.client), provider: wallet(ANVIL_KEYS.provider), evaluator: wallet(ANVIL_KEYS.evaluator), deployer: wallet(ANVIL_KEYS.deployer) };
@@ -181,8 +189,11 @@ log(`  provider received ${fmt6((await bal(A.provider)) - pC1)} USDC (net payout
 log("\nD. ERC-8183 adapter: external kernel names the adapter as evaluator");
 const acfg = await read(c.adapter, "currentConfig");
 const BUDGET = 50_000_000n;
-const t0 = (await publicClient.getBlock()).timestamp;
-const expiredAt = t0 + BigInt(acfg.minExpiryMargin) + 86400n;
+// E-1a: the quote states the earliest kernel expiry the adapter accepts right now
+const qD = await call(mcp, "quote", { amount: BUDGET.toString() });
+log(`  adapter quote: requiredExpiryDuration ${qD.erc8183Adapter.requiredExpiryDurationSeconds}s minKernelExpiry ${qD.erc8183Adapter.minKernelExpiry} challengeBond ${qD.erc8183Adapter.challengeBond} arbitrationFee ${qD.erc8183Adapter.arbitrationFee}`);
+expect("requiredExpiryDuration == eval + challenge + arbitrationTimeout + margin", qD.erc8183Adapter.requiredExpiryDurationSeconds, String(acfg.evalWindow + acfg.challengeWindow + acfg.arbitrationTimeout + acfg.expiryMargin));
+const expiredAt = BigInt(qD.erc8183Adapter.minKernelExpiry) + 600n; // small slack for blocks mined before assign/accept
 const kc = await send(W.client, c.kernel, "createJob", [A.provider, c.adapter.address, expiredAt, "demo job D: JSON summary of input", "0x0000000000000000000000000000000000000000"]);
 const kjId = parseEventLogs({ abi: c.kernel.abi, logs: kc.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
 await send(W.client, c.kernel, "setBudget", [kjId, BUDGET, "0x"]);
@@ -214,6 +225,95 @@ expect("provider paid by kernel (USDC)", fmt6((await bal(A.provider)) - pD0), fm
 expect("kernel evaluator fee forwarded to staked evaluator (USDC)", fmt6((await bal(A.evaluator)) - eD0), fmt6(kEv));
 expect("kernel platform fee to kernel treasury (USDC)", fmt6((await bal(treasury)) - tD0), fmt6(kFee));
 expect("evaluator exposure released", (await read(c.registry, "evaluatorInfo", [A.evaluator])).exposure, 0);
+
+// ---------------- D1. E-1a min-expiry refusal ----------------
+log("\nD1. E-1a: adapter refuses a kernel job that expires before the windows can finish");
+const qD1 = await call(mcp, "quote", { amount: "1000000" });
+const shortExpiry = BigInt(qD1.erc8183Adapter.minKernelExpiry) - 3600n;
+const kc1 = await send(W.client, c.kernel, "createJob", [A.provider, c.adapter.address, shortExpiry, "demo job D1", "0x0000000000000000000000000000000000000000"]);
+const kj1 = parseEventLogs({ abi: c.kernel.abi, logs: kc1.receipt.logs, eventName: "JobCreated" })[0].args.jobId;
+await send(W.client, c.kernel, "setBudget", [kj1, 1_000_000n, "0x"]);
+await send(W.client, c.usdc, "approve", [c.kernel.address, 1_000_000n]);
+await send(W.client, c.kernel, "fund", [kj1, 1_000_000n, "0x"]);
+let refusal = "";
+try { await send(W.client, c.adapter, "assign", [c.kernel.address, kj1, A.evaluator]); } catch (e) { refusal = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+log(`  kernel job ${kj1} expiredAt ${shortExpiry} < minKernelExpiry ${qD1.erc8183Adapter.minKernelExpiry}; assign -> ${refusal}`);
+expect("assign below min kernel expiry refused", /ExpiryTooSoon/.test(refusal), true);
+
+// ---------------- F. A-1b keeper settles an authorization submitted directly to the token ----------------
+log("\nF. A-1b keeper: authorization submitted to the token directly, keeper calls settle");
+const o = x402Offer();
+const route = await read(c.routeFactory, "routeFor", [o]);
+const nowF = (await publicClient.getBlock()).timestamp;
+const authF = { from: A.client, to: route, value: o.amount, validAfter: 0n, validBefore: nowF + 3600n, nonce: toHex(randomBytes(32)) };
+const sigF = await clientAcct.signTypedData({
+  domain: { name: ex.extra.name, version: ex.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: ex.asset },
+  types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] },
+  primaryType: "TransferWithAuthorization",
+  message: authF,
+});
+const fromBlockF = await publicClient.getBlockNumber();
+const jobsBeforeF = await read(c.escrow, "jobCount");
+const direct = await send(W.deployer, c.usdc, "transferWithAuthorization", [authF.from, authF.to, authF.value, authF.validAfter, authF.validBefore, authF.nonce, sigF]);
+log(`  direct token transferWithAuthorization tx ${direct.hash}: route balance ${fmt6(await bal(route))} USDC, no job opened`);
+expect("no escrow job opened by the direct transfer", await read(c.escrow, "jobCount"), jobsBeforeF);
+const kp = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockF });
+const settledAct = kp.actions.find((a) => a.kind === "settled");
+log(`  keeper actions: ${kp.actions.map((a) => `${a.kind}${a.jobId ? ` job ${a.jobId}` : ""}${a.tx ? ` tx ${a.tx}` : ""}`).join("; ")}`);
+expect("keeper settled the front-run authorization", !!settledAct && settledAct.frontRun, true);
+const jF = await call(mcp, "get_job_status", { jobId: settledAct.jobId });
+expect("keeper-opened job client == payer", jF.client, A.client);
+expect("keeper-opened job state", jF.state, "Funded");
+expect("route balance after keeper settle", await bal(route), 0);
+expect("route.settled(from, nonce)", await read({ address: route, abi: ABI.route }, "settled", [A.client, authF.nonce]), true);
+const kp2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: fromBlockF });
+expect("second keeper pass is a no-op", kp2.actions.map((a) => a.kind).join(","), "already-settled");
+
+// ---------------- G. A-1a sweep (start) ----------------
+log("\nG. A-1a sweep: stray USDC in a route goes to the treasury after the delay");
+await send(W.client, c.usdc, "transfer", [route, 1_000_000n]);
+const kpG = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: await publicClient.getBlockNumber(), startSweep: true });
+const started = kpG.actions.find((a) => a.kind === "sweep-started");
+log(`  stray 1 USDC -> route ${route}; startSweep tx ${started?.tx} amount ${started?.amount} sweepableAt ${started?.sweepableAt}`);
+expect("sweep started for the stray amount", started?.amount, "1000000");
+let tooEarly = "";
+try { await send(W.deployer, { address: route, abi: ABI.route }, "sweep"); } catch (e) { tooEarly = e.cause?.data?.errorName ?? e.shortMessage ?? e.message; }
+expect("sweep before delay reverts", /SweepDelayNotElapsed/.test(tooEarly), true);
+
+// ---------------- E. E-17a stale dispute: fee refunded ----------------
+log("\nE. E-17a stale dispute: arbitrator never rules -> bond + arbitration fee refunded to challenger");
+const je = await openJobAsClient({ provider: A.provider, evaluator: A.evaluator, amount: "10000000", deadlineSeconds: 3600, spec: "demo job E" });
+await send(W.provider, c.escrow, "submit", [BigInt(je.jobId), keccak256(toBytes("deliverable E"))]);
+await send(W.evaluator, c.escrow, "verdict", [BigInt(je.jobId), 1, 10000, keccak256(toBytes("complete"))]);
+const qE = await call(mcp, "quote", { amount: "10000000" });
+await send(W.client, c.usdc, "approve", [c.escrow.address, BigInt(qE.challengeUpfrontTotal)]);
+const cEpre = await bal(A.client);
+const chE = await send(W.client, c.escrow, "challenge", [BigInt(je.jobId), keccak256(toBytes("client disputes"))]);
+const cE0 = await bal(A.client);
+expect("challenger paid bond + arbitration fee (USDC)", fmt6(cEpre - cE0), fmt6(BigInt(qE.challengeUpfrontTotal)));
+const escE = parseEventLogs({ abi: c.escrow.abi, logs: chE.receipt.logs, eventName: "ArbitrationFeeEscrowed" });
+expect("arbitration fee held by escrow at challenge (ArbitrationFeeEscrowed)", escE.length === 1 && escE[0].args.fee === BigInt(qE.arbitrationFee), true);
+const arbBalE = await bal(c.arbitrator.address);
+const pE0 = await bal(A.provider);
+const waitE = Math.max(Number(cfg.arbitrationTimeout), Number(await read(c.routeFactory, "sweepDelay"))) + 1;
+await increaseTime(waitE);
+log(`  advanced ${waitE}s (arbitrationTimeout ${cfg.arbitrationTimeout}s, sweepDelay ${await read(c.routeFactory, "sweepDelay")}s)`);
+const rs = await send(W.deployer, c.escrow, "resolveStaleDispute", [BigInt(je.jobId)]);
+const refundEv = parseEventLogs({ abi: c.escrow.abi, logs: rs.receipt.logs, eventName: "ArbitrationFeeRefunded" });
+log(`  resolveStaleDispute tx ${rs.hash}`);
+expect("job E state", (await call(mcp, "get_job_status", { jobId: je.jobId })).state, "Settled");
+expect("challenger refunded bond + arbitration fee (USDC)", fmt6((await bal(A.client)) - cE0), fmt6(BigInt(qE.challengeUpfrontTotal)));
+expect("ArbitrationFeeRefunded event", refundEv.length, 1);
+expect("arbitrator received nothing", (await bal(c.arbitrator.address)) - arbBalE, 0);
+expect("verdict executed: provider paid net (USDC)", fmt6((await bal(A.provider)) - pE0), fmt6(BigInt(qE.providerNetAtFullPayout)));
+
+// ---------------- G. A-1a sweep (finish) ----------------
+const tG0 = await bal(treasury);
+const kpG2 = await keeperPass({ c, offers: [o], signer: W.deployer, fromBlock: await publicClient.getBlockNumber(), sweep: true });
+const swept = kpG2.actions.find((a) => a.kind === "swept");
+log(`  G. sweep tx ${swept?.tx} amount ${swept?.amount}`);
+expect("treasury received the swept stray (USDC)", fmt6((await bal(treasury)) - tG0), "1.000000");
+expect("route balance after sweep", await bal(route), 0);
 
 // ---------------- reputation + verification ----------------
 log("\nReputation (get_evaluator_reputation)");

@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+// LOCAL ONLY keeper CLI (A-1b). Usage:
+//   node scripts/keeper.mjs [--once] [--interval-ms 2000] [--from-block N] [--offers offers.json] [--start-sweep] [--sweep]
+// Default offer set = the x402 demo offer (agent/x402/server.mjs). Uses an Anvil dev key for gas.
+import { readFileSync } from "node:fs";
+import { contracts, wallet, assertChain } from "../lib/chain.mjs";
+import { ANVIL_KEYS } from "../lib/config.mjs";
+import { keeperPass } from "../lib/keeper.mjs";
+import { offer } from "../x402/server.mjs";
+
+const argv = process.argv.slice(2);
+const flag = (n) => argv.includes(n);
+const opt = (n, d) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : d);
+
+await assertChain();
+const c = contracts();
+const signer = wallet(process.env.AGENTCOIN_KEEPER_KEY ?? ANVIL_KEYS.deployer);
+const offers = flag("--offers")
+  ? JSON.parse(readFileSync(opt("--offers"), "utf8")).map((o) => ({ ...o, amount: BigInt(o.amount), deadlineSeconds: BigInt(o.deadlineSeconds) }))
+  : [offer()];
+let fromBlock = BigInt(opt("--from-block", c.d.deployBlock ?? 0));
+const intervalMs = Number(opt("--interval-ms", 2000));
+const ser = (x) => JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+
+do {
+  const out = await keeperPass({ c, offers, signer, fromBlock, startSweep: flag("--start-sweep"), sweep: flag("--sweep") });
+  console.log(ser(out));
+  fromBlock = BigInt(out.nextFromBlock);
+  if (flag("--once")) break;
+  await new Promise((r) => setTimeout(r, intervalMs));
+} while (true);

@@ -36,9 +36,10 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
   const [adapterCfgVersion, adapterCfg, arbFee, slasherTimelock] = await Promise.all([
     read(c.adapter, "currentConfigVersion"),
     read(c.adapter, "currentConfig"),
-    read(c.arbitrator, "arbitrationFee", [c.escrow.address, 0n]),
+    read(c.arbitrator, "arbitrationCost", [0n, 0n]),
     read(c.registry, "slasherTimelock"),
   ]);
+  const adapterRequired = await read(c.adapter, "requiredExpiryDuration", [adapterCfgVersion]);
   const [cfgVersion, escrowCfg, regCfg, treasury, arbitrator] = await Promise.all([
     read(c.escrow, "currentConfigVersion"),
     read(c.escrow, "currentConfig"),
@@ -85,11 +86,11 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       evaluatorFeeBps: Number(escrowCfg.evaluatorFeeBps),
       evaluatorFeeChargedOn: "provider gross on settled Complete/Partial when the verdict stands",
       arbitrationFee: arbFee.toString(),
-      arbitrationFeeModel: "challenger prepays; losing side reimburses on a material ruling",
+      arbitrationFeeModel: "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
       buyerBond: "none",
     },
     escrowConfig: { version: Number(cfgVersion), ...configToJson(escrowCfg) },
-    adapterConfig: { version: Number(adapterCfgVersion), ...configToJson(adapterCfg) },
+    adapterConfig: { version: Number(adapterCfgVersion), ...configToJson(adapterCfg), requiredExpiryDuration: adapterRequired.toString() },
     registryConfig: { ...configToJson(regCfg), slasherTimelockSeconds: slasherTimelock.toString() },
     evaluators: evs,
     sla: { quoteP95Ms: null, note: "not measured" },

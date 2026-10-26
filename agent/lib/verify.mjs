@@ -91,8 +91,8 @@ export async function verifyDocument(doc, opts = {}) {
       checks.push({ check: `adapterConfig v${doc.adapterConfig.version}`, pass: am.length === 0, detail: am.length ? `mismatch: ${am.join(",")}` : "matches chain" });
     }
     if (doc.fees.arbitrationFee !== undefined) {
-      const fee = await publicClient.readContract({ ...c.arbitrator, address: doc.contracts.arbitrator.address, functionName: "arbitrationFee", args: [doc.contracts.escrow.address, 0n] }).catch(() => null);
-      checks.push({ check: "fees.arbitrationFee == arbitrator.arbitrationFee (at latest)", pass: fee !== null && String(fee) === String(doc.fees.arbitrationFee), detail: `chain ${fee}` });
+      const fee = await publicClient.readContract({ ...c.arbitrator, address: doc.contracts.arbitrator.address, functionName: "arbitrationCost", args: [0n, 0n] }).catch(() => null);
+      checks.push({ check: "fees.arbitrationFee == arbitrator.arbitrationCost(0, 0) (at latest)", pass: fee !== null && String(fee) === String(doc.fees.arbitrationFee), detail: `chain ${fee}` });
     }
     const [, , idAddr] = doc.agent.agentRegistry.split(":");
     const owner = await publicClient.readContract({ ...c.identity, address: idAddr, functionName: "ownerOf", args: [BigInt(doc.agent.agentId)] }).catch(() => null);

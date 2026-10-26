@@ -27,7 +27,7 @@ export const TOOLS = [
     config: {
       title: "Quote escrow terms",
       description:
-        "Returns protocol fee, evaluator fee, provider net, challenge bond, arbitration fee, instant-release eligibility, windows and config version for an escrow amount; optionally evaluator stake and exposure capacity. Read-only.",
+        "Returns protocol fee, evaluator fee, provider net, challenge bond, arbitration fee, instant-release eligibility, windows and config version for an escrow amount, plus ERC-8183 adapter bond, arbitration cost and minimum kernel expiry; optionally evaluator stake and capacity. Read-only.",
       inputSchema: { amount: usdc, providerBond: usdc.optional(), evaluator: address.optional() },
       outputSchema: {
         ...env,
@@ -54,6 +54,14 @@ export const TOOLS = [
         challengeWindowSeconds: z.number().int(),
         configVersion: z.number().int(),
         evaluatorMinStake: usdc,
+        erc8183Adapter: z.object({
+          challengeBond: usdc,
+          arbitrationFee: usdc,
+          requiredExpiryDurationSeconds: usdc.describe("evalWindow + challengeWindow + arbitrationTimeout + expiryMargin"),
+          minKernelExpiry: usdc.describe("unix seconds; a kernel job must expire at or after this to be assignable now"),
+          minKernelExpiryRule: z.string(),
+          configVersion: z.number().int(),
+        }),
         evaluator: z.looseObject({ address, active: z.boolean(), stake: usdc, availableExposure: usdc }).optional(),
         evaluatorCanTakeAmount: z.boolean().optional(),
       },
