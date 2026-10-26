@@ -41,7 +41,7 @@ contract EscrowInvariantTest is Test {
             admin
         );
         require(registry.isSlasher(address(escrow)), "slasher");
-        factory = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        factory = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         handler = new EscrowHandler(usdc, escrow, registry, arb, factory, admin);
         targetContract(address(handler));
     }

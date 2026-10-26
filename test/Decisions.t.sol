@@ -269,7 +269,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_StandardExactPayment_OpensEscrowJob() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         assertEq(payTo.code.length, 0); // counterfactual
@@ -298,7 +298,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_OfferBoundIntoAddress() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         EscrowDepositRouteFactory.Offer memory o2 = _offer();
         o2.provider = outsider;
@@ -317,7 +317,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_FrontRunDirectTransfer_StillOpensJob() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         address payTo = f.routeFor(o);
         (address payer, uint256 pk) = makeAddrAndKey("payer");
@@ -334,7 +334,7 @@ contract DecisionsTest is BaseTest {
     }
 
     function test_A1_Route_FrontRun_RefundsIfJobCannotOpen() public {
-        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        EscrowDepositRouteFactory f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
         EscrowDepositRouteFactory.Offer memory o = _offer();
         o.evaluator = evaluator2; // not staked => createAndFundFor reverts
         address payTo = f.routeFor(o);

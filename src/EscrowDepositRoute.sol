@@ -20,12 +20,9 @@ interface IEIP3009 {
     function DOMAIN_SEPARATOR() external view returns (bytes32);
 }
 
-interface IJobEscrowTreasury {
-    function treasury() external view returns (address);
-}
-
 interface IRouteFactory {
     function sweepDelay() external view returns (uint64);
+    function sweepTo() external view returns (address);
 }
 
 interface IJobEscrowFor {
@@ -48,11 +45,17 @@ interface IJobEscrowFor {
 /// @dev If someone submits the authorization directly to the token (front-run), the funds still
 ///      land here; settle() then verifies the same signature locally and opens the job from the
 ///      route's balance, or refunds the authorizer if the job cannot be opened.
-///      Sweep (A-1a): a settled payment never stays here (the escrow pulls it in the same call), so
-///      any balance is unsettled: a stray transfer, or a front-run authorization nobody settled yet.
-///      Anyone may startSweep() to snapshot that balance; after the factory's sweepDelay (default
-///      30d) anyone may sweep() up to the snapshot to the escrow treasury. A front-run payer can
-///      still settle() during the delay. Funds that arrive after the snapshot need a new sweep.
+///      Sweep (A-1a) with refund first (A-1c): a settled payment never stays here (the escrow pulls
+///      it in the same call), so any balance is unsettled: a stray transfer, or a front-run
+///      authorization nobody settled yet. Attributable funds (an executed authorization to this
+///      route whose signature is presented) can always go back to the payer via refund(), or into a
+///      job via settle(). Anyone may startSweep() to snapshot the balance; every attributable amount
+///      that leaves during the delay (settle or refund) is deducted from the snapshot, so funds that
+///      arrive after the snapshot are never swept by it. After sweepDelay (default 30d) anyone may
+///      sweep() what is left of the snapshot to `sweepTo`, an address fixed when the route is created
+///      (A-1d). Limit: the route has no on-chain record of which authorizations paid it, so an
+///      attributable payment included in a snapshot and never presented during the delay is swept;
+///      the keeper (agent/scripts/keeper.mjs) presents and refunds such payments before it sweeps.
 contract EscrowDepositRoute is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -68,6 +71,8 @@ contract EscrowDepositRoute is ReentrancyGuard {
     uint256 public immutable amount;
     uint64 public immutable deadlineSeconds;
     bytes32 public immutable specHash;
+    /// @notice Sweep destination, fixed at route creation (A-1d).
+    address public immutable sweepTo;
 
     /// @notice authorizer => nonce => settled by this route
     mapping(address => mapping(bytes32 => bool)) public settled;
@@ -78,7 +83,7 @@ contract EscrowDepositRoute is ReentrancyGuard {
     event DepositSettled(address indexed from, bytes32 indexed nonce, uint256 indexed jobId, bool viaFrontRun);
     event DepositRefunded(address indexed from, bytes32 indexed nonce, uint256 amount);
     event SweepStarted(address indexed caller, uint256 amount, uint64 sweepableAt);
-    event Swept(address indexed caller, address indexed treasury, uint256 amount);
+    event Swept(address indexed caller, address indexed sweepTo, uint256 amount);
 
     error WrongValue(uint256 value, uint256 expected);
     error AlreadySettled();
@@ -107,6 +112,9 @@ contract EscrowDepositRoute is ReentrancyGuard {
         amount = amount_;
         deadlineSeconds = deadlineSeconds_;
         specHash = specHash_;
+        address st = IRouteFactory(msg.sender).sweepTo();
+        require(st != address(0), "sweepTo");
+        sweepTo = st;
         token_.forceApprove(escrow_, type(uint256).max);
     }
 
@@ -139,6 +147,7 @@ contract EscrowDepositRoute is ReentrancyGuard {
             bytes32 digest = keccak256(abi.encodePacked("\x19\x01", t.DOMAIN_SEPARATOR(), structHash));
             if (!SignatureChecker.isValidSignatureNow(from, digest, signature)) revert InvalidSignature();
             if (token.balanceOf(address(this)) < value) revert InsufficientRouteBalance();
+            _attributedOut(value);
             try IJobEscrowFor(escrow)
                 .createAndFundFor(
                     from, provider, evaluator, amount, uint64(block.timestamp) + deadlineSeconds, specHash
@@ -152,6 +161,32 @@ contract EscrowDepositRoute is ReentrancyGuard {
                 emit DepositRefunded(from, nonce, value);
             }
         }
+    }
+
+    /// @notice Anyone (normally the keeper or the payer): return an executed but unsettled
+    ///         authorization's funds to the payer (A-1c). Accepts any value, so a front-run payment
+    ///         with the wrong amount (which settle() rejects) is attributable too.
+    function refund(
+        address from,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        bytes calldata signature
+    ) external nonReentrant {
+        if (settled[from][nonce]) revert AlreadySettled();
+        IEIP3009 t = IEIP3009(address(token));
+        if (!t.authorizationState(from, nonce)) revert AuthorizationNotUsed();
+        bytes32 structHash = keccak256(
+            abi.encode(TRANSFER_WITH_AUTHORIZATION_TYPEHASH, from, address(this), value, validAfter, validBefore, nonce)
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", t.DOMAIN_SEPARATOR(), structHash));
+        if (!SignatureChecker.isValidSignatureNow(from, digest, signature)) revert InvalidSignature();
+        if (token.balanceOf(address(this)) < value) revert InsufficientRouteBalance();
+        settled[from][nonce] = true;
+        _attributedOut(value);
+        token.safeTransfer(from, value);
+        emit DepositRefunded(from, nonce, value);
     }
 
     /// @notice Anyone: start the sweep clock for the route's current (unsettled) balance.
@@ -174,9 +209,17 @@ contract EscrowDepositRoute is ReentrancyGuard {
         amount = sweepAmount < bal ? sweepAmount : bal;
         sweepAmount = 0;
         sweepableAt = 0;
-        address t = IJobEscrowTreasury(escrow).treasury();
-        if (amount > 0) token.safeTransfer(t, amount);
-        emit Swept(msg.sender, t, amount);
+        if (amount > 0) token.safeTransfer(sweepTo, amount);
+        emit Swept(msg.sender, sweepTo, amount);
+    }
+
+    /// @dev A-1c: attributable funds leaving during a pending sweep are deducted from its snapshot.
+    ///      Conservative: an attributable deposit that arrived after the snapshot is deducted too,
+    ///      which can only shrink the sweep (start a new one later), never take a payer's funds.
+    function _attributedOut(uint256 value) internal {
+        if (sweepableAt == 0) return;
+        uint256 a = sweepAmount;
+        sweepAmount = a > value ? a - value : 0;
     }
 
     function _open(address from) internal returns (uint256) {
@@ -201,6 +244,8 @@ contract EscrowDepositRouteFactory {
     address public immutable escrow;
     /// @notice Seconds between startSweep() and sweep() on every route of this factory (A-1a).
     uint64 public immutable sweepDelay;
+    /// @notice Sweep destination copied into every route at creation (A-1d). Immutable.
+    address public immutable sweepTo;
 
     event RouteDeployed(
         address indexed route,
@@ -212,12 +257,15 @@ contract EscrowDepositRouteFactory {
     );
 
     error InvalidSweepDelay();
+    error InvalidSweepTo();
 
-    constructor(IERC20 token_, address escrow_, uint64 sweepDelay_) {
+    constructor(IERC20 token_, address escrow_, uint64 sweepDelay_, address sweepTo_) {
         if (sweepDelay_ == 0) revert InvalidSweepDelay();
+        if (sweepTo_ == address(0)) revert InvalidSweepTo();
         token = token_;
         escrow = escrow_;
         sweepDelay = sweepDelay_;
+        sweepTo = sweepTo_;
     }
 
     function routeFor(Offer calldata o) public view returns (address) {

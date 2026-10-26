@@ -60,7 +60,7 @@ contract DeployLocal is Script {
         if (address(escrow) != slashers[0] || address(adapter) != slashers[1]) revert PredictionMismatch();
         identity = new MockIdentityRegistry();
         kernel = new MockERC8183Kernel(IERC20(address(usdc)), treasury, KERNEL_PLATFORM_FEE_BP, KERNEL_EVALUATOR_FEE_BP);
-        routes = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), sweepDelay);
+        routes = new EscrowDepositRouteFactory(IERC20(address(usdc)), address(escrow), sweepDelay, treasury);
         vm.stopBroadcast();
         _write(treasury);
     }

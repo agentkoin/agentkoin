@@ -22,8 +22,11 @@ import {IERC8183} from "./interfaces/IERC8183.sol";
 ///      control. Adapter jobs therefore use their own shorter windows (defaults eval 24h,
 ///      challenge 24h, arbitration timeout 7d) and assign()/acceptAssignment() refuse a kernel job
 ///      whose expiredAt < now + evalWindow + challengeWindow + arbitrationTimeout + expiryMargin
-///      (default margin 1h). If submission is noticed so late that the same bound no longer holds,
-///      ExpiryRisk is emitted (flag only). A kernel call after expiry fails into KernelCallFailed.
+///      (default margin 1h). E-1c: the same bound is checked when the adapter first observes the
+///      submission; if the kernel job no longer has that much time left, no eval window starts:
+///      the job moves to ExpiryRefused, exposure is released without a slash, ExpiryRisk is emitted
+///      and the kernel job is left to the kernel's own refund path (claimRefund after expiredAt).
+///      A kernel call that still fails (e.g. a non-conforming kernel) ends in KernelCallFailed.
 contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -41,7 +44,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         Executed, // kernel complete()/reject() succeeded
         KernelCallFailed, // kernel call reverted (e.g. kernel already expired/refunded); stake side settled
         Withdrawn, // client withdrew a Proposed assignment
-        KernelEnded // kernel job ended outside the adapter (e.g. claimRefund) before a submission was seen; exposure released
+        KernelEnded, // kernel job ended outside the adapter (e.g. claimRefund) before a submission was seen (E-1d)
+        ExpiryRefused // E-1c: submission observed with too little kernel time left; no eval window, exposure released
     }
 
     struct Config {
@@ -135,9 +139,10 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     event KernelExecuted(uint256 indexed id, address indexed kernel, uint256 indexed kernelJobId, bool completed);
     event KernelCallFailed(uint256 indexed id, address indexed kernel, uint256 indexed kernelJobId, bool completed);
     event EvaluatorFeeForwarded(uint256 indexed id, address indexed evaluator, uint256 amount);
-    /// @notice Flag: kernel expiredAt is earlier than the latest time this job may still need the
-    ///         kernel (submittedAt + eval + challenge + arbitrationTimeout + margin). E-1a.
     event KernelJobEnded(uint256 indexed id, uint8 kernelStatus);
+    /// @notice E-1c: the submission was observed when the kernel job had less time left than
+    ///         eval + challenge + arbitrationTimeout + margin. Always paired with state ExpiryRefused
+    ///         (no eval window, exposure released, no slash); the kernel's refund path applies.
     event ExpiryRisk(uint256 indexed id, uint256 expiredAt, uint256 requiredExpiredAt);
     event ArbitrationFeeEscrowed(
         uint256 indexed id, address indexed challenger, address indexed arbitrator, uint256 fee
@@ -267,6 +272,9 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (msg.sender != j.evaluator) revert Unauthorized();
         if (j.state != State.Proposed) revert WrongState(j.state);
         IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
+        if (kj.status != IERC8183.JobStatus.Funded && kj.status != IERC8183.JobStatus.Submitted) {
+            revert WrongKernelStatus(kj.status);
+        }
         // E-1a: re-check at opt-in (time passed since assign); refuses liability the kernel may not honour
         uint256 minExpiry = block.timestamp + _requiredDuration(_configs[j.configVersion]);
         if (kj.expiredAt < minExpiry) revert ExpiryTooSoon(kj.expiredAt, minExpiry);
@@ -277,7 +285,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (kj.status == IERC8183.JobStatus.Submitted) _noteSubmission(id, j, kj.expiredAt);
     }
 
-    /// @notice Anyone: record that the kernel job is Submitted. Starts the eval window.
+    /// @notice Anyone: record that the kernel job is Submitted. Starts the eval window, or, if the
+    ///         kernel job has too little time left (E-1c), moves the job to ExpiryRefused.
     ///         ERC-8183 kernels do not store a submission timestamp, so the window starts when
     ///         the adapter first observes Submitted (acceptAssignment, noteSubmission or verdict).
     function noteSubmission(uint256 id) external nonReentrant {
@@ -295,14 +304,18 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
     ///         slash, since no evaluation window ever started. Without this, exposure and openJobs
     ///         stayed locked forever and the evaluator could never withdraw (found by the adapter
     ///         invariant suite, see docs/SECURITY-NOTES.md).
+    ///         E-1d: also closes a Proposed (never accepted) assignment on an ended kernel job; it
+    ///         holds no exposure, so this only clears the assignment slot.
     function closeKernelEnded(uint256 id) external nonReentrant {
         AdapterJob storage j = _job(id);
-        if (j.state != State.Active) revert WrongState(j.state);
-        if (j.submittedAt != 0) revert WrongState(j.state);
+        State st = j.state;
+        if (st != State.Active && st != State.Proposed) revert WrongState(st);
+        if (j.submittedAt != 0) revert WrongState(st);
         IERC8183.JobStatus ks = IERC8183(j.kernel).getJob(j.kernelJobId).status;
         if (ks == IERC8183.JobStatus.Funded || ks == IERC8183.JobStatus.Submitted) revert WrongKernelStatus(ks);
         j.state = State.KernelEnded;
-        registry.releaseExposure(j.evaluator, id, j.budget);
+        delete assignmentOf[keccak256(abi.encode(j.kernel, j.kernelJobId))];
+        if (st == State.Active) registry.releaseExposure(j.evaluator, id, j.budget);
         emit KernelJobEnded(id, uint8(ks));
     }
 
@@ -317,7 +330,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         if (j.submittedAt == 0) {
             IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
             if (kj.status != IERC8183.JobStatus.Submitted) revert NotSubmitted();
-            _noteSubmission(id, j, kj.expiredAt);
+            // E-1c: refused (state ExpiryRefused, persisted); the verdict is not recorded
+            if (!_noteSubmission(id, j, kj.expiredAt)) return;
         }
         Config storage c = _configs[j.configVersion];
         if (block.timestamp > uint256(j.submittedAt) + c.evalWindow) revert EvalWindowClosed();
@@ -517,11 +531,19 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         return uint256(c.evalWindow) + c.challengeWindow + c.arbitrationTimeout + c.expiryMargin;
     }
 
-    function _noteSubmission(uint256 id, AdapterJob storage j, uint256 expiredAt) internal {
+    /// @return started true if the eval window started; false if refused (E-1c)
+    function _noteSubmission(uint256 id, AdapterJob storage j, uint256 expiredAt) internal returns (bool started) {
+        uint256 required = block.timestamp + _requiredDuration(_configs[j.configVersion]);
+        if (expiredAt < required) {
+            j.state = State.ExpiryRefused;
+            delete assignmentOf[keccak256(abi.encode(j.kernel, j.kernelJobId))];
+            registry.releaseExposure(j.evaluator, id, j.budget);
+            emit ExpiryRisk(id, expiredAt, required);
+            return false;
+        }
         j.submittedAt = uint64(block.timestamp);
         emit SubmissionNoted(id, j.submittedAt);
-        uint256 required = block.timestamp + _requiredDuration(_configs[j.configVersion]);
-        if (expiredAt < required) emit ExpiryRisk(id, expiredAt, required);
+        return true;
     }
 
     /// @dev State is final before the external kernel call. A reverting kernel (e.g. already

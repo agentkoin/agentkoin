@@ -382,17 +382,109 @@ contract AdapterTest is BaseTest {
         assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
     }
 
-    /// E-1a: a late submission that no longer fits before expiry is flagged (ExpiryRisk), not refused.
-    function test_Adapter_LateSubmission_FlagsExpiryRisk() public {
+    /// E-1c: a submission observed with less kernel time left than the required duration is
+    ///       refused: no eval window, ExpiryRisk, exposure released, no slash, kernel refund path.
+    function test_E1c_LateSubmission_Refused_NoteSubmission() public {
         uint256 req = adapter.requiredExpiryDuration(1);
         (uint256 kid, uint256 id) = _assigned(req + 2 days);
         uint256 expiredAt = kernel.getJob(kid).expiredAt;
-        vm.warp(block.timestamp + 3 days);
+        uint256 stake0 = registry.stakeOf(evaluator);
+        vm.warp(block.timestamp + 2 days + 1);
         vm.prank(provider);
         kernel.submit(kid, DELIVERABLE, "");
         vm.expectEmit(true, true, true, true, address(adapter));
         emit ERC8183EvaluatorAdapter.ExpiryRisk(id, expiredAt, block.timestamp + req);
+        vm.prank(outsider);
         adapter.noteSubmission(id);
+        ERC8183EvaluatorAdapter.AdapterJob memory j = adapter.getJob(id);
+        assertEq(uint8(j.state), uint8(ERC8183EvaluatorAdapter.State.ExpiryRefused));
+        assertEq(j.submittedAt, 0, "no eval window started");
+        EvaluatorRegistry.Evaluator memory info = registry.evaluatorInfo(evaluator);
+        assertEq(info.exposure, 0);
+        assertEq(info.openJobs, 0);
+        assertEq(info.stake, stake0, "no slash");
+        // no adapter path left: verdict / timeout / close all refuse
+        vm.prank(evaluator);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.ExpiryRefused
+            )
+        );
+        adapter.verdict(id, 10_000, REASON);
+        vm.warp(block.timestamp + 30 days);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.ExpiryRefused
+            )
+        );
+        adapter.timeoutRelease(id);
+        assertEq(registry.stakeOf(evaluator), stake0, "no slash after eval window would have ended");
+        // kernel refund path
+        uint256 c0 = usdc.balanceOf(client);
+        kernel.claimRefund(kid);
+        assertEq(usdc.balanceOf(client) - c0, BUDGET);
+    }
+
+    /// E-1c via verdict: the refusal persists (verdict returns without recording a verdict).
+    function test_E1c_LateSubmission_Refused_Verdict() public {
+        uint256 req = adapter.requiredExpiryDuration(1);
+        (uint256 kid, uint256 id) = _assigned(req + 1 days);
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.prank(provider);
+        kernel.submit(kid, DELIVERABLE, "");
+        vm.recordLogs();
+        vm.prank(evaluator);
+        adapter.verdict(id, 10_000, REASON);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.ExpiryRefused));
+        assertEq(adapter.getJob(id).verdictAt, 0);
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        // the kernel job can still be re-assigned? no: assign enforces the same bound
+        vm.prank(client);
+        vm.expectRevert();
+        adapter.assign(address(kernel), kid, evaluator);
+    }
+
+    /// E-1c boundary: exactly the required time left still starts the window.
+    function test_E1c_Boundary_ExactRequiredTimeStarts() public {
+        uint256 req = adapter.requiredExpiryDuration(1);
+        (uint256 kid, uint256 id) = _assigned(req + 1 days);
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(provider);
+        kernel.submit(kid, DELIVERABLE, "");
+        adapter.noteSubmission(id);
+        assertEq(adapter.getJob(id).submittedAt, block.timestamp);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.Active));
+    }
+
+    /// E-1d: a Proposed (never accepted) assignment on an ended kernel job is closable by anyone.
+    function test_E1d_CloseProposed_OnEndedKernelJob() public {
+        uint256 kid = _kernelJob(KEXP);
+        vm.prank(client);
+        uint256 id = adapter.assign(address(kernel), kid, evaluator);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Funded)
+        );
+        adapter.closeKernelEnded(id);
+        vm.warp(block.timestamp + KEXP);
+        kernel.claimRefund(kid);
+        // an evaluator cannot accept liability on an ended kernel job
+        vm.prank(evaluator);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongKernelStatus.selector, IERC8183.JobStatus.Expired)
+        );
+        adapter.acceptAssignment(id);
+        vm.expectEmit(true, true, true, true, address(adapter));
+        emit ERC8183EvaluatorAdapter.KernelJobEnded(id, uint8(IERC8183.JobStatus.Expired));
+        vm.prank(outsider);
+        adapter.closeKernelEnded(id);
+        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.KernelEnded));
+        assertEq(adapter.assignmentOf(keccak256(abi.encode(address(kernel), kid))), 0, "slot cleared");
+        assertEq(registry.evaluatorInfo(evaluator).exposure, 0);
+        vm.prank(client);
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC8183EvaluatorAdapter.WrongState.selector, ERC8183EvaluatorAdapter.State.KernelEnded)
+        );
+        adapter.withdrawAssignment(id);
     }
 
     /// E-1a: shorter adapter windows are configurable; the required expiry follows them.

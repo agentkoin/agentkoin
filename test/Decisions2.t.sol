@@ -14,7 +14,7 @@ contract Decisions2Test is BaseTest {
 
     function setUp() public override {
         super.setUp();
-        f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY);
+        f = new EscrowDepositRouteFactory(usdc, address(escrow), Defaults.ROUTE_SWEEP_DELAY, treasury);
     }
 
     // ---------------- E-17a ----------------
@@ -140,28 +140,32 @@ contract Decisions2Test is BaseTest {
         vm.warp(block.timestamp + 10 days);
         (, uint256 jobId) = f.settle(o, payer, 2 * USDC, 0, vb, nonce, sig); // front-run path
         assertEq(escrow.getJob(jobId).client, payer);
+        assertEq(r.sweepAmount(), 1 * USDC, "A-1c: attributable settle deducted from the snapshot");
         usdc.mint(payTo, 4 * USDC); // arrives after the snapshot
         vm.warp(block.timestamp + 20 days);
         uint256 t0 = usdc.balanceOf(treasury);
-        assertEq(r.sweep(), 3 * USDC); // min(snapshot 3, balance 5)
-        assertEq(usdc.balanceOf(treasury) - t0, 3 * USDC);
-        assertEq(usdc.balanceOf(payTo), 2 * USDC); // needs a new sweep cycle
+        assertEq(r.sweep(), 1 * USDC); // only the unattributable stray
+        assertEq(usdc.balanceOf(treasury) - t0, 1 * USDC);
+        assertEq(usdc.balanceOf(payTo), 4 * USDC); // needs a new sweep cycle
     }
 
     function test_A1a_SweepDelayConfigurable() public {
-        EscrowDepositRouteFactory f2 = new EscrowDepositRouteFactory(usdc, address(escrow), 1 days);
+        EscrowDepositRouteFactory f2 = new EscrowDepositRouteFactory(usdc, address(escrow), 1 days, treasury);
         assertEq(f2.sweepDelay(), 1 days);
         EscrowDepositRoute r = EscrowDepositRoute(f2.deploy(_offer()));
         usdc.mint(address(r), 1);
         r.startSweep();
         assertEq(r.sweepableAt(), block.timestamp + 1 days);
         vm.expectRevert(EscrowDepositRouteFactory.InvalidSweepDelay.selector);
-        new EscrowDepositRouteFactory(usdc, address(escrow), 0);
+        new EscrowDepositRouteFactory(usdc, address(escrow), 0, treasury);
     }
 
-    /// The sweep destination follows the escrow treasury (owner-settable; see SECURITY-NOTES).
-    function test_A1a_SweepGoesToCurrentEscrowTreasury() public {
+    /// A-1d: the sweep destination is fixed per route at creation; a later escrow treasury change
+    ///       does not redirect it.
+    function test_A1d_SweepToFixedAtCreation() public {
         EscrowDepositRoute r = EscrowDepositRoute(f.deploy(_offer()));
+        assertEq(r.sweepTo(), treasury);
+        assertEq(f.sweepTo(), treasury);
         usdc.mint(address(r), 5);
         r.startSweep();
         address t2 = makeAddr("treasury2");
@@ -169,6 +173,9 @@ contract Decisions2Test is BaseTest {
         escrow.setTreasury(t2);
         vm.warp(block.timestamp + 30 days);
         r.sweep();
-        assertEq(usdc.balanceOf(t2), 5);
+        assertEq(usdc.balanceOf(t2), 0);
+        assertEq(r.sweepTo(), treasury);
+        vm.expectRevert(EscrowDepositRouteFactory.InvalidSweepTo.selector);
+        new EscrowDepositRouteFactory(usdc, address(escrow), 1 days, address(0));
     }
 }
