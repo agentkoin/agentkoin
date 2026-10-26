@@ -117,7 +117,7 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 - **Handler bug (not a protocol bug):** an arithmetic overflow in the handler's assignment picker, caught by `fail_on_revert`.
 - **Mutation sanity checks** (each reverted afterwards):
   - removing the stale-dispute fee refund from `JobEscrow` makes `invariant_EscrowBalanceEqualsObligations` fail;
-  - removing the A-1c snapshot deduction (`_attributedOut`) makes `invariant_A1c_AttributableFundsNeverSwept` fail (MUTDEDUCT);
+  - removing the A-1c snapshot deduction (`_attributedOut`) makes `invariant_A1c_AttributableFundsNeverSwept` fail (`attributable funds swept: 0 < 3000000`, rerun on the v0.1.1 handler);
   - removing the A-1e `AlreadyAttested` check makes `invariant_A1e_CreditNeverExceedsTransfer` (`transfer id credited above its value: 1 != 0`) and `invariant_A1e_AttacksFail` (`duplicate attestation succeeded: 1 != 0`) fail;
   - disabling the E-1c refusal makes `invariant_E1c_NoEvalWindowBelowRequiredExpiry` fail.
 - **Not covered:**

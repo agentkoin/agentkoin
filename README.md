@@ -53,11 +53,14 @@ Contracts (`src/`):
   the required expiry). A submission first observed with less than that left is refused (E-1c: `ExpiryRefused`, `ExpiryRisk`,
   exposure released, no slash; the kernel's own refund applies). `closeKernelEnded` (anyone) closes an Active or Proposed
   assignment whose kernel job ended before a submission was observed, releasing any exposure (E-1d).
-- `EscrowDepositRoute.sol`: per-offer CREATE2 deposit addresses used as x402 `exact` `payTo`. `settle` pulls an EIP-3009
-  authorization and opens an escrow job with the payer as client. Refund first (A-1c): `refund` returns a front-run payment to its
-  payer when the signed authorization is presented. Only unattributable excess (strays) is sweepable, by anyone: `startSweep`, then
-  `sweep` after `sweepDelay` (default 30d), to the route's immutable `sweepTo` fixed at creation (A-1d). Known open issue: same-nonce
-  double-sign on the front-run paths (A-1e, see `docs/SECURITY-NOTES.md`).
+- `EscrowDepositRoute.sol`: per-offer CREATE2 deposit addresses used as x402 `exact` `payTo`. `settle` executes an EIP-3009
+  authorization itself and opens an escrow job with the payer as client (atomic path only). Since v0.1.1 (A-1e) there is no
+  permissionless refund and no front-run settle: funds that reach a route any other way are credited only by an allowlisted
+  keeper's `factory.attestDeposit(offer, txHash, logIndex, from, value, refundOnly)`, which cites one token Transfer log
+  (checked off-chain; each `(txHash, logIndex)` can be credited once). Keepers are set at deploy and changed through a 48h
+  timelock, like slashers; the keeper is a trust assumption (`docs/SECURITY-NOTES.md`). Only unattributable funds are swept: a
+  keeper `startSweep`s after attesting, anyone `sweep`s after `sweepDelay` (default 30d), to the route's immutable `sweepTo` (A-1d).
+  A keeper-free alternative (per-payment commitment routes) is evaluated in `docs/A-1e-commitment-routes.md`.
 - `EvaluatorRegistry.sol` handles stake, unbonding (still slashable during unbonding), the exposure cap (`stake × multiplier`), and the slash split between harmed party and treasury.
   Slashers are fixed at deploy; changes need a 48h timelock (`proposeSlasher` → `executeSlasher`).
 - `interfaces/IArbitrator.sol` defines the arbitrator interface (`arbitrationCost(jobId, amount)`, `requestRuling`); `interfaces/IERC8183.sol` the
@@ -73,7 +76,7 @@ Agent tooling (`agent/`):
 | `mcp/server.mjs` | MCP stdio server. Exactly 5 tools, with strict JSON-Schema inputs and outputs. Amounts are USDC 6-decimal integer strings, and every response includes chainId and contract addresses. |
 | `mcp/tools.mjs` | `open_job` returns unsigned EIP-1559 txs (approve + createAndFund) for the caller to sign. Server signing only with `AGENTCOIN_DEMO_SIGN=1` and `demoSign: true` (A-6). |
 | `x402/server.mjs` | x402 v2 shapes with Bazaar metadata and a mock facilitator. `accepts[]` = standard `exact` (EIP-3009, payTo = deposit route) and the alternative `agentcoin-escrow` scheme (A-1). Serves `/.well-known/jwks.json` for the card's `jku` (A-4). |
-| `scripts/keeper.mjs` | Local keeper (A-1b): finds EIP-3009 authorizations submitted directly to the token toward known routes and calls `factory.settle`, or `route.refund` when settle is impossible or with `--refund` (A-1c refund first, before any sweep step); optional `--start-sweep` / `--sweep`. `--once`, `--interval-ms`, `--from-block`, `--offers <file>`; key `AGENTCOIN_KEEPER_KEY` (default: public Anvil key #0). |
+| `scripts/keeper.mjs` | Local trusted keeper (A-1b, A-1e): scans token Transfer logs into known routes, verifies each log from its receipt (token, `to`, `from`, `value`, not an atomic settle, not a mint, not already attested) and calls `factory.attestDeposit` with its `(txHash, logIndex)`: the right amount opens the job, anything else (or `--refund`) is refunded to the sender; all before any sweep step. Optional `--start-sweep` (keeper-only) / `--sweep`. `--once`, `--interval-ms`, `--from-block`, `--offers <file>`; key `AGENTCOIN_KEEPER_KEY` (default: public Anvil key #0). |
 | `lib/indexer.mjs` | Reputation as raw counts plus tx-hash evidence (SPEC §4). |
 | `schemas/trust-manifest-0.1.json` | JSON Schema for the trust manifest. |
 | `artifacts/` | Signed outputs from the last local run: `agent-registration.json` (+ `.sig.json`), `agent-card.json`, `jwks.json`, `trust-manifest.json`. They verify only against the same local deployment. Run `demo/run.sh` to regenerate them. |
@@ -117,11 +120,14 @@ bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign ->
      the client 2 USDC.
    - **D3 (E-1d Proposed close).** Assigned but never accepted; close while live reverts; after kernel expiry and `claimRefund`,
      `acceptAssignment` reverts `WrongKernelStatus` and anyone's `closeKernelEnded` → `KernelEnded`.
-   - **F (A-1b keeper).** The buyer's authorization is submitted straight to the token (no job opens) → `keeperPass` decodes it and
-     calls `factory.settle` → job opened with client = payer, `DepositSettled(viaFrontRun = true)`; a second pass is a no-op.
-   - **G (A-1a/A-1c/A-1d sweep, refund first).** `route.sweepTo()` == treasury; an unsettled front-run payment (2 USDC) plus a
-     1 USDC stray → `startSweep` snapshots 3 → `sweep` before the delay reverts → after 30d the keeper refunds the 2 USDC to the payer,
-     then sweeps only the 1 USDC stray to `sweepTo`.
+   - **F (A-1b/A-1e keeper attestation).** The buyer's authorization is submitted straight to the token (no job opens) →
+     presenting it to `factory.settle` reverts `AuthorizationAlreadyUsed` (no front-run path) → `keeperPass` verifies the Transfer
+     log and attests `(txHash, logIndex)` → job opened with client = payer → attesting the same log again reverts `AlreadyAttested`,
+     a non-keeper attestation reverts `NotKeeper`, and a second keeper pass reports `already-attested`.
+   - **G (A-1a/A-1d/A-1e sweep).** `route.sweepTo()` == treasury; a front-run payment (2 USDC), a wrong-amount transfer (0.5 USDC)
+     and an unattributable mint (1 USDC) land in the route → a non-keeper `startSweep` reverts → the keeper attests both
+     Transfers in refund mode (payer made whole), skips the mint, and starts the sweep with a 1 USDC snapshot → `sweep` before the
+     delay reverts → after 30d it sweeps only the 1 USDC to `sweepTo`.
    - **E (E-17a stale dispute).** The client challenges a Complete verdict (bond 1 + fee 0.5 held by escrow) → no ruling for 30d →
      `resolveStaleDispute` → verdict executes, the challenger gets bond + fee back, the arbitrator gets nothing.
    - The run ends with `get_evaluator_reputation` (escrow + adapter counts) and `verify_attestation` on the manifest and on the
