@@ -8,7 +8,7 @@
   },
   "chainId": 31337,
   "network": "eip155:31337",
-  "issuedAt": "2026-10-26T16:05:26.463Z",
+  "issuedAt": "2026-10-26T16:38:45.018Z",
   "snapshotBlock": "7",
   "contracts": {
     "escrow": {
@@ -43,7 +43,7 @@
     },
     "depositRouteFactory": {
       "address": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-      "codeHash": "0x9322e7e002ee8a0773f2990099fc08e45f28ea19b9ba425dbf7661b5740d8181",
+      "codeHash": "0x25850a80500b79300c4c7cb0242683bad96acf0b49881ec735dd562a4ffb19a5",
       "kind": "EscrowDepositRouteFactory (x402 exact payTo routes)"
     },
     "treasury": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -119,7 +119,7 @@
     },
     {
       "path": "docs/ASSUMPTIONS.md",
-      "sha256": "0x549d3e610f1e525005967b736e3096b052adbebb4fc9ed8b903be1d37862c246"
+      "sha256": "0x64b5f00002baf869680d2a1d6c1c3df364242aa27385df6f81abf0c705c4046f"
     }
   ],
   "audits": [],
@@ -267,15 +267,15 @@
       "blockNumber": "7",
       "claim": {
         "name": "depositRouteFactory",
-        "codeHash": "0x9322e7e002ee8a0773f2990099fc08e45f28ea19b9ba425dbf7661b5740d8181"
+        "codeHash": "0x25850a80500b79300c4c7cb0242683bad96acf0b49881ec735dd562a4ffb19a5"
       },
       "signature": {
         "scheme": "eip191",
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x6ee51864731d26c7bc757a6ab5d3ee972cffb99b7385bdca13f0123554913933",
-        "value": "0x9802cc22949e7d46a56bd9ac5f563328066b07acc2e0a1cf2c7610aa73c799e623e532b4610abeaa6857de93d08e8a0492100bce172d205b391c5d49319545201c"
+        "signedDigest": "0x2dcee470a0af2ac67b46c34888ecc5ce4d815ea326f586d79429948e249fab00",
+        "value": "0xdc6aa6337a2a91c5bfa8b6282e535d5fd920260e997338eebf0fc39b683f55dc123cc78d0ce1eb4156ce3695d65522bd8b5342a4ebfc564d15e86ff4f7a87ada1b"
       }
     }
   ],
@@ -296,7 +296,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0xd83d31456033d52237c4c460f3ca317725ef0d70bb0387b47b4c99fb0e593d21",
-    "value": "0xbfa14e958b2e84412c325e7bcc1bedf6d1587f5327d8bb5bbd12783126826b86237d9a0f5edca8af3f5b6c80bfbf262662146c1f916087851f49439816f42eaf1c"
+    "signedDigest": "0x55e0177fe3b366530328b321a336a2ea02bb82714d6f0ecb35915ac9b17858c0",
+    "value": "0x43988527e258166a1c5303d5b4320e8555637ae50337d2dc18d674022c6bc08658141eeedb638651d7992e8941ac9782a3cf170188eeba1f0ba6f6e88accccce1b"
   }
 }
