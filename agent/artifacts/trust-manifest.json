@@ -8,7 +8,7 @@
   },
   "chainId": 31337,
   "network": "eip155:31337",
-  "issuedAt": "2026-10-26T17:07:09.734Z",
+  "issuedAt": "2026-10-26T17:17:49.899Z",
   "snapshotBlock": "7",
   "contracts": {
     "escrow": {
@@ -119,7 +119,7 @@
     },
     {
       "path": "docs/ASSUMPTIONS.md",
-      "sha256": "0x64b5f00002baf869680d2a1d6c1c3df364242aa27385df6f81abf0c705c4046f"
+      "sha256": "0xdd7e643b7910ae0764872ac141c5b4830cd66deb04131a3a3af953e6361df733"
     }
   ],
   "audits": [],
@@ -296,7 +296,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0xf32228ebc9523ba2167dbc42fe205d230726befd5f3fff5e5405c275230be793",
-    "value": "0x0522b949610fd3282daabca0008a6fe56a84e0d6dbbc1be76574f5e7547c023354f045090202c168fffddf8197418e24e4f740cdc89a9b94fd4691f611fd107d1b"
+    "signedDigest": "0x09823474d9bca5d9930a980532b48dc4d92c810be53a03afd4300a496a521c3c",
+    "value": "0x9a1bfa09213bfe80807a0d246a6e06a7dfe6a49e3b51622ca5e054a7c6212771343a966fe6caa953a1a9dc6c7a55e23cdc1f17fde24746a10bff06beb1b677791b"
   }
 }
