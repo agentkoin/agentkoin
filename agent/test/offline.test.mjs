@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { signEip191, verifyEip191, signAgentCard, verifyAgentCard, addressFromJwk, jwkFromPrivateKey } from "../lib/sign.mjs";
+import { signEip191, verifyEip191, signAgentCard, verifyAgentCard, addressFromJwk, jwkFromPrivateKey, jwksFor } from "../lib/sign.mjs";
+import { checkExactAuthorization, AUTH_TYPES } from "../x402/server.mjs";
+import { TOKEN_EIP712, LOCAL_CHAIN_ID } from "../lib/config.mjs";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { jcs } from "../lib/canonical.mjs";
 import { TOOLS } from "../mcp/tools.mjs";
@@ -64,4 +66,57 @@ test("artifact text contains no superlatives or instruction-shaped text", () => 
     const s = readFileSync(new URL(`../artifacts/${f}`, import.meta.url), "utf8");
     assert.ok(!banned.test(s), f);
   }
+});
+
+test("A-4: card protected header carries jku; JWKS with same kid+key verifies; mismatches fail", async () => {
+  const kid = "did:pkh:eip155:31337:x#secp256k1";
+  const jku = "http://127.0.0.1:4020/.well-known/jwks.json";
+  const card = await signAgentCard({ name: "n", description: "d", skills: [] }, pk, kid, { jku });
+  const header = JSON.parse(Buffer.from(card.signatures[0].protected, "base64url").toString());
+  assert.deepEqual(header, { alg: "ES256K", typ: "JOSE", kid, jku });
+  assert.ok(card.signatures[0].header.jwk, "inline jwk kept");
+  const jwks = jwksFor(pk, kid);
+  assert.equal(jwks.keys[0].d, undefined, "JWKS must not contain the private key");
+  assert.equal(jwks.keys[0].alg, "ES256K");
+  const ok = await verifyAgentCard(card, { jwks });
+  assert.equal(ok.valid, true);
+  assert.equal(ok.jkuChecked, true);
+  assert.equal((await verifyAgentCard(card)).jkuChecked, false);
+  assert.equal((await verifyAgentCard(card, { jwks: jwksFor(pk, "other-kid") })).valid, false);
+  assert.equal((await verifyAgentCard(card, { jwks: jwksFor(generatePrivateKey(), kid) })).valid, false);
+  assert.equal((await verifyAgentCard(card, { jwks: { keys: [{ ...jwks.keys[0], alg: "ES256" }] } })).valid, false);
+});
+
+test("A-1: x402 exact authorization checks (signature, recipient, value, window)", async () => {
+  const asset = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+  const payTo = "0x2BEb502a732F0986239d7B1C09B78fc0c6Ad41CC";
+  const requirements = { scheme: "exact", network: `eip155:${LOCAL_CHAIN_ID}`, amount: "2000000", asset, payTo, maxTimeoutSeconds: 300, extra: { ...TOKEN_EIP712, assetTransferMethod: "eip3009" } };
+  const now = 1_000_000n;
+  const authorization = { from: addr, to: payTo, value: "2000000", validAfter: "0", validBefore: String(now + 300n), nonce: "0x" + "11".repeat(32) };
+  const sign = (a, domainName = TOKEN_EIP712.name) =>
+    privateKeyToAccount(pk).signTypedData({
+      domain: { name: domainName, version: TOKEN_EIP712.version, chainId: LOCAL_CHAIN_ID, verifyingContract: asset },
+      types: AUTH_TYPES,
+      primaryType: "TransferWithAuthorization",
+      message: { ...a, value: BigInt(a.value), validAfter: BigInt(a.validAfter), validBefore: BigInt(a.validBefore) },
+    });
+  const payload = (a, sig) => ({ x402Version: 2, accepted: requirements, payload: { signature: sig, authorization: a } });
+  const sig = await sign(authorization);
+  assert.equal((await checkExactAuthorization(payload(authorization, sig), requirements, now)).ok, true);
+  const r = async (a, s2 = sig, t = now) => (await checkExactAuthorization(payload(a, s2), requirements, t)).reason;
+  assert.equal(await r({ ...authorization, value: "1" }), "invalid_exact_evm_payload_authorization_value");
+  assert.equal(await r({ ...authorization, to: addr }), "invalid_exact_evm_payload_recipient_mismatch");
+  assert.equal(await r(authorization, sig, now + 296n), "invalid_exact_evm_payload_authorization_valid_before");
+  assert.equal(await r({ ...authorization, validAfter: String(now + 10n) }), "invalid_exact_evm_payload_authorization_valid_after");
+  assert.equal(await r({ ...authorization, nonce: "0x" + "22".repeat(32) }), "invalid_exact_evm_payload_signature");
+  assert.equal(await r(authorization, await sign(authorization, "USD Coin")), "invalid_exact_evm_payload_signature");
+  assert.equal((await checkExactAuthorization({ ...payload(authorization, sig), accepted: { ...requirements, scheme: "agentcoin-escrow" } }, requirements, now)).reason, "invalid_scheme_or_network");
+});
+
+test("A-6: open_job builds unsigned txs by default; server signing is an explicit flag", () => {
+  const t = TOOLS.find((x) => x.name === "open_job");
+  assert.ok(/unsigned/i.test(t.config.description));
+  assert.ok(t.config.inputSchema.demoSign, "demoSign input present");
+  assert.ok(t.config.outputSchema.transactions, "transactions output present");
+  assert.deepEqual(t.config.outputSchema.mode.options, ["unsigned", "demo-signed"]);
 });

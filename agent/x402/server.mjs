@@ -145,7 +145,7 @@ async function paymentRequirements() {
 }
 
 // ---------------- mock facilitator (in-process, local chain only) ----------------
-const AUTH_TYPES = {
+export const AUTH_TYPES = {
   TransferWithAuthorization: [
     { name: "from", type: "address" },
     { name: "to", type: "address" },
@@ -156,14 +156,17 @@ const AUTH_TYPES = {
   ],
 };
 
-/** x402 `exact` (EVM, eip3009) verify: signature, recipient, value, validity window, nonce unused, balance. */
-export async function verifyExact(paymentPayload, requirements) {
-  const c = contracts();
-  const fail = (invalidReason, payer) => ({ isValid: false, invalidReason, payer });
+/**
+ * Chain-independent part of x402 `exact` (EVM, eip3009) verification: payload shape, recipient, value,
+ * validity window against `now`, EIP-712 signature. Returns { ok, reason, msg }.
+ */
+export async function checkExactAuthorization(paymentPayload, requirements, now) {
+  const fail = (reason, msg) => ({ ok: false, reason, msg });
   if (paymentPayload?.x402Version !== 2) return fail("unsupported x402Version");
   const acc = paymentPayload.accepted ?? {};
   if (acc.scheme !== "exact" || acc.network !== requirements.network) return fail("invalid_scheme_or_network");
-  if (getAddress(acc.payTo ?? "0x0000000000000000000000000000000000000000") !== getAddress(requirements.payTo) || getAddress(acc.asset ?? "0x0000000000000000000000000000000000000000") !== getAddress(requirements.asset)) return fail("accepted payTo/asset != requirements");
+  const Z = "0x0000000000000000000000000000000000000000";
+  if (getAddress(acc.payTo ?? Z) !== getAddress(requirements.payTo) || getAddress(acc.asset ?? Z) !== getAddress(requirements.asset)) return fail("accepted payTo/asset != requirements");
   const { signature, authorization: au } = paymentPayload.payload ?? {};
   if (!signature || !au) return fail("payload.signature and payload.authorization required");
   let msg;
@@ -172,16 +175,25 @@ export async function verifyExact(paymentPayload, requirements) {
   } catch {
     return fail("malformed authorization");
   }
-  if (msg.to !== getAddress(requirements.payTo)) return fail("invalid_exact_evm_payload_recipient_mismatch", msg.from);
-  if (msg.value !== BigInt(requirements.amount)) return fail("invalid_exact_evm_payload_authorization_value", msg.from);
-  const now = (await publicClient.getBlock()).timestamp;
-  if (msg.validBefore < now + 6n) return fail("invalid_exact_evm_payload_authorization_valid_before", msg.from);
-  if (msg.validAfter > now) return fail("invalid_exact_evm_payload_authorization_valid_after", msg.from);
+  if (msg.to !== getAddress(requirements.payTo)) return fail("invalid_exact_evm_payload_recipient_mismatch", msg);
+  if (msg.value !== BigInt(requirements.amount)) return fail("invalid_exact_evm_payload_authorization_value", msg);
+  if (msg.validBefore < BigInt(now) + 6n) return fail("invalid_exact_evm_payload_authorization_valid_before", msg);
+  if (msg.validAfter > BigInt(now)) return fail("invalid_exact_evm_payload_authorization_valid_after", msg);
   const domain = { name: requirements.extra.name, version: requirements.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: getAddress(requirements.asset) };
   const ok = await verifyTypedData({ address: msg.from, domain, types: AUTH_TYPES, primaryType: "TransferWithAuthorization", message: msg, signature }).catch(() => false);
-  if (!ok) return fail("invalid_exact_evm_payload_signature", msg.from);
-  if (await read(c.usdc, "authorizationState", [msg.from, msg.nonce])) return fail("authorization nonce already used", msg.from);
-  if ((await read(c.usdc, "balanceOf", [msg.from])) < msg.value) return fail("insufficient_funds", msg.from);
+  if (!ok) return fail("invalid_exact_evm_payload_signature", msg);
+  return { ok: true, msg };
+}
+
+/** Full verify: the checks above plus nonce unused and payer balance on the local chain. */
+export async function verifyExact(paymentPayload, requirements) {
+  const c = contracts();
+  const now = (await publicClient.getBlock()).timestamp;
+  const r = await checkExactAuthorization(paymentPayload, requirements, now);
+  if (!r.ok) return { isValid: false, invalidReason: r.reason, payer: r.msg?.from };
+  const { msg } = r;
+  if (await read(c.usdc, "authorizationState", [msg.from, msg.nonce])) return { isValid: false, invalidReason: "authorization nonce already used", payer: msg.from };
+  if ((await read(c.usdc, "balanceOf", [msg.from])) < msg.value) return { isValid: false, invalidReason: "insufficient_funds", payer: msg.from };
   return { isValid: true, payer: msg.from };
 }
 
