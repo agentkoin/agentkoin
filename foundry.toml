@@ -18,3 +18,8 @@ fs_permissions = [{ access = "read-write", path = "./deployments" }]
 runs = 512
 
 # LOCAL ONLY: no rpc_endpoints / etherscan sections on purpose.
+
+[invariant]
+runs = 256
+depth = 200
+fail_on_revert = false
