@@ -1,0 +1,255 @@
+{
+  "network": "Base Sepolia",
+  "chainId": 84532,
+  "sourceCommit": "7c7071bfdd7f66ce4e0aa18153049eb8cee3a96c",
+  "deployer": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+  "treasury": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+  "usdc": {
+    "address": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "kind": "Circle official test USDC (FiatToken proxy), decimals 6",
+    "source": "https://developers.circle.com/stablecoins/usdc-contract-addresses"
+  },
+  "keeperConfig": {
+    "keepers": [
+      "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e"
+    ],
+    "threshold": 1,
+    "note": "TESTNET ONLY: deployer is sole keeper (k=1)"
+  },
+  "mockArbitrator": true,
+  "arbitratorKind": "MockArbitrator (testnet stand-in, owner = deployer)",
+  "notDeployed": [
+    "MockUSDC",
+    "MockERC8183Kernel",
+    "MockIdentityRegistry",
+    "EscrowDepositRoute (none created yet)"
+  ],
+  "params": {
+    "minStake": 2000000,
+    "evalWindow": 3600,
+    "challengeWindow": 600,
+    "arbitrationFee": 500000
+  },
+  "deployBlockFirst": 52030622,
+  "contracts": {
+    "MockArbitrator": {
+      "address": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+      "deployTx": "0xd9cbabd82f90ef966941ebd1e6063b250de0968eae2b4cc2476f24d543ade8ff",
+      "block": 52030622,
+      "gasUsed": 396392,
+      "constructorArgs": [
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "500000"
+      ],
+      "sourcify": "exact_match"
+    },
+    "EvaluatorRegistry": {
+      "address": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+      "deployTx": "0x2412ac3fe78d31f035c52d6318e9837ffcf6b4f09d12a0c7a70f323ae786c342",
+      "block": 52030633,
+      "gasUsed": 1683081,
+      "constructorArgs": [
+        "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "(2000000, 604800, 5, 5000, 0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e)",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "[0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D, 0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509]",
+        "172800"
+      ],
+      "sourcify": "exact_match"
+    },
+    "JobEscrow": {
+      "address": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+      "deployTx": "0xac549513c18ad207d3f5a4de9d5ac827e9d8fb34fac8567d855f8a66eca5ce3f",
+      "block": 52030644,
+      "gasUsed": 4046475,
+      "constructorArgs": [
+        "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+        "(1000000, 1000000, 3600, 600, 2592000, 500, 1000, 2500, 2000, 100, 5000, 10000, 50)",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e"
+      ],
+      "sourcify": "exact_match"
+    },
+    "ERC8183EvaluatorAdapter": {
+      "address": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
+      "deployTx": "0x3ff3f9d4da39a30f8c6212c0576ff96769c7777b07bd696713f12738fe093777",
+      "block": 52030655,
+      "gasUsed": 3848709,
+      "constructorArgs": [
+        "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+        "(86400, 86400, 604800, 3600, 1000000, 500, 1000, 2500, 5000, 5000)",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e"
+      ],
+      "sourcify": "exact_match"
+    },
+    "EscrowDepositRouteFactory": {
+      "address": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
+      "deployTx": "0x7ed2f2857cf8d5d44803ad0e3e25a751891e1c729e0e48d7a3cf2ebf13b6703c",
+      "block": 52030666,
+      "gasUsed": 4426509,
+      "constructorArgs": [
+        "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "(2592000, 0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e, 31536000, 172800, 1)",
+        "[0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e]"
+      ],
+      "sourcify": "exact_match"
+    },
+    "RecoveryVault": {
+      "address": "0xac3bFF013bABD1F8B671b4838Cd54aA98bd3B460",
+      "deployTx": "0x7ed2f2857cf8d5d44803ad0e3e25a751891e1c729e0e48d7a3cf2ebf13b6703c",
+      "block": 52030666,
+      "note": "created inside EscrowDepositRouteFactory constructor",
+      "constructorArgs": [
+        "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+        "31536000"
+      ],
+      "sourcify": "exact_match"
+    }
+  },
+  "verification": {
+    "verifier": "sourcify",
+    "result": "all 6 exact_match"
+  },
+  "smoke": {
+    "amount": 1000000,
+    "jobA_happy": 1,
+    "jobB_reject": 2,
+    "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+    "evaluator": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
+    "payoutsObserved": {
+      "jobA": {
+        "provider": 985000,
+        "treasury(=client)": 10000,
+        "evaluator": 5000
+      },
+      "jobB": {
+        "clientRefund": 1000000
+      }
+    },
+    "open": [
+      {
+        "fn": "ETH transfer to 0x745528c4e0cbda5759175a660da06d0aaa72db7f",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0x1a87565f2c3bf108cd5f5f4ffd13480873bc3078d757be7d0dfb59849cc4d590",
+        "block": 52030809,
+        "gasUsed": 21000,
+        "status": 1
+      },
+      {
+        "fn": "ETH transfer to 0xfb0159725fb6169f676ebfd2fa0ac2c3a184509a",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0xb49a0ff4d8271abeab2957f21bb1f6106e92c47d1c2d5ef581ba6f6a0c65cf15",
+        "block": 52030820,
+        "gasUsed": 21000,
+        "status": 1
+      },
+      {
+        "fn": "transfer(address,uint256)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0xec6e1413250bab3051d320b82c55a09802cefa1aea7ace9593efc5c06e97b7eb",
+        "block": 52030831,
+        "gasUsed": 62159,
+        "status": 1
+      },
+      {
+        "fn": "approve(address,uint256)",
+        "from": "0xfb0159725fb6169f676ebfd2fa0ac2c3a184509a",
+        "tx": "0xadd4e3b19a38ae80b9fa0a449b71a72d2e39dfe53ebce9ad479b953b47702a4c",
+        "block": 52030842,
+        "gasUsed": 55437,
+        "status": 1
+      },
+      {
+        "fn": "stake(uint256)",
+        "from": "0xfb0159725fb6169f676ebfd2fa0ac2c3a184509a",
+        "tx": "0x385b136e00289b8f91455e89e8f432555cd1bc67594855e32924a4e372c61d60",
+        "block": 52030853,
+        "gasUsed": 92116,
+        "status": 1
+      },
+      {
+        "fn": "approve(address,uint256)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0xcb382a7d6f64a066d8ae4831a0a2ef7fbc8077271ca9d78b4568582a19ae359b",
+        "block": 52030864,
+        "gasUsed": 55437,
+        "status": 1
+      },
+      {
+        "fn": "createAndFund(address,address,uint256,uint64,bytes32)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0xcd87a26639dddbec1158a1a5b68c9217def880dbc1180c2fe13259e442719a18",
+        "block": 52030872,
+        "gasUsed": 323438,
+        "status": 1
+      },
+      {
+        "fn": "createAndFund(address,address,uint256,uint64,bytes32)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0xdf55b217a41701a19bb629f436c68efcf0ff7491a3a6e2c941d0d654e9cb8d4e",
+        "block": 52030882,
+        "gasUsed": 250238,
+        "status": 1
+      },
+      {
+        "fn": "submit(uint256,bytes32)",
+        "from": "0x745528c4e0cbda5759175a660da06d0aaa72db7f",
+        "tx": "0xbcb9292234c1e24c870168871d9dc6534c1bad1a5094071a79be335c47a20b20",
+        "block": 52030891,
+        "gasUsed": 70540,
+        "status": 1
+      },
+      {
+        "fn": "submit(uint256,bytes32)",
+        "from": "0x745528c4e0cbda5759175a660da06d0aaa72db7f",
+        "tx": "0x74d4d47bd605facc419fc05b97a89f4255ca3b4594d66eca577fa891218fef51",
+        "block": 52030900,
+        "gasUsed": 70540,
+        "status": 1
+      },
+      {
+        "fn": "verdict(uint256,uint8,uint16,bytes32)",
+        "from": "0xfb0159725fb6169f676ebfd2fa0ac2c3a184509a",
+        "tx": "0xb7cb367d625110f1590fbd2cb81dc2cea24fd819a0a72e05ff82b405377a8982",
+        "block": 52030910,
+        "gasUsed": 63508,
+        "status": 1
+      },
+      {
+        "fn": "verdict(uint256,uint8,uint16,bytes32)",
+        "from": "0xfb0159725fb6169f676ebfd2fa0ac2c3a184509a",
+        "tx": "0x017a93a803c18788c7ee5bfbd2477dd8609dc4de7d5103090ead5c33e9131dc3",
+        "block": 52030919,
+        "gasUsed": 63530,
+        "status": 1
+      }
+    ],
+    "finalize": [
+      {
+        "fn": "finalize(uint256)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0x0f12ef62812419708362588128da9efd77bd59ed95e842cc2bac0c5a05de6d03",
+        "block": 52034225,
+        "gasUsed": 153346,
+        "status": 1
+      },
+      {
+        "fn": "finalize(uint256)",
+        "from": "0x78e2c0164a80f3e337ae17e3ba4b8ea2c0fa488e",
+        "tx": "0x063498af8fdd49d192f6b79f1231a6fdc7eb94b6fb8218fee55af532cfaf760d",
+        "block": 52034235,
+        "gasUsed": 75716,
+        "status": 1
+      }
+    ],
+    "result": "SMOKE OK"
+  }
+}
