@@ -14,7 +14,7 @@ import {JobEscrow} from "../src/JobEscrow.sol";
 ///                         evaluator records Complete / Reject. Writes SMOKE_STATE.
 ///   SMOKE_PHASE=finalize  after the escrow challengeWindow: finalize both and check the payouts.
 /// Env: DEPLOYMENT (json from DeployTestnet), SMOKE_STATE, SMOKE_AMOUNT (default 1 USDC),
-///      SMOKE_GAS_ETH (default 0.0003 ether per helper account), *_KEY_FILE (default .secrets/testnet-*.key).
+///      PROVIDER_GAS_WEI / EVALUATOR_GAS_WEI (helper gas top-ups), *_KEY_FILE (default .secrets/testnet-*.key).
 ///      Keys are read from files and never logged.
 contract SmokeTestnet is Script {
     error UnsupportedChain(uint256 chainId);
@@ -48,7 +48,10 @@ contract SmokeTestnet is Script {
         address provider = vm.addr(kProvider);
         address evaluator = vm.addr(kEval);
         uint256 amount = vm.envOr("SMOKE_AMOUNT", uint256(1e6));
-        uint256 gasEth = vm.envOr("SMOKE_GAS_ETH", uint256(0.0003 ether));
+        // helper gas top-ups: size them from measured gas x price x margin (fork dry run: provider 141,080 gas,
+        // evaluator 274,591 gas). Defaults below are 3x at 0.011 gwei.
+        uint256 provEth = vm.envOr("PROVIDER_GAS_WEI", uint256(5e12));
+        uint256 evalEth = vm.envOr("EVALUATOR_GAS_WEI", uint256(1e13));
         uint256 minStake = registry.minStake();
         console2.log("client  ", client);
         console2.log("provider", provider);
@@ -56,8 +59,8 @@ contract SmokeTestnet is Script {
 
         // 1. deployer tops up helper accounts (gas, and the evaluator's stake if not yet staked)
         vm.startBroadcast(kClient);
-        if (provider.balance < gasEth / 2) _send(provider, gasEth);
-        if (evaluator.balance < gasEth / 2) _send(evaluator, gasEth);
+        if (provider.balance < provEth / 2) _send(provider, provEth);
+        if (evaluator.balance < evalEth / 2) _send(evaluator, evalEth);
         bool active = registry.isActive(evaluator);
         if (!active && usdc.balanceOf(evaluator) < minStake) {
             if (!usdc.transfer(evaluator, minStake)) revert Check("usdc transfer");
