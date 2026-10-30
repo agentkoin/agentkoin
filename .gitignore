@@ -9,3 +9,7 @@ deployments/local.json
 agent/node_modules/
 # throwaway local keys (never commit, never fund on a real network)
 agent/.keys/
+
+# throwaway testnet deployer key (never commit)
+.secrets/
+deployments/fork-*.json

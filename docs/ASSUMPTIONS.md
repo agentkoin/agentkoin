@@ -445,3 +445,15 @@ Agent-side parameters are all set through environment variables. The defaults ar
   MockUSDC instead (A-1).
 - Hooks (ERC-8183 optional).
 - Upgradeability: contracts are immutable. Config is the only mutable surface.
+
+## Testnet deployment (Base Sepolia, chain 84532), v0.2.0 prep
+
+Testnet-only decisions for `script/DeployTestnet.s.sol` and `script/SmokeTestnet.s.sol`. None of them apply to a mainnet deployment.
+
+- **Keepers: k = 1, deployer as sole keeper (TESTNET ONLY, by decision).** The factory accepts k < 2 only on chain ids 31337/1337/11155111/84532 (`ThresholdBelowTwoOnProductionChain` elsewhere). On testnet, a single key can therefore credit any uncredited route funds. This is acceptable because the token has no value. See the Pre-mainnet backlog in `docs/SECURITY-NOTES.md`.
+- **Arbitrator: `MockArbitrator` (FLAGGED).** No real arbitrator exists for this system on Base Sepolia. The mock is owned by the deployer (flat fee 0.5 USDC), so the deployer decides every testnet dispute. The smoke test does not challenge.
+- **Token: Circle's official Base Sepolia USDC** `0x036CbD53842c5426634e7929541eC2318f3dCF7e` (source: https://developers.circle.com/stablecoins/usdc-contract-addresses). It was checked read-only on-chain: FiatToken proxy, name/symbol `USDC`, 6 decimals, version `2`, `TRANSFER_WITH_AUTHORIZATION_TYPEHASH` equal to the EIP-3009 hash, `authorizationState` callable, and `transferWithAuthorization` (v,r,s and bytes-signature variants) present in the implementation. Real USDC has blocklist and pause, unlike MockUSDC.
+- **Not deployed on testnet:** MockUSDC, MockERC8183Kernel and MockIdentityRegistry. The ERC-8183 adapter is deployed because it is a fixed registry slasher (R-5), but no external kernel is wired to it.
+- **Testnet-only parameter overrides (env, defaults shown):** `MIN_STAKE` = 2 USDC (spec: 100), so faucet amounts suffice; `EVAL_WINDOW` = 1h (spec: 24h); `CHALLENGE_WINDOW` = 600 s (spec: 48h), so the smoke test can finalize in one session. All other parameters are `script/Defaults.sol`.
+- **Roles in the smoke test:** JobEscrow requires distinct client, provider and evaluator. The client is the deployer; provider and evaluator are two more throwaway keys in `.secrets/` (git-ignored, never logged). The deployer funds their gas and the evaluator's stake. Treasury = deployer, so the client's balance change after the reject path includes the happy-path job's 1% protocol fee (the smoke check accounts for this).
+- **Keys:** `.secrets/testnet-*.key` (dir 700, files 600, ignored by git). Scripts read them with `vm.readFile` through `fs_permissions` read access to `./.secrets`.

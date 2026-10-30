@@ -12,12 +12,13 @@ remappings = [
   "forge-std/=lib/forge-std/src/",
 ]
 
-fs_permissions = [{ access = "read-write", path = "./deployments" }]
+fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./.secrets" }]
 
 [fuzz]
 runs = 512
 
-# LOCAL ONLY: no rpc_endpoints / etherscan sections on purpose.
+# No rpc_endpoints / etherscan sections on purpose: RPC URLs are passed explicitly (local Anvil, or Base Sepolia
+# only via script/DeployTestnet.s.sol, which refuses any chain other than 84532/31337).
 
 [invariant]
 runs = 256
