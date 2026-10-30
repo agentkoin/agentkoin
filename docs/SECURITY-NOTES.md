@@ -96,6 +96,21 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 - **Exposure cap vs. slash size.** Covered above under Evaluators.
 - **No ERC-2771 or ERC-2612**, no hooks, no upgradeability.
 
+## Pre-mainnet backlog
+
+These are the eight open questions carried over from v0.1.2-local, in priority order. #1 and #2 must be fixed before any mainnet deployment. #3–#8 are documented limits: they are acceptable for the local prototype and testnet, and should be revisited before mainnet.
+
+1. **Keeper bonds / slashing (MUST FIX).** A single malicious keeper can freeze any deposit by casting a conflicting vote (`DepositFrozen`). The only remedy is the factory owner's 48h-timelocked `proposeResolution` → `executeResolution`. Keepers post no bond and cannot be slashed, so griefing is free. Arbitration of frozen deposits (for example via `IArbitrator`) is not built either.
+2. **On-chain Transfer value checks (MUST FIX).** A credit is capped only by the route's uncredited balance (or its vault `unclaimed`), not by the cited Transfer's value. The log, `from` and `value` are verified only off-chain by keepers. So k colluding or compromised keepers can steal all uncredited route funds and the route's vault share. Options: receipt/log proofs, or per-payment commitments (evaluated and rejected for v0, `docs/A-1e-commitment-routes.md`).
+3. **Vault claims are refund-only (documented limit).** A deposit credited from the RecoveryVault always refunds the payer; it never opens the job.
+4. **Tokens sent directly to the vault are untracked and stuck (documented limit).** Only sweeps (`recordSweep`) are accounted in `unclaimed`. A plain transfer to the vault has no recovery path.
+5. **Each sweep restarts the 365d window (documented limit).** `releasableAt` is per route, measured from its last sweep, not per swept deposit.
+6. **Post-horizon recovery is off-chain only (documented limit).** After `recoveryHorizon`, `releaseExpired` sends the funds to the treasury. A late payer can only be refunded by the treasury off-chain.
+7. **Reorgs deeper than the confirmation depth / `finalized` are unhandled (documented limit).** Credits that k keepers voted on stand even if the log is later reorged out, bounded by the route or vault balance.
+8. **Honest keepers must re-vote after a keeper-set or k change (documented limit).** The epoch bump discards pending votes, which is intended, so that removing a keeper or lowering k cannot finalize them. The cost is liveness: every pending deposit needs k fresh votes.
+
+**By decision, not a backlog item:** k = 1 remains allowed on Base Sepolia (84532) and Sepolia (11155111), as well as on local chains (31337, 1337). The testnet deploy uses k = 1 with the deployer as sole keeper (`docs/ASSUMPTIONS.md`). On every other chain, k < 2 reverts `ThresholdBelowTwoOnProductionChain`.
+
 ## Testing coverage
 
 - Foundry unit and integration tests (`test/*.t.sol`) cover the lifecycles, slashes, the fee flow, routes and the adapter.
