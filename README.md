@@ -1,11 +1,14 @@
-# AgentCoin: local prototype
+# AgentCoin: local prototype and Base Sepolia testnet
 
 This is a trust layer for AI-agent work. It provides USDC escrow, a staked evaluator (the ERC-8183 evaluator role), challenge and slashing,
 event-derived reputation, and machine-readable agent interfaces (MCP, x402, A2A card, ERC-8004 registration,
 trust manifest).
 
-**Status:** local Anvil (chainId 31337) prototype, unaudited. Nothing here is deployed to, registered on,
-or published to any public network. The keys are public Anvil dev keys plus one generated throwaway operator key.
+**Status:** unaudited prototype. It runs on local Anvil (chainId 31337) and is deployed on the **Base Sepolia testnet**
+(chainId 84532, Circle test USDC) as `v0.3.0-sepolia`; addresses and txs are in `deployments/base-sepolia.json`. Nothing is
+on mainnet. Nothing is hosted, registered in a directory, listed on an x402 Bazaar, or published to a package registry: the MCP server runs
+over stdio and the x402 server binds 127.0.0.1. Local keys are public Anvil dev keys plus a generated throwaway operator key;
+testnet keys are throwaway keys in `.secrets/` (gitignored). Outside agents: start with `docs/QUICKSTART-AGENTS.md`.
 
 The authoritative spec is `specs/SPEC-v0.md`. Design choices and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`.
 The machine-readable contract interface is `docs/interface.json`. Trust assumptions, known risks and test coverage are in
@@ -70,6 +73,8 @@ Contracts (`src/`):
   `releaseExpired` after the horizon.
 - `EvaluatorRegistry.sol` handles stake, unbonding (still slashable during unbonding), the exposure cap (`stake × multiplier`), and the slash split between harmed party and treasury.
   Slashers are fixed at deploy; changes need a 48h timelock (`proposeSlasher` → `executeSlasher`).
+- `arbitration/` (v0.3, local tests only, not deployed): `KlerosArbitratorAdapter` (ERC-792) and `UMAArbitratorAdapter`
+  (Optimistic Oracle V3) stubs implementing `IArbitrator`, tested against mocks in `test/ArbitrationAdapters.t.sol`.
 - `interfaces/IArbitrator.sol` defines the arbitrator interface (`arbitrationCost(jobId, amount)`, `requestRuling`); `interfaces/IERC8183.sol` the
   kernel subset the adapter uses. `mocks/` holds the test-only USDC (with EIP-3009), arbitrator, ERC-8004 identity registry and a
   reference-style ERC-8183 kernel.
@@ -84,6 +89,9 @@ Agent tooling (`agent/`):
 | `mcp/tools.mjs` | `open_job` returns unsigned EIP-1559 txs (approve + createAndFund) for the caller to sign. Server signing only with `AGENTCOIN_DEMO_SIGN=1` and `demoSign: true` (A-6). |
 | `x402/server.mjs` | x402 v2 shapes with Bazaar metadata and a mock facilitator. `accepts[]` = standard `exact` (EIP-3009, payTo = deposit route) and the alternative `agentcoin-escrow` scheme (A-1). Serves `/.well-known/jwks.json` for the card's `jku` (A-4). |
 | `scripts/keeper.mjs` | Local trusted keeper (A-1b, A-1e): scans token Transfer logs into known routes, verifies each log from its receipt (token, `to`, `from`, `value`, not an atomic settle, not a mint, not already attested) and votes `factory.attestDeposit` with its `(txHash, logIndex)` once k keepers agree, the right amount opens the job, anything else (or `--refund`) is refunded to the sender (from the RecoveryVault if already swept); all before any sweep step. Waits for finality: only logs at or below `latest - confirmations` (`--confirmations`, default 2, `AGENTCOIN_KEEPER_CONFIRMATIONS`) and, when the RPC supports it, the `finalized` tag (default off on Anvil; `--finalized-tag` forces it), with a canonical block-hash check against reorgs. Skips frozen and already-voted deposits. Optional `--start-sweep` (keeper-only) / `--sweep`. `--once`, `--interval-ms`, `--from-block`, `--offers <file>`; `--keeper 0\|1\|2` picks public Anvil key #7/#8/#9, or `AGENTCOIN_KEEPER_KEY`. |
+| `x402/pay-client.mjs` | x402 `exact` client: 402 → checks network, asset, amount cap (`MAX_PAY`) and `payTo == factory.routeFor(offer)` on chain → signs EIP-3009 → retries with `PAYMENT-SIGNATURE`. Loopback URLs only. |
+| `mcp/README.md`, `mcp/tools.manifest.base-sepolia.json` | Agent-readable MCP launch notes and `tools/list` dump for Base Sepolia (`scripts/gen-mcp-manifest.mjs`). `mcp/smoke-sepolia.mjs` runs all 5 tools against Sepolia reads. |
+| `scripts/sepolia-v03.mjs` | v0.3 Base Sepolia runner (phases fund, dispute, route, x402, adapter, finalize, summary); records txs in `deployments/base-sepolia-v03.json`. |
 | `lib/indexer.mjs` | Reputation as raw counts plus tx-hash evidence (SPEC §4). |
 | `schemas/trust-manifest-0.1.json` | JSON Schema for the trust manifest. |
 | `artifacts/` | Signed outputs from the last local run: `agent-registration.json` (+ `.sig.json`), `agent-card.json`, `jwks.json`, `trust-manifest.json`. They verify only against the same local deployment. Run `demo/run.sh` to regenerate them. |
@@ -146,7 +154,21 @@ bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign ->
 
 To run the pieces by hand, with Anvil running and the contracts deployed: `cd agent && npm run mcp` (stdio), `npm run x402`, then `npm run verify`.
 
+Base Sepolia (testnet, reads via `https://sepolia.base.org`):
+
+```bash
+cd agent
+AGENTCOIN_NETWORK=base-sepolia node mcp/server.mjs            # MCP over stdio
+AGENTCOIN_NETWORK=base-sepolia node mcp/smoke-sepolia.mjs     # MCP client smoke (reads only)
+AGENTCOIN_NETWORK=base-sepolia node x402/server.mjs           # 127.0.0.1:4020; signs with provider/facilitator keys
+AGENTCOIN_NETWORK=base-sepolia node x402/pay-client.mjs       # pays the local 402 with real test USDC (broadcasts)
+AGENTCOIN_NETWORK=base-sepolia node scripts/verify-artifacts.mjs
+```
+
+`export`ed `AGENTCOIN_NETWORK` persists in the shell; unset it before local commands.
+
 ## Safety
 
-- The RPC must be loopback and the chainId must be 31337. Both are checked in code (`agent/lib/config.mjs`, `chain.mjs`), and the deploy script also requires chainid 31337.
+- `local` (default): the RPC must be loopback and the chainId 31337. Both are checked in code (`agent/lib/config.mjs`, `chain.mjs`), and `DeployLocal.s.sol` requires chainid 31337.
+- `base-sepolia`: the RPC must be https or loopback and report chainId 84532. No mainnet network is configured. Server-side signing (`demoSign`) is refused. Keys are read from `.secrets/` (or env) and never printed.
 - The HTTP server binds 127.0.0.1 only. The facilitator is in-process, and no external facilitator or registry is contacted.

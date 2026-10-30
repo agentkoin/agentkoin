@@ -5,14 +5,16 @@
 //     and settles via EscrowDepositRouteFactory.settle, which pulls the funds and opens an escrow job with
 //     client = payer. Funds are held in escrow (not paid to the provider) until the evaluator verdict.
 //  2. "agentcoin-escrow" (non-standard alternative): the buyer funds an escrow job itself and sends {jobId, txHash}.
-// The facilitator is in-process and talks only to the local Anvil chain. No real facilitator or network is contacted.
+// The facilitator is in-process (mock: not a hosted x402 facilitator). AGENTCOIN_NETWORK=local: Anvil.
+// AGENTCOIN_NETWORK=base-sepolia: settles on Base Sepolia TESTNET with Circle test USDC; the relayer is the
+// provider's throwaway testnet key (the payer pays no gas). The HTTP server binds 127.0.0.1 only (not hosted).
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { keccak256, toBytes, getAddress, verifyTypedData, parseEventLogs } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, read, publicClient, assertChain } from "../lib/chain.mjs";
-import { ANVIL_KEYS, AGENT_DIR, ROOT, LOCAL_CHAIN_ID, STATES, PUBLIC_BASE_URL, TOKEN_EIP712, ABI } from "../lib/config.mjs";
+import { ANVIL_KEYS, AGENT_DIR, ROOT, CHAIN_ID, STATES, PUBLIC_BASE_URL, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
@@ -20,20 +22,20 @@ import { jcs } from "../lib/canonical.mjs";
 import { URLS } from "../lib/artifacts.mjs";
 
 const PORT = Number(process.env.X402_PORT ?? new URL(PUBLIC_BASE_URL).port ?? 4020);
-const PRICE = BigInt(process.env.DEMO_PRICE ?? "2000000"); // 2 USDC: above default instantThreshold -> evaluator path
+const PRICE = BigInt(process.env.DEMO_PRICE ?? (NETWORK === "local" ? "2000000" : "1000000")); // local 2 USDC; testnet 1 test USDC. No provider bond -> evaluator path
 const DEADLINE_SECONDS = Number(process.env.DEMO_DEADLINE_SECONDS ?? 3600);
-const PROVIDER_KEY = process.env.AGENTCOIN_PROVIDER_KEY ?? ANVIL_KEYS.provider;
-const EVALUATOR = getAddress(process.env.AGENTCOIN_EVALUATOR ?? privateKeyToAccount(ANVIL_KEYS.evaluator).address);
+const PROVIDER_KEY = process.env.AGENTCOIN_PROVIDER_KEY ?? roleKey("provider");
+const EVALUATOR = getAddress(process.env.AGENTCOIN_EVALUATOR ?? privateKeyToAccount(roleKey("evaluator")).address);
 const provider = wallet(PROVIDER_KEY);
-// Mock facilitator relayer (pays local gas for settle). Anvil dev key; local only.
-const facilitator = wallet(process.env.AGENTCOIN_FACILITATOR_KEY ?? ANVIL_KEYS.deployer);
+// Mock facilitator relayer (pays gas for settle). local: Anvil dev key. base-sepolia: provider testnet key.
+const facilitator = wallet(process.env.AGENTCOIN_FACILITATOR_KEY ?? (NETWORK === "local" ? ANVIL_KEYS.deployer : roleKey("facilitator")));
 const SPEC_TEXT = "agentcoin-demo-resource/v1: JSON object with fields resource, jobId, payload";
 const SPEC_HASH = keccak256(toBytes(SPEC_TEXT));
 const usedJobs = new Set();
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
-const artifact = (f) => JSON.parse(readFileSync(path.join(AGENT_DIR, "artifacts", f), "utf8"));
+const artifact = (f) => JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, f), "utf8"));
 
 export const offer = () => ({ provider: provider.account.address, evaluator: EVALUATOR, amount: PRICE, deadlineSeconds: BigInt(DEADLINE_SECONDS), specHash: SPEC_HASH });
 const offerJson = (o) => ({ provider: o.provider, evaluator: o.evaluator, amount: o.amount.toString(), deadlineSeconds: Number(o.deadlineSeconds), specHash: o.specHash });
@@ -49,7 +51,7 @@ async function exactRequirements() {
   ]);
   return {
     scheme: "exact",
-    network: `eip155:${LOCAL_CHAIN_ID}`,
+    network: `eip155:${CHAIN_ID}`,
     amount: PRICE.toString(),
     asset: c.usdc.address,
     payTo,
@@ -83,7 +85,7 @@ async function escrowRequirements() {
   const q = await read(c.escrow, "quote", [PRICE, 0n]);
   return {
     scheme: "agentcoin-escrow",
-    network: `eip155:${LOCAL_CHAIN_ID}`,
+    network: `eip155:${CHAIN_ID}`,
     amount: PRICE.toString(),
     asset: c.usdc.address,
     payTo: provider.account.address,
@@ -114,8 +116,8 @@ const resourceInfo = () => ({
   url: URLS.demoResource,
   description: "Demo JSON resource paid through AgentCoin escrow; delivery hash is submitted on chain for evaluator verdict.",
   mimeType: "application/json",
-  serviceName: "AgentCoin local demo",
-  tags: ["escrow", "evaluator", "usdc", "local"],
+  serviceName: `AgentCoin demo (${NETWORK}, served from 127.0.0.1)`,
+  tags: ["escrow", "evaluator", "usdc", NETWORK === "local" ? "local" : "testnet"],
 });
 
 function bazaar() {
@@ -179,7 +181,7 @@ export async function checkExactAuthorization(paymentPayload, requirements, now)
   if (msg.value !== BigInt(requirements.amount)) return fail("invalid_exact_evm_payload_authorization_value", msg);
   if (msg.validBefore < BigInt(now) + 6n) return fail("invalid_exact_evm_payload_authorization_valid_before", msg);
   if (msg.validAfter > BigInt(now)) return fail("invalid_exact_evm_payload_authorization_valid_after", msg);
-  const domain = { name: requirements.extra.name, version: requirements.extra.version, chainId: LOCAL_CHAIN_ID, verifyingContract: getAddress(requirements.asset) };
+  const domain = { name: requirements.extra.name, version: requirements.extra.version, chainId: CHAIN_ID, verifyingContract: getAddress(requirements.asset) };
   const ok = await verifyTypedData({ address: msg.from, domain, types: AUTH_TYPES, primaryType: "TransferWithAuthorization", message: msg, signature }).catch(() => false);
   if (!ok) return fail("invalid_exact_evm_payload_signature", msg);
   return { ok: true, msg };
@@ -280,7 +282,7 @@ export function createServer() {
       }
 
       if (req.method === "GET" && url.pathname === "/facilitator/supported") {
-        return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${LOCAL_CHAIN_ID}`, extra: { assetTransferMethod: "eip3009" } }, { x402Version: 2, scheme: "agentcoin-escrow", network: `eip155:${LOCAL_CHAIN_ID}` }], extensions: ["bazaar"], note: "mock facilitator, local chain only" });
+        return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { assetTransferMethod: "eip3009" } }, { x402Version: 2, scheme: "agentcoin-escrow", network: `eip155:${CHAIN_ID}` }], extensions: ["bazaar"], note: `mock in-process facilitator for ${NETWORK} (chainId ${CHAIN_ID}); not a hosted facilitator` });
       }
 
       if (req.method === "GET" && url.pathname === "/v1/demo/resource") {
@@ -314,7 +316,7 @@ export function createServer() {
           if (!v.isValid) return reject(v.invalidReason);
           usedJobs.add(String(payload.payload.jobId));
           jobId = BigInt(payload.payload.jobId);
-          settle = { success: true, transaction: payload.payload.txHash, network: `eip155:${LOCAL_CHAIN_ID}`, payer: v.payer, amount: reqs.amount };
+          settle = { success: true, transaction: payload.payload.txHash, network: `eip155:${CHAIN_ID}`, payer: v.payer, amount: reqs.amount };
         }
         // Deliver, then submit the deliverable hash on chain as provider.
         const content = { resource: "agentcoin-demo", jobId: String(jobId), payload: { n: Number(jobId), servedAt: new Date().toISOString() } };

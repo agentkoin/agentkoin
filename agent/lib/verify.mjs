@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { getAddress, keccak256 } from "viem";
 import { publicClient, contracts, read } from "./chain.mjs";
-import { ROOT, LOCAL_CHAIN_ID } from "./config.mjs";
+import { ROOT, CHAIN_ID } from "./config.mjs";
 import { verifyEip191, verifyAgentCard } from "./sign.mjs";
 import { sha256Hex } from "./canonical.mjs";
 import { validateTrustManifest } from "./schema.mjs";
@@ -23,7 +23,7 @@ export function detectKind(doc) {
 async function checkAttestation(a, checks, prefix = "") {
   const sig = await verifyEip191(a);
   checks.push({ check: `${prefix}signature`, pass: sig.valid, detail: sig.valid ? `eip191 signer ${sig.signer}` : sig.reason });
-  checks.push({ check: `${prefix}chainId`, pass: Number(a.chainId) === LOCAL_CHAIN_ID, detail: String(a.chainId) });
+  checks.push({ check: `${prefix}chainId`, pass: Number(a.chainId) === CHAIN_ID, detail: String(a.chainId) });
   const blockNumber = BigInt(a.blockNumber);
   const c = contracts();
   if (a.type === "evaluator-stake") {
@@ -71,9 +71,9 @@ export async function verifyDocument(doc, opts = {}) {
     signer = sig.signer;
     checks.push({ check: "signature", pass: sig.valid, detail: sig.valid ? `eip191 signer ${sig.signer}` : sig.reason });
     checks.push({ check: "issuer == signer", pass: sig.valid && eq(doc.issuer, sig.signer), detail: doc.issuer });
-    checks.push({ check: "chainId", pass: doc.chainId === LOCAL_CHAIN_ID, detail: String(doc.chainId) });
+    checks.push({ check: "chainId", pass: doc.chainId === CHAIN_ID, detail: String(doc.chainId) });
     for (const [name, entry] of Object.entries(doc.contracts ?? {})) {
-      if (typeof entry !== "object") continue;
+      if (!entry || typeof entry !== "object") continue;
       const code = await publicClient.getCode({ address: entry.address });
       const h = code ? keccak256(code) : null;
       checks.push({ check: `contract ${name} codeHash`, pass: eq(h, entry.codeHash), detail: `${entry.address} chain ${h}` });
@@ -94,9 +94,13 @@ export async function verifyDocument(doc, opts = {}) {
       const fee = await publicClient.readContract({ ...c.arbitrator, address: doc.contracts.arbitrator.address, functionName: "arbitrationCost", args: [0n, 0n] }).catch(() => null);
       checks.push({ check: "fees.arbitrationFee == arbitrator.arbitrationCost(0, 0) (at latest)", pass: fee !== null && String(fee) === String(doc.fees.arbitrationFee), detail: `chain ${fee}` });
     }
-    const [, , idAddr] = doc.agent.agentRegistry.split(":");
-    const owner = await publicClient.readContract({ ...c.identity, address: idAddr, functionName: "ownerOf", args: [BigInt(doc.agent.agentId)] }).catch(() => null);
-    checks.push({ check: "ERC-8004 agentId owner == issuer", pass: eq(owner, doc.issuer), detail: `owner ${owner}` });
+    if (doc.agent) {
+      const [, , idAddr] = doc.agent.agentRegistry.split(":");
+      const owner = await publicClient.readContract({ ...c.identity, address: idAddr, functionName: "ownerOf", args: [BigInt(doc.agent.agentId)] }).catch(() => null);
+      checks.push({ check: "ERC-8004 agentId owner == issuer", pass: eq(owner, doc.issuer), detail: `owner ${owner}` });
+    } else {
+      checks.push({ check: "ERC-8004 identity (informational)", pass: true, detail: "none: no identity registry on this network; issuer is identified by its signing address only" });
+    }
     for (const rule of doc.disputeRules ?? []) {
       let h = null;
       try { h = sha256Hex(readFileSync(path.join(ROOT, rule.path))); } catch {}
@@ -121,7 +125,7 @@ export async function verifyDocument(doc, opts = {}) {
     checks.push({ check: "signature (eip191 sidecar over RFC8785 registration)", pass: sig.valid, detail: sig.valid ? sig.signer : sig.reason });
     for (const reg of doc.document.registrations ?? []) {
       const [, chain, addr] = reg.agentRegistry.split(":");
-      checks.push({ check: "registration chain", pass: Number(chain) === LOCAL_CHAIN_ID, detail: reg.agentRegistry });
+      checks.push({ check: "registration chain", pass: Number(chain) === CHAIN_ID, detail: reg.agentRegistry });
       const owner = await publicClient.readContract({ ...c.identity, address: addr, functionName: "ownerOf", args: [BigInt(reg.agentId)] }).catch(() => null);
       checks.push({ check: `agentId ${reg.agentId} owner == signer`, pass: eq(owner, sig.signer), detail: `owner ${owner}` });
       const uri = await publicClient.readContract({ ...c.identity, address: addr, functionName: "tokenURI", args: [BigInt(reg.agentId)] }).catch(() => null);
@@ -131,5 +135,5 @@ export async function verifyDocument(doc, opts = {}) {
     checks.push({ check: "kind", pass: false, detail: "unrecognized document; expected trust manifest, attestation, A2A agent card, or {document, signature} ERC-8004 registration" });
   }
   if (expectedSigner) checks.push({ check: "signer == expectedSigner", pass: eq(signer, expectedSigner), detail: `${signer}` });
-  return { kind, valid: checks.every((x) => x.pass), signer: signer ? getAddress(signer) : null, chainId: LOCAL_CHAIN_ID, checks };
+  return { kind, valid: checks.every((x) => x.pass), signer: signer ? getAddress(signer) : null, chainId: CHAIN_ID, checks };
 }

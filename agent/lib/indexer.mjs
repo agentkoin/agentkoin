@@ -1,7 +1,7 @@
 // Minimal event indexer (SPEC-v0 §4). Derives evaluator reputation from escrow + registry events.
 // Returns raw counts plus the tx hashes each count was derived from. No scores, no weighting.
 import { getAddress } from "viem";
-import { publicClient, contracts, read } from "./chain.mjs";
+import { publicClient, contracts, read, contractEvents } from "./chain.mjs";
 import { envelope } from "./protocol.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
@@ -12,8 +12,8 @@ export async function evaluatorReputation(evaluatorAddr) {
   const evaluator = getAddress(evaluatorAddr);
   const toBlock = await publicClient.getBlockNumber();
   const fromBlock = BigInt(c.d.deployBlock ?? 0);
-  const logs = await publicClient.getContractEvents({ ...c.escrow, fromBlock, toBlock });
-  const regLogs = await publicClient.getContractEvents({ ...c.registry, fromBlock, toBlock, args: { evaluator } });
+  const logs = await contractEvents(c.escrow, { fromBlock, toBlock });
+  const regLogs = await contractEvents(c.registry, { fromBlock, toBlock, args: { evaluator } });
 
   const jobs = new Map(); // jobId -> { amount, submittedTs }
   for (const l of logs) if (l.eventName === "JobCreated" && getAddress(l.args.evaluator) === evaluator) jobs.set(l.args.jobId, { amount: l.args.amount });
@@ -79,7 +79,7 @@ export async function evaluatorReputation(evaluatorAddr) {
   // ERC-8183 adapter jobs (external kernels naming the adapter as evaluator).
   const adapter = { jobsAccepted: [], verdicts: [], verdictsOverturned: [], missedVerdicts: [] };
   if (c.adapter.address) {
-    const alogs = await publicClient.getContractEvents({ ...c.adapter, fromBlock, toBlock });
+    const alogs = await contractEvents(c.adapter, { fromBlock, toBlock });
     const ids = new Set(alogs.filter((l) => l.eventName === "AssignmentAccepted" && getAddress(l.args.evaluator) === evaluator).map((l) => l.args.id));
     const aev = (l) => ({ event: l.eventName, id: s(l.args.id), txHash: l.transactionHash, blockNumber: s(l.blockNumber) });
     for (const l of alogs) {

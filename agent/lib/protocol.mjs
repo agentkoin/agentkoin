@@ -2,16 +2,17 @@
 // raw on-chain integers (USDC 6-decimal) serialized as decimal strings. Every response carries
 // chainId, block and contract addresses so the caller can re-check it against the chain.
 import { getAddress, keccak256 } from "viem";
-import { publicClient, contracts, read } from "./chain.mjs";
-import { STATES, OUTCOMES, LOCAL_CHAIN_ID } from "./config.mjs";
+import { publicClient, contracts, read, contractEvents } from "./chain.mjs";
+import { STATES, OUTCOMES, CHAIN_ID, NETWORK } from "./config.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
 const BPS = 10000n;
 
 export function envelope(c, blockNumber) {
   return {
-    chainId: LOCAL_CHAIN_ID,
-    network: `eip155:${LOCAL_CHAIN_ID}`,
+    chainId: CHAIN_ID,
+    network: `eip155:${CHAIN_ID}`,
+    networkName: NETWORK,
     blockNumber: s(blockNumber),
     contracts: {
       escrow: c.escrow.address,
@@ -110,7 +111,7 @@ export async function jobStatus(jobId) {
   if (id === 0n || id > count) return { ...envelope(c, blockNumber), jobId: s(id), exists: false };
   const [j, d] = await Promise.all([read(c.escrow, "getJob", [id]), read(c.escrow, "getDispute", [id])]);
   const cfg = await read(c.escrow, "config", [j.configVersion]);
-  const logs = await publicClient.getContractEvents({ ...c.escrow, fromBlock: BigInt(c.d.deployBlock ?? 0), args: { jobId: id } });
+  const logs = await contractEvents(c.escrow, { fromBlock: BigInt(c.d.deployBlock ?? 0), toBlock: blockNumber, args: { jobId: id } });
   const job = {
     jobId: s(id),
     exists: true,
@@ -151,6 +152,7 @@ export async function jobStatus(jobId) {
 export async function codeHashes(c) {
   const out = {};
   for (const [k, v] of Object.entries(manifestContracts(c))) {
+    if (!v.address) continue; // e.g. identityRegistry on networks without one
     const code = await publicClient.getCode({ address: v.address });
     out[k] = code ? keccak256(code) : null;
   }

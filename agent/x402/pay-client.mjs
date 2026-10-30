@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// x402 v2 client for the AgentCoin resource server (scheme "exact", EVM, eip3009).
+//   1. GET the resource -> 402 + PAYMENT-REQUIRED (base64 JSON) with accepts[].
+//   2. Pick accepts[scheme=exact]; check network == this client's chain, payTo == factory.routeFor(extra.agentcoin.offer)
+//      on chain (offer-bound escrow route, not an arbitrary address), amount <= MAX_PAY.
+//   3. Sign EIP-3009 TransferWithAuthorization(from=payer, to=payTo, value=amount) under the token's EIP-712 domain.
+//   4. GET again with PAYMENT-SIGNATURE; print the resource and the decoded PAYMENT-RESPONSE (settle tx, jobId).
+// Usage: AGENTCOIN_NETWORK=base-sepolia node x402/pay-client.mjs [url]   (default http://127.0.0.1:4020/v1/demo/resource)
+// Payer key: AGENTCOIN_PAYER_KEY, else the network's "client" role key (local: Anvil dev key; base-sepolia: .secrets
+// throwaway testnet key). The key is never printed. Only loopback URLs are accepted.
+import { getAddress, toHex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { randomBytes } from "node:crypto";
+import { CHAIN_ID, roleKey, isLoopback } from "../lib/config.mjs";
+import { contracts, read, publicClient } from "../lib/chain.mjs";
+
+const AUTH_TYPES = {
+  TransferWithAuthorization: [
+    { name: "from", type: "address" },
+    { name: "to", type: "address" },
+    { name: "value", type: "uint256" },
+    { name: "validAfter", type: "uint256" },
+    { name: "validBefore", type: "uint256" },
+    { name: "nonce", type: "bytes32" },
+  ],
+};
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
+const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
+
+export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "1000000"), log = () => {} } = {}) {
+  if (!isLoopback(url)) throw new Error(`refusing non-loopback resource URL ${url}`);
+  const payer = privateKeyToAccount(process.env.AGENTCOIN_PAYER_KEY ?? roleKey("client"));
+  const r1 = await fetch(url);
+  if (r1.status !== 402) throw new Error(`expected 402, got ${r1.status}`);
+  const pr = unb64(r1.headers.get("payment-required"));
+  const req = pr.accepts.find((a) => a.scheme === "exact");
+  if (!req) throw new Error("no exact scheme offered");
+  if (req.network !== `eip155:${CHAIN_ID}`) throw new Error(`network ${req.network} != eip155:${CHAIN_ID}`);
+  if (BigInt(req.amount) > maxPay) throw new Error(`amount ${req.amount} > MAX_PAY ${maxPay}`);
+  const c = contracts();
+  if (getAddress(req.asset) !== getAddress(c.usdc.address)) throw new Error("asset != deployment token");
+  const ag = req.extra.agentcoin;
+  if (getAddress(ag.depositRouteFactory) !== getAddress(c.routeFactory.address)) throw new Error("factory != deployment factory");
+  const o = { ...ag.offer, amount: BigInt(ag.offer.amount), deadlineSeconds: BigInt(ag.offer.deadlineSeconds) };
+  const route = await read(c.routeFactory, "routeFor", [o]);
+  if (getAddress(route) !== getAddress(req.payTo)) throw new Error(`payTo ${req.payTo} != routeFor(offer) ${route}`);
+  if (BigInt(ag.offer.amount) !== BigInt(req.amount)) throw new Error("offer amount != requirement amount");
+  log({ step: "402", payTo: req.payTo, amount: req.amount, offer: ag.offer, evaluatorActive: ag.evaluatorActive });
+  const now = (await publicClient.getBlock()).timestamp;
+  const authorization = { from: payer.address, to: getAddress(req.payTo), value: req.amount, validAfter: String(now - 60n), validBefore: String(now + BigInt(req.maxTimeoutSeconds)), nonce: toHex(randomBytes(32)) };
+  const signature = await payer.signTypedData({
+    domain: { name: req.extra.name, version: req.extra.version, chainId: CHAIN_ID, verifyingContract: getAddress(req.asset) },
+    types: AUTH_TYPES,
+    primaryType: "TransferWithAuthorization",
+    message: { ...authorization, value: BigInt(authorization.value), validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore) },
+  });
+  const payload = { x402Version: 2, resource: pr.resource, accepted: req, payload: { signature, authorization } };
+  const r2 = await fetch(url, { headers: { "PAYMENT-SIGNATURE": b64(payload) } });
+  const body = await r2.json();
+  const resp = r2.headers.get("payment-response");
+  if (r2.status !== 200) throw new Error(`payment rejected (${r2.status}): ${body.error ?? JSON.stringify(body).slice(0, 300)}`);
+  return { status: r2.status, payer: payer.address, authorizationNonce: authorization.nonce, resource: body, paymentResponse: resp ? unb64(resp) : null };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const url = process.argv[2] ?? "http://127.0.0.1:4020/v1/demo/resource";
+  const out = await payExact(url, { log: (x) => console.error(JSON.stringify(x)) });
+  console.log(JSON.stringify(out, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+}

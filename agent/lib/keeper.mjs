@@ -23,7 +23,8 @@
 // Reorg handling beyond the configured depth/finality is out of scope (see SECURITY-NOTES).
 import { getAddress, parseEventLogs, zeroAddress } from "viem";
 import { publicClient, read, send } from "./chain.mjs";
-import { ABI, LOCAL_CHAIN_ID } from "./config.mjs";
+import { ABI } from "./config.mjs";
+const LOCAL_CHAIN_ID = 31337;
 
 export const CLAIM_STATUS = ["None", "Pending", "Credited", "Frozen"];
 export const DEFAULT_CONFIRMATIONS = BigInt(process.env.AGENTCOIN_KEEPER_CONFIRMATIONS ?? 2);

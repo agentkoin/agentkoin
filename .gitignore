@@ -13,3 +13,6 @@ agent/.keys/
 # throwaway testnet deployer key (never commit)
 .secrets/
 deployments/fork-*.json
+
+# agent event-log cache (public RPC getLogs results)
+agent/.cache/

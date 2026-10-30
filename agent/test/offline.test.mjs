@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { signEip191, verifyEip191, signAgentCard, verifyAgentCard, addressFromJwk, jwkFromPrivateKey, jwksFor } from "../lib/sign.mjs";
 import { checkExactAuthorization, AUTH_TYPES } from "../x402/server.mjs";
-import { TOKEN_EIP712, LOCAL_CHAIN_ID } from "../lib/config.mjs";
+import { TOKEN_EIP712, CHAIN_ID } from "../lib/config.mjs";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { jcs } from "../lib/canonical.mjs";
 import { TOOLS } from "../mcp/tools.mjs";
@@ -90,12 +90,12 @@ test("A-4: card protected header carries jku; JWKS with same kid+key verifies; m
 test("A-1: x402 exact authorization checks (signature, recipient, value, window)", async () => {
   const asset = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
   const payTo = "0x2BEb502a732F0986239d7B1C09B78fc0c6Ad41CC";
-  const requirements = { scheme: "exact", network: `eip155:${LOCAL_CHAIN_ID}`, amount: "2000000", asset, payTo, maxTimeoutSeconds: 300, extra: { ...TOKEN_EIP712, assetTransferMethod: "eip3009" } };
+  const requirements = { scheme: "exact", network: `eip155:${CHAIN_ID}`, amount: "2000000", asset, payTo, maxTimeoutSeconds: 300, extra: { ...TOKEN_EIP712, assetTransferMethod: "eip3009" } };
   const now = 1_000_000n;
   const authorization = { from: addr, to: payTo, value: "2000000", validAfter: "0", validBefore: String(now + 300n), nonce: "0x" + "11".repeat(32) };
   const sign = (a, domainName = TOKEN_EIP712.name) =>
     privateKeyToAccount(pk).signTypedData({
-      domain: { name: domainName, version: TOKEN_EIP712.version, chainId: LOCAL_CHAIN_ID, verifyingContract: asset },
+      domain: { name: domainName, version: TOKEN_EIP712.version, chainId: CHAIN_ID, verifyingContract: asset },
       types: AUTH_TYPES,
       primaryType: "TransferWithAuthorization",
       message: { ...a, value: BigInt(a.value), validAfter: BigInt(a.validAfter), validBefore: BigInt(a.validBefore) },

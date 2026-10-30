@@ -32,7 +32,18 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
   - refunds the bond and the held fee to the challenger.
   - A ruling that arrives after that reverts.
 - `MockArbitrator` is a test stub: the owner rules by hand and sets a flat fee.
-- Arbitrators that need payment with the request (for example Kleros) do not fit this flow. E-17c: a pay-on-request wrapper is documented as future work and not built.
+- Arbitrators that need payment with the request (for example Kleros) do not fit this flow. E-17c: v0.3 adds a stub wrapper (below).
+
+### External arbitration adapter stubs (v0.3, local only, UNAUDITED)
+- `KlerosArbitratorAdapter` and `UMAArbitratorAdapter` (`src/arbitration/`) are thin `IArbitrator` stubs tested only against
+  mocks. They are not deployed anywhere and have not been run against real Kleros or UMA contracts.
+- Both trust their owner: the owner sets the allowlist of arbitrables, the token fee charged to the escrow, and can withdraw
+  tokens (and, for Kleros, native currency) from the adapter at any time, including fees for open disputes.
+- Kleros adapter: pays the native Kleros cost from its own prefunded balance (`InsufficientPrepayment` otherwise); exchange-rate
+  risk between that cost and the token fee is on the owner. Ruling 0 (refused) lets the original verdict stand. Appeals are
+  not handled.
+- UMA adapter: the outcome is whatever OOv3 resolves for a proposed claim; a proposer who is not challenged during liveness sets
+  the ruling. One pending proposal per dispute. If nobody proposes, the escrow's `resolveStaleDispute` timeout applies.
 
 ### Evaluators
 - Evaluators are trusted to judge, within economic bounds:
@@ -92,6 +103,12 @@ Design decisions and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`. Gas figures ar
 - **Finality and reorgs (A-1g, v0.1.2).** A keeper only votes on logs at or below its safe head: `min(latest - confirmations, finalized)` when the RPC supports the `finalized` tag (default off on chain 31337, `--finalized-tag` forces it), else `latest - confirmations` (default 2, `AGENTCOIN_KEEPER_CONFIRMATIONS`). Before voting it re-fetches the receipt and checks that the log's block hash is canonical; a log that was reorged out is not voted on, and a pending log holds back the scan cursor. Residual: a reorg deeper than the depth or past `finalized` after k votes is not handled on-chain; the credit stands, bounded by the route's balance or vault balance.
 - **Reputation is computed off-chain** from events by rescanning on every call (A-8), and is not itself attested on-chain beyond the manifest snapshot.
 - **The arbitration fee is fixed at challenge time.** A later fee change does not affect open disputes. Fees are assumed to be in the job token.
+- **Base Sepolia testnet (v0.2/v0.3).** MockArbitrator is owner-ruled (the deployer decides every testnet dispute); 0.5 USDC
+  from the v0.3 dispute is stuck in it (no withdraw). MockERC8183Kernel is deployed as a flagged mock. Keeper k = 1 (deployer).
+  The x402 facilitator is in-process and, on Sepolia, relays with the provider key, so the provider pays settle gas and the
+  facilitator is not independent of the provider. Adapter config v2 uses testnet-short windows (eval 1h, challenge 10 min,
+  arbitration 1h, margin 10 min), far below the spec defaults. All keys are throwaway testnet keys in `.secrets/` (gitignored,
+  never logged).
 - **Mocks.** MockUSDC (EIP-3009, public `mint`), MockArbitrator, MockIdentityRegistry and MockERC8183Kernel are test fixtures. Real USDC differs: it has a blocklist and pause, `transferWithAuthorization` and fees behave differently, and it is an upgradeable proxy. None of this has been tested against real tokens or real kernels.
 - **Exposure cap vs. slash size.** Covered above under Evaluators.
 - **No ERC-2771 or ERC-2612**, no hooks, no upgradeability.

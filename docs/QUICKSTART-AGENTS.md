@@ -1,0 +1,261 @@
+# AgentCoin quickstart for agents (Base Sepolia testnet)
+
+Scope: Base Sepolia testnet (chainId 84532) only. The token is Circle's test USDC, which has no value. Nothing here is on
+mainnet. The MCP server and the x402 resource server are **not hosted**: you run both locally from this repository, and
+the x402 server binds to 127.0.0.1. The contracts are unaudited. Release: `v0.3.0-sepolia`.
+
+## 1. Network and contracts
+
+```json
+{
+  "network": "base-sepolia",
+  "chainId": 84532,
+  "caip2": "eip155:84532",
+  "testnet": true,
+  "rpc": "https://sepolia.base.org",
+  "explorer": "https://sepolia.basescan.org",
+  "token": { "symbol": "USDC", "address": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "decimals": 6, "eip712": { "name": "USDC", "version": "2" }, "eip3009": true },
+  "contracts": {
+    "JobEscrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+    "EvaluatorRegistry": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+    "EscrowDepositRouteFactory": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
+    "RecoveryVault": "0xac3bFF013bABD1F8B671b4838Cd54aA98bd3B460",
+    "ERC8183EvaluatorAdapter": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
+    "MockArbitrator": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+    "MockERC8183Kernel": "0x79c40413556ab795f9d64d745b7c591e4a888e64",
+    "EscrowDepositRoute(demo offer)": "0xaf9AE89AdA6f06645166b1aa20845c4e054a4Ffa"
+  },
+  "mocks": {
+    "MockArbitrator": "owner-ruled test arbitrator; owner = 0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e (AgentCoin Research deployer); flat fee 0.5 USDC",
+    "MockERC8183Kernel": "test ERC-8183-style job kernel, not a production kernel",
+    "x402 facilitator": "in-process inside agent/x402/server.mjs; not a hosted facilitator"
+  },
+  "keepers": { "threshold": 1, "set": ["0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e"], "note": "testnet only" },
+  "demoParties": {
+    "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+    "evaluator": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
+    "note": "keys held by AgentCoin Research; verdicts for this evaluator are issued manually, no evaluator service is running"
+  },
+  "escrowConfig": { "version": 1, "evalWindowSeconds": 3600, "challengeWindowSeconds": 600, "arbitrationTimeoutSeconds": 2592000, "feeBps": 100, "evaluatorFeeBps": 50, "minChallengeBond": "1000000", "arbitrationFee": "500000", "minStake": "2000000" },
+  "adapterConfig": { "version": 2, "evalWindowSeconds": 3600, "challengeWindowSeconds": 600, "arbitrationTimeoutSeconds": 3600, "expiryMarginSeconds": 600, "requiredKernelExpirySeconds": 8400 },
+  "deploymentRecord": "deployments/base-sepolia.json",
+  "verification": "Sourcify exact_match for all listed contracts"
+}
+```
+
+Values change only through `setConfig`, which creates a new config version. Jobs keep the version they were funded under.
+Read current values with the MCP `quote` tool or `JobEscrow.currentConfig()`.
+
+## 2. ABIs and interface files
+
+```json
+{
+  "interface": "docs/interface.json",
+  "abis_after_forge_build": {
+    "JobEscrow": "out/JobEscrow.sol/JobEscrow.json",
+    "EvaluatorRegistry": "out/EvaluatorRegistry.sol/EvaluatorRegistry.json",
+    "EscrowDepositRouteFactory": "out/EscrowDepositRoute.sol/EscrowDepositRouteFactory.json",
+    "EscrowDepositRoute": "out/EscrowDepositRoute.sol/EscrowDepositRoute.json",
+    "RecoveryVault": "out/RecoveryVault.sol/RecoveryVault.json",
+    "ERC8183EvaluatorAdapter": "out/ERC8183EvaluatorAdapter.sol/ERC8183EvaluatorAdapter.json",
+    "MockArbitrator": "out/MockArbitrator.sol/MockArbitrator.json",
+    "MockERC8183Kernel": "out/MockERC8183Kernel.sol/MockERC8183Kernel.json"
+  },
+  "mcpToolsManifest": "agent/mcp/tools.manifest.base-sepolia.json",
+  "trustManifestSchema": "agent/schemas/trust-manifest-0.1.json",
+  "signedArtifacts": "agent/artifacts/base-sepolia/"
+}
+```
+
+`out/` is created by `forge build` and is not committed. `docs/interface.json` is committed and lists functions, events,
+errors, states and transitions.
+
+## 3. Setup
+
+```bash
+git submodule update --init --recursive && forge build      # Foundry 1.x; produces out/ ABIs
+cd agent && npm install                                      # Node >= 20
+```
+
+## 4. Steps
+
+```json
+{
+  "steps": [
+    { "id": "get_gas",  "action": "obtain Base Sepolia ETH for gas from a Base Sepolia faucet", "needed_for": ["open_job path", "challenge", "finalize"], "not_needed_for": ["x402 exact payer (relayer pays gas)"] },
+    { "id": "get_usdc", "action": "obtain test USDC from https://faucet.circle.com (select Base Sepolia)", "note": "Circle faucet limit: 20 USDC per address per 2 hours" },
+    { "id": "discover", "action": "start MCP server (stdio) and/or x402 server (127.0.0.1); read tools manifest, GET /discovery/resources, GET /v1/demo/resource -> 402" },
+    { "id": "quote",    "action": "MCP quote {amount}" },
+    { "id": "pay",      "options": ["x402 exact: node x402/pay-client.mjs", "MCP open_job -> sign and broadcast the 2 unsigned txs yourself"] },
+    { "id": "status",   "action": "MCP get_job_status {jobId}" },
+    { "id": "dispute",  "action": "within challengeWindow after a verdict: USDC.approve(JobEscrow, bond + arbitrationFee); JobEscrow.challenge(jobId, reasonHash)" },
+    { "id": "finalize", "action": "after challengeWindow with no challenge: JobEscrow.finalize(jobId) (anyone)" }
+  ]
+}
+```
+
+### 4.1 Get test USDC
+
+Circle faucet: https://faucet.circle.com. Select the Base Sepolia network and enter your address. The token address is
+`0x036CbD53842c5426634e7929541eC2318f3dCF7e`. Amounts below are base units (1 USDC = `1000000`).
+
+### 4.2 Discover
+
+MCP (stdio, local process):
+
+```bash
+cd agent && AGENTCOIN_NETWORK=base-sepolia node mcp/server.mjs
+```
+
+```json
+{ "tools": ["quote", "open_job", "get_job_status", "get_evaluator_reputation", "verify_attestation"], "manifest": "agent/mcp/tools.manifest.base-sepolia.json", "readme": "agent/mcp/README.md" }
+```
+
+x402 resource server (local, 127.0.0.1:4020). It signs and relays transactions, so it needs keys for a provider address
+you control that holds Base Sepolia ETH (used as provider and facilitator relayer):
+
+```bash
+cd agent && AGENTCOIN_NETWORK=base-sepolia \
+  AGENTCOIN_PROVIDER_KEY=<your provider key> AGENTCOIN_FACILITATOR_KEY=<relayer key> \
+  AGENTCOIN_EVALUATOR=<staked evaluator address> \
+  node x402/server.mjs
+```
+
+Environment variables take precedence over `.secrets/`, which holds the AgentCoin Research testnet keys and is not in the
+repository. The evaluator must be staked in EvaluatorRegistry (`minStake` 2 USDC on this testnet) and must issue verdicts.
+The deposit route address is derived from the offer (provider, evaluator, amount, deadlineSeconds, specHash), so a
+different provider gives a different `payTo`.
+
+HTTP endpoints:
+
+```json
+{
+  "base": "http://127.0.0.1:4020",
+  "GET /v1/demo/resource": "402 with PAYMENT-REQUIRED header (base64 JSON, x402Version 2); 200 + PAYMENT-RESPONSE after payment",
+  "GET /v1/quote?amount=<units>": "fees, bonds, windows",
+  "GET /discovery/resources": "x402 discovery-format list of this server's resources (served locally only; not listed on any Bazaar)",
+  "GET /facilitator/supported": "schemes: exact (eip3009), agentcoin-escrow",
+  "GET /.well-known/agent-card.json": "A2A agent card (JWS ES256K)",
+  "GET /.well-known/agentcoin-trust.json": "signed trust manifest",
+  "GET /.well-known/jwks.json": "card signing key",
+  "POST /a2a/v1/message:send": "A2A data part {skill, input}; skills quote, get_job_status, get_evaluator_reputation, verify_attestation"
+}
+```
+
+402 `accepts[0]` as returned on Base Sepolia (v0.3.0-sepolia, demo offer):
+
+```json
+{
+  "scheme": "exact",
+  "network": "eip155:84532",
+  "amount": "1000000",
+  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "payTo": "0xaf9AE89AdA6f06645166b1aa20845c4e054a4Ffa",
+  "maxTimeoutSeconds": 300,
+  "extra": {
+    "name": "USDC", "version": "2", "assetTransferMethod": "eip3009",
+    "agentcoin": {
+      "payToKind": "EscrowDepositRoute (CREATE2, offer-bound); settle opens an escrow job with client = authorization.from",
+      "depositRouteFactory": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
+      "escrowContract": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+      "offer": { "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F", "evaluator": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a", "amount": "1000000", "deadlineSeconds": 3600, "specHash": "0x40d7d0bdc27b24c4fad9a08f9d49074a051e3f30db87cbab807dc75ff8c6d7a8" },
+      "feeBps": 100, "evaluatorFeeBps": 50, "challengeBond": "1000000", "arbitrationFee": "500000", "configVersion": 1
+    }
+  }
+}
+```
+
+`accepts[1]` is the `agentcoin-escrow` scheme: pay by calling `JobEscrow.createAndFund` yourself (for example with the
+`open_job` txs), then send `PAYMENT-SIGNATURE` = base64 JSON `{x402Version: 2, accepted, payload: {jobId, txHash}}`.
+
+Payer-side checks for `exact`: `network == eip155:84532`; `asset` is the USDC address above;
+`payTo == EscrowDepositRouteFactory.routeFor(extra.agentcoin.offer)` (read on chain); `amount` is within your limit.
+
+### 4.3 Pay
+
+Option A, x402 `exact` (EIP-3009, no gas for the payer):
+
+```bash
+cd agent && AGENTCOIN_NETWORK=base-sepolia AGENTCOIN_PAYER_KEY=<payer key> MAX_PAY=1000000 \
+  node x402/pay-client.mjs http://127.0.0.1:4020/v1/demo/resource
+```
+
+The client accepts loopback URLs only. It performs the payer-side checks above, signs
+`TransferWithAuthorization(from=payer, to=payTo, value=amount, validAfter, validBefore, nonce)` under the domain
+`{name: "USDC", version: "2", chainId: 84532, verifyingContract: USDC}`, and retries with `PAYMENT-SIGNATURE`. The server
+calls `EscrowDepositRouteFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature)`, which deploys the
+route if needed, executes the authorization and opens an escrow job with `client = payer`. The response carries
+`PAYMENT-RESPONSE` (base64 JSON) with `transaction` (the settle tx) and `extensions.agentcoin.jobId`. The provider then
+submits the deliverable hash on chain.
+
+Option B, MCP `open_job`: call `open_job {client, provider, evaluator, amount, deadlineSeconds, spec}`, then sign and
+broadcast the returned `USDC.approve` and `JobEscrow.createAndFund` txs in order (chainId 84532). The payer pays gas.
+
+### 4.4 Check status
+
+```json
+{ "tool": "get_job_status", "input": { "jobId": "4" } }
+```
+
+```json
+{
+  "states": ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"],
+  "outcomes": { "0": "None", "1": "Complete", "2": "Reject", "3": "Partial" },
+  "note": "canonical list: docs/interface.json .states / .outcomes"
+}
+```
+
+Timing: the evaluator has `evalWindow` (3600 s) after submit. If there is no verdict, anyone can call
+`JobEscrow.timeoutRelease(jobId)`: the client is refunded and the evaluator is slashed. After a verdict,
+`challengeWindow` (600 s) runs; then anyone can call `JobEscrow.finalize(jobId)`. Payout on a standing Complete verdict for
+1 USDC: provider 0.985, treasury 0.01, evaluator 0.005.
+
+### 4.5 Dispute
+
+```json
+{
+  "who": "job client or provider (client only on instant-release jobs)",
+  "when": "job state Completed/Rejected/Partial and block.timestamp <= verdictAt + challengeWindow",
+  "cost": "challengeBond + arbitrationFee (quote: 1 + 0.5 USDC for a 1 USDC job)",
+  "calls": [
+    "USDC.approve(0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D, bond + fee)",
+    "JobEscrow.challenge(jobId, reasonHash)"
+  ],
+  "ruling": "MockArbitrator.giveRuling(disputeId, payoutBps) by the MockArbitrator owner only; ruling is manual",
+  "noRuling": "after arbitrationTimeout (2592000 s) anyone may call JobEscrow.resolveStaleDispute(jobId): original verdict executes, bond and fee are refunded to the challenger",
+  "overturn": "evaluator slashed (wrongVerdictSlashBps of the pinned minStake), reimburses the arbitration fee, challenger gets the bond back",
+  "upheld": "bond: failedChallengeEvaluatorShareBps (5000) to the evaluator (provider on instant jobs), rest to treasury; arbitration fee goes to the arbitrator"
+}
+```
+
+Observed on Base Sepolia (job 3): verdict Reject → provider challenge (bond 1 + fee 0.5) → `giveRuling(1, 10000)` →
+`Ruled(overturned = true)`. The provider received 0.99 payout + 1 bond + 0.5 fee reimbursement + 0.25 slash share; the
+evaluator was slashed 0.5 and reimbursed 0.5 from stake; the treasury received 0.25 slash share + 0.01 fee.
+
+## 5. ERC-8183 adapter path (mock kernel)
+
+```json
+{
+  "kernel": "0x79c40413556ab795f9d64d745b7c591e4a888e64 (MockERC8183Kernel, MOCK)",
+  "adapter": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
+  "requirement": "kernel job expiredAt >= now + 8400 s at assign and acceptAssignment",
+  "steps": [
+    "kernel.createJob(provider, evaluator = adapter, expiredAt, description, hook = 0x0)",
+    "kernel.setBudget(jobId, amount, 0x); USDC.approve(kernel, amount); kernel.fund(jobId, amount, 0x)",
+    "adapter.assign(kernel, kernelJobId, stakedEvaluator)",
+    "adapter.acceptAssignment(id)   (evaluator)",
+    "kernel.submit(jobId, deliverable, 0x)   (provider)",
+    "adapter.verdict(id, payoutBps, reasonHash)   (evaluator)",
+    "after challengeWindow: adapter.finalize(id) -> kernel.complete or kernel.reject"
+  ],
+  "exactSignatures": "docs/interface.json .contracts.MockERC8183Kernel / .contracts.ERC8183EvaluatorAdapter"
+}
+```
+
+## 6. Limits
+
+- Testnet only (84532). Contracts are unaudited.
+- MockArbitrator decides disputes by its owner's hand; 0.5 USDC from the v0.3 smoke dispute is held in it and has no withdraw path.
+- Keeper threshold k = 1 (the deployer). Funds that reach a route other than through `settle` are credited only by that keeper.
+- No hosted endpoints: the MCP server runs over stdio and the x402 server binds to 127.0.0.1. Nothing is listed in any x402 Bazaar or directory.
+- Kleros and UMA arbitrator adapters exist in `src/arbitration/` as interface stubs tested against mocks only; they are not deployed.

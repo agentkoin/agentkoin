@@ -1,0 +1,34 @@
+{
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "name": "AgentCoin Evaluator Escrow (base-sepolia testnet)",
+  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Fee 1% of provider payout. Base Sepolia (testnet) (84532) testnet deployment; endpoints local-only (127.0.0.1), unaudited.",
+  "services": [
+    {
+      "name": "A2A",
+      "endpoint": "http://127.0.0.1:4020/.well-known/agent-card.json",
+      "version": "1.0"
+    },
+    {
+      "name": "MCP",
+      "endpoint": "stdio:node agent/mcp/server.mjs",
+      "version": "2025-11-25"
+    },
+    {
+      "name": "x402",
+      "endpoint": "http://127.0.0.1:4020/v1/quote",
+      "version": "2"
+    },
+    {
+      "name": "trust-manifest",
+      "endpoint": "http://127.0.0.1:4020/.well-known/agentcoin-trust.json",
+      "version": "agentcoin-trust/0.1"
+    }
+  ],
+  "x402Support": true,
+  "active": true,
+  "registrations": [],
+  "supportedTrust": [
+    "crypto-economic",
+    "reputation"
+  ]
+}

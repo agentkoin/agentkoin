@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { keccak256, toBytes, getAddress, parseEventLogs, encodeFunctionData } from "viem";
 import { contracts, wallet, send, read, publicClient } from "../lib/chain.mjs";
-import { ANVIL_KEYS, DEMO_SIGN, LOCAL_CHAIN_ID, STATES } from "../lib/config.mjs";
+import { ANVIL_KEYS, DEMO_SIGN, CHAIN_ID, STATES } from "../lib/config.mjs";
 import { quote, jobStatus, envelope } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
@@ -17,8 +17,9 @@ const evidence = z.array(z.looseObject({ event: z.string(), txHash: bytes32, blo
 const env = {
   chainId: z.number().int(),
   network: z.string(),
+  networkName: z.string().optional(),
   blockNumber: uint,
-  contracts: z.object({ escrow: address, evaluatorRegistry: address, token: address, arbitrator: address, identityRegistry: address, evaluatorAdapter: address, depositRouteFactory: address }),
+  contracts: z.object({ escrow: address, evaluatorRegistry: address, token: address, arbitrator: address, identityRegistry: address.nullable(), evaluatorAdapter: address, depositRouteFactory: address }),
 };
 
 export const TOOLS = [
@@ -241,7 +242,7 @@ export async function openJob(a) {
   const createData = encodeFunctionData({ abi: c.escrow.abi, functionName: "createAndFund", args: [provider, evaluator, amount, deadline, specHash] });
   const approveGas = await publicClient.estimateGas({ account: client, to: c.usdc.address, data: approveData }).catch(() => null);
   const tx = (step, label, to, data, gas) => ({
-    step, label, type: "eip1559", chainId: LOCAL_CHAIN_ID, from: client, to, data, value: "0", nonce: nonce + step - 1,
+    step, label, type: "eip1559", chainId: CHAIN_ID, from: client, to, data, value: "0", nonce: nonce + step - 1,
     gas: gas === null ? null : gas.toString(), maxFeePerGas: fees.maxFeePerGas.toString(), maxPriorityFeePerGas: fees.maxPriorityFeePerGas.toString(),
   });
   const out = {
@@ -251,7 +252,7 @@ export async function openJob(a) {
     amount: amount.toString(),
     specHash,
     deadline: deadline.toString(),
-    transactions: [tx(1, "MockUSDC.approve(escrow, amount)", c.usdc.address, approveData, approveGas), tx(2, "JobEscrow.createAndFund(provider, evaluator, amount, deadline, specHash)", c.escrow.address, createData, null)],
+    transactions: [tx(1, "USDC.approve(escrow, amount)", c.usdc.address, approveData, approveGas), tx(2, "JobEscrow.createAndFund(provider, evaluator, amount, deadline, specHash)", c.escrow.address, createData, null)],
     expectedJobId: (jobCount + 1n).toString(),
   };
   if (!w) return out;

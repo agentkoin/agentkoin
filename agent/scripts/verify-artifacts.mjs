@@ -2,10 +2,10 @@
 // Usage: node scripts/verify-artifacts.mjs [file.json ...] [--tamper]
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { AGENT_DIR } from "../lib/config.mjs";
+import { AGENT_DIR, ARTIFACTS_DIR } from "../lib/config.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 
-const dir = path.join(AGENT_DIR, "artifacts");
+const dir = ARTIFACTS_DIR;
 const load = (f) => JSON.parse(readFileSync(f, "utf8"));
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const tamper = process.argv.includes("--tamper");

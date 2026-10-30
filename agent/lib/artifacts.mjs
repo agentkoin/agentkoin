@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { getAddress } from "viem";
 import { publicClient, contracts, read } from "./chain.mjs";
-import { ROOT, LOCAL_CHAIN_ID, PUBLIC_BASE_URL } from "./config.mjs";
+import { ROOT, CHAIN_ID, PUBLIC_BASE_URL, NETWORK, NET } from "./config.mjs";
 import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts } from "./protocol.mjs";
 import { sha256Hex } from "./canonical.mjs";
 import { signEip191, signAgentCard, jwksFor } from "./sign.mjs";
@@ -23,11 +23,12 @@ export const URLS = {
   mcp: "stdio:node agent/mcp/server.mjs",
 };
 
+const LOCAL = NETWORK === "local";
 const fileHash = (rel) => ({ path: rel, sha256: sha256Hex(readFileSync(path.join(ROOT, rel))) });
 
 /** Operator-signed, individually verifiable claim about on-chain state at a block. */
 export async function attestation(claim, privateKey) {
-  return signEip191({ v: "agentcoin-attestation/0.1", chainId: LOCAL_CHAIN_ID, ...claim }, privateKey);
+  return signEip191({ v: "agentcoin-attestation/0.1", chainId: CHAIN_ID, ...claim }, privateKey);
 }
 
 export async function buildTrustManifest({ operator, agentId, evaluators }) {
@@ -58,6 +59,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     );
   }
   for (const [name, codeHash] of Object.entries(hashes)) {
+    if (codeHash === undefined) continue;
     const address = manifestContracts(c)[name].address;
     atts.push(await attestation({ type: "contract-code", subject: address, blockNumber: blockNumber.toString(), claim: { name, codeHash } }, operator.privateKey));
   }
@@ -65,17 +67,19 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     $schema: URLS.trustManifestSchema,
     v: "agentcoin-trust/0.1",
     issuer: getAddress(operator.address),
-    agent: { agentRegistry: `eip155:${LOCAL_CHAIN_ID}:${c.identity.address}`, agentId: String(agentId) },
-    chainId: LOCAL_CHAIN_ID,
-    network: `eip155:${LOCAL_CHAIN_ID}`,
+    agent: c.identity.address && agentId != null ? { agentRegistry: `eip155:${CHAIN_ID}:${c.identity.address}`, agentId: String(agentId) } : null,
+    chainId: CHAIN_ID,
+    network: `eip155:${CHAIN_ID}`,
     issuedAt: new Date().toISOString(),
     snapshotBlock: blockNumber.toString(),
     contracts: {
       escrow: { address: c.escrow.address, codeHash: hashes.escrow },
       evaluatorRegistry: { address: c.registry.address, codeHash: hashes.evaluatorRegistry },
-      token: { address: c.usdc.address, codeHash: hashes.token, symbol: "mUSDC", decimals: 6, note: "MockUSDC test token, not Circle USDC" },
+      token: LOCAL
+        ? { address: c.usdc.address, codeHash: hashes.token, symbol: "mUSDC", decimals: 6, note: "MockUSDC test token, not Circle USDC" }
+        : { address: c.usdc.address, codeHash: hashes.token, symbol: "USDC", decimals: 6, note: "Circle test USDC on Base Sepolia (testnet, no value); proxy contract, codeHash is of the proxy" },
       arbitrator: { address: arbitrator, codeHash: hashes.arbitrator, kind: "MockArbitrator (owner-ruled stub for Kleros/UMA)" },
-      identityRegistry: { address: c.identity.address, codeHash: hashes.identityRegistry, kind: "MockIdentityRegistry (ERC-8004 subset, local)" },
+      ...(c.identity.address ? { identityRegistry: { address: c.identity.address, codeHash: hashes.identityRegistry, kind: "MockIdentityRegistry (ERC-8004 subset, local)" } } : {}),
       evaluatorAdapter: { address: c.adapter.address, codeHash: hashes.evaluatorAdapter, kind: "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)" },
       depositRouteFactory: { address: c.routeFactory.address, codeHash: hashes.depositRouteFactory, kind: "EscrowDepositRouteFactory (x402 exact payTo routes)" },
       treasury,
@@ -99,7 +103,8 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     attestations: atts,
     endpoints: { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcp },
     limitations: [
-      "local Anvil prototype (chainId 31337); not deployed to any public network",
+      LOCAL ? "local Anvil prototype (chainId 31337); not deployed to any public network" : `${NET.name} (chainId ${CHAIN_ID}) TESTNET deployment only; no mainnet deployment; test USDC has no value`,
+      ...(LOCAL ? [] : ["no ERC-8004 identity registry on this network", "endpoints (x402, A2A, MCP) run locally on 127.0.0.1 only; not hosted", "single keeper (k=1, deployer)"]),
       "contracts unaudited",
       "arbitrator is an owner-controlled mock",
       "throwaway operator key",
@@ -110,11 +115,12 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
 
 export function buildRegistration({ agentId }) {
   const c = contracts();
+  const label = LOCAL ? "local prototype" : `${NETWORK} testnet`;
+  const where = LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) testnet deployment; endpoints local-only (127.0.0.1)`;
   return {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-    name: "AgentCoin Evaluator Escrow (local prototype)",
-    description:
-      "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Fee 1% of provider payout. Local Anvil (31337) prototype, unaudited.",
+    name: `AgentCoin Evaluator Escrow (${label})`,
+    description: `USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Fee 1% of provider payout. ${where}, unaudited.`,
     services: [
       { name: "A2A", endpoint: URLS.agentCard, version: "1.0" },
       { name: "MCP", endpoint: URLS.mcp, version: LATEST_PROTOCOL_VERSION },
@@ -123,19 +129,20 @@ export function buildRegistration({ agentId }) {
     ],
     x402Support: true,
     active: true,
-    registrations: [{ agentId: Number(agentId), agentRegistry: `eip155:${LOCAL_CHAIN_ID}:${c.identity.address}` }],
+    registrations: c.identity.address && agentId != null ? [{ agentId: Number(agentId), agentRegistry: `eip155:${CHAIN_ID}:${c.identity.address}` }] : [],
     supportedTrust: ["crypto-economic", "reputation"],
   };
 }
 
 export function buildAgentCard() {
   const skill = (id, name, description, tags, extra = {}) => ({ id, name, description, tags, inputModes: ["application/json"], outputModes: ["application/json"], ...extra });
+  const label = LOCAL ? "local prototype" : `${NETWORK} testnet`;
+  const where = LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) testnet; endpoints local-only (127.0.0.1)`;
   return {
-    name: "AgentCoin Evaluator Escrow (local prototype)",
-    description:
-      "USDC escrow for agent jobs with a staked evaluator. Outputs are JSON with chainId, contract addresses and tx hashes. Local Anvil (31337) prototype, unaudited.",
+    name: `AgentCoin Evaluator Escrow (${label})`,
+    description: `USDC escrow for agent jobs with a staked evaluator. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
-    provider: { organization: "AgentCoin (local prototype)", url: URLS.base },
+    provider: { organization: `AgentCoin (${label})`, url: URLS.base },
     version: "0.1.0",
     documentationUrl: `${URLS.base}/docs/interface.json`,
     capabilities: { streaming: false, pushNotifications: false },
@@ -150,6 +157,6 @@ export function buildAgentCard() {
   };
 }
 
-export const cardKid = (operator) => `did:pkh:eip155:${LOCAL_CHAIN_ID}:${getAddress(operator.address)}#secp256k1`;
+export const cardKid = (operator) => `did:pkh:eip155:${CHAIN_ID}:${getAddress(operator.address)}#secp256k1`;
 export const signCard = (card, operator) => signAgentCard(card, operator.privateKey, cardKid(operator), { jku: URLS.jwks });
 export const buildJwks = (operator) => jwksFor(operator.privateKey, cardKid(operator));

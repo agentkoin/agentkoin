@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-// AgentCoin MCP server (stdio). LOCAL ONLY: talks to Anvil (chainId 31337) at RPC_URL (loopback enforced).
+// AgentCoin MCP server (stdio only; no network listener). Network via AGENTCOIN_NETWORK:
+//   local (default): Anvil chainId 31337, loopback RPC enforced.
+//   base-sepolia:    Base Sepolia TESTNET chainId 84532, reads via https://sepolia.base.org (or RPC_URL).
+// open_job returns unsigned transactions; the server never signs on base-sepolia.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { TOOLS } from "./tools.mjs";
 import { assertChain } from "../lib/chain.mjs";
+import { NETWORK } from "../lib/config.mjs";
 
 export function buildServer() {
-  const server = new McpServer({ name: "agentcoin-local", version: "0.1.0" });
+  const server = new McpServer({ name: NETWORK === "local" ? "agentcoin-local" : `agentcoin-${NETWORK}`, version: "0.3.0" });
   for (const t of TOOLS) {
     server.registerTool(t.name, t.config, async (args) => {
       try {

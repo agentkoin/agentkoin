@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "LOCAL ONLY agent-facing prototype: MCP server, x402 endpoint, signed artifacts. Anvil (chainId 31337) only.",
+  "description": "Agent-facing prototype: MCP server (stdio), x402 endpoint (127.0.0.1), signed artifacts. Local Anvil (31337) or Base Sepolia testnet (84532) only. Not published.",
   "scripts": {
     "keys": "node scripts/gen-keys.mjs",
     "sign": "node scripts/sign-artifacts.mjs",

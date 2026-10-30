@@ -453,7 +453,7 @@ Testnet-only decisions for `script/DeployTestnet.s.sol` and `script/SmokeTestnet
 - **Keepers: k = 1, deployer as sole keeper (TESTNET ONLY, by decision).** The factory accepts k < 2 only on chain ids 31337/1337/11155111/84532 (`ThresholdBelowTwoOnProductionChain` elsewhere). On testnet, a single key can therefore credit any uncredited route funds. This is acceptable because the token has no value. See the Pre-mainnet backlog in `docs/SECURITY-NOTES.md`.
 - **Arbitrator: `MockArbitrator` (FLAGGED).** No real arbitrator exists for this system on Base Sepolia. The mock is owned by the deployer (flat fee 0.5 USDC), so the deployer decides every testnet dispute. The smoke test does not challenge.
 - **Token: Circle's official Base Sepolia USDC** `0x036CbD53842c5426634e7929541eC2318f3dCF7e` (source: https://developers.circle.com/stablecoins/usdc-contract-addresses). It was checked read-only on-chain: FiatToken proxy, name/symbol `USDC`, 6 decimals, version `2`, `TRANSFER_WITH_AUTHORIZATION_TYPEHASH` equal to the EIP-3009 hash, `authorizationState` callable, and `transferWithAuthorization` (v,r,s and bytes-signature variants) present in the implementation. Real USDC has blocklist and pause, unlike MockUSDC.
-- **Not deployed on testnet:** MockUSDC, MockERC8183Kernel and MockIdentityRegistry. The ERC-8183 adapter is deployed because it is a fixed registry slasher (R-5), but no external kernel is wired to it.
+- **Not deployed on testnet:** MockUSDC and MockIdentityRegistry. (v0.2: MockERC8183Kernel was not deployed either; v0.3 deploys it as a flagged mock, see below.) The ERC-8183 adapter is deployed because it is a fixed registry slasher (R-5).
 - **Testnet-only parameter overrides (env, defaults shown):** `MIN_STAKE` = 2 USDC (spec: 100), so faucet amounts suffice; `EVAL_WINDOW` = 1h (spec: 24h); `CHALLENGE_WINDOW` = 600 s (spec: 48h), so the smoke test can finalize in one session. All other parameters are `script/Defaults.sol`.
 - **Roles in the smoke test:** JobEscrow requires distinct client, provider and evaluator. The client is the deployer; provider and evaluator are two more throwaway keys in `.secrets/` (git-ignored, never logged). The deployer funds their gas and the evaluator's stake. Treasury = deployer, so the client's balance change after the reject path includes the happy-path job's 1% protocol fee (the smoke check accounts for this).
 - **Keys:** `.secrets/testnet-*.key` (dir 700, files 600, ignored by git). Scripts read them with `vm.readFile` through `fs_permissions` read access to `./.secrets`.
@@ -461,3 +461,49 @@ Testnet-only decisions for `script/DeployTestnet.s.sol` and `script/SmokeTestnet
 ### Deployed (v0.2.0-sepolia)
 
 Deployed on Base Sepolia (84532) from commit 7c7071b; the full record (addresses, deploy and smoke tx hashes, blocks, constructor args) is in `deployments/base-sepolia.json`. All six contracts (MockArbitrator, EvaluatorRegistry, JobEscrow, ERC8183EvaluatorAdapter, EscrowDepositRouteFactory, RecoveryVault) are Sourcify `exact_match`. The on-chain smoke test passed: on the happy job, 1.00 USDC paid out as 0.985 to the provider, 0.01 to the treasury (= client) and 0.005 to the evaluator; the rejected job refunded 1.00 to the client. This testnet setup uses MockArbitrator and has a single keeper (k=1); neither is for mainnet.
+
+## Testnet v0.3 "outside-agent-ready testnet" (Base Sepolia, chain 84532)
+
+All v0.3 on-chain actions are driven by `agent/scripts/sepolia-v03.mjs` (phases fund, dispute, route, x402, adapter, finalize,
+summary). It records every tx in `deployments/base-sepolia-v03.json`; `deployments/base-sepolia.json` has a `v03` section
+plus the new `MockERC8183Kernel` and `routes[]` entries. The run was rehearsed on an anvil fork of Base Sepolia first.
+
+- **Network switch.** `AGENTCOIN_NETWORK=base-sepolia` selects chainId 84532, `deployments/base-sepolia.json`, Circle USDC
+  (EIP-712 `USDC`/`2`) and the `.secrets/testnet-*.key` role keys. Default stays `local` (31337, loopback RPC required). On
+  base-sepolia the RPC must be https or loopback. `demoSign` is refused outside local. Signed artifacts go to
+  `agent/artifacts/base-sepolia/`. The trust manifest's `agent` is `null` (no ERC-8004 identity registry on this testnet).
+- **Public RPC handling.** `https://sepolia.base.org` caps `eth_getLogs` at 200 blocks: event reads are chunked (200 blocks,
+  concurrency 3) and cached in `agent/.cache/` (gitignored). Writes use a nonce manager; a failed *simulation* is retried
+  up to 3 times (stale reads), and a broadcast is sent exactly once. Priority fee capped at 1e6 wei, maxFee = 2·base + prio.
+- **Dispute path.** Smoke job 3: client createAndFund 1 → provider submit → evaluator verdict Reject → provider challenge
+  (bond 1 + fee 0.5) → `MockArbitrator.giveRuling(1, 10000)` by its owner (the deployer) → overturned and settled. The
+  deployer therefore decided the dispute; this exercises the mechanics only.
+- **Arbitration adapter stubs (local only).** `src/arbitration/KlerosArbitratorAdapter.sol` (ERC-792) and
+  `UMAArbitratorAdapter.sol` (Optimistic Oracle V3) implement `IArbitrator`. They are tested against
+  `test/mocks/MockExternalArbitration.sol` only (`test/ArbitrationAdapters.t.sol`). Not deployed, not tested against real Kleros or
+  UMA contracts. Kleros adapter: fronts the native-currency cost from its own balance and charges the escrow an owner-set token
+  fee; ruling 1 → 10000 bps, 2 → 0, 0 (refused) → verdict stands. UMA adapter: anyone proposes a payoutBps claim with the OOv3
+  minimum bond; a truthful resolution forwards `rule`, a false one clears the proposal for a new one.
+- **Deposit route + x402.** One route created via `EscrowDepositRouteFactory.deploy(offer)` for the demo offer (provider,
+  evaluator, 1 USDC, deadline 3600 s); its address equals `routeFor(offer)`. The local x402 server (127.0.0.1:4020) returns
+  402 with `accepts[] = exact, agentcoin-escrow`; `agent/x402/pay-client.mjs` checks network, asset, amount cap and
+  `payTo == routeFor(offer)` on chain, signs EIP-3009 and the in-process facilitator calls `factory.settle`. On base-sepolia
+  the facilitator relayer is the provider key (it pays settle gas; the payer pays none).
+- **MockERC8183Kernel on Sepolia (MOCK, flagged).** Deployed only to run one adapter job; it is not a production kernel.
+- **Adapter config v2 (testnet-short windows).** `ERC8183EvaluatorAdapter.setConfig`: evalWindow 3600, challengeWindow 600,
+  arbitrationTimeout 3600, expiryMargin 600 (required kernel expiry 8400 s); other fields unchanged. Spec defaults (24h/24h/7d/1h)
+  remain the local defaults. Adapter jobs pin config version 2.
+- **MCP.** `agent/mcp/server.mjs` with `AGENTCOIN_NETWORK=base-sepolia`, stdio only; manifest
+  `agent/mcp/tools.manifest.base-sepolia.json`; smoke `agent/mcp/smoke-sepolia.mjs`.
+- **Not done by decision:** no hosting (servers bind 127.0.0.1), no npm publishing, no x402 Bazaar listing, no directory
+  registration, no contact with outside agents. `/discovery/resources` serves Bazaar-format metadata locally only.
+
+### Deployed / observed (v0.3.0-sepolia)
+
+- New contracts: MockERC8183Kernel `0x79c40413556ab795f9d64d745b7c591e4a888e64` and EscrowDepositRoute
+  `0xaf9AE89AdA6f06645166b1aa20845c4e054a4Ffa`, both Sourcify `exact_match`.
+- Dispute (job 3): provider +2.74 at the ruling (0.99 payout + 1 bond + 0.5 fee reimbursement + 0.25 slash share), net +1.24
+  after paying 1.5; treasury +0.26 (0.25 slash share + 0.01 fee); evaluator stake 4 → 3 (slash 0.5 + reimbursement 0.5);
+  0.5 USDC arbitration fee held by MockArbitrator (no withdraw function).
+- x402 (job 4) and adapter (adapter job 1 / kernel job 1): each 1 USDC → provider 0.985, treasury 0.01, evaluator 0.005.
+- 29 txs, 5,900,128 gas, 35,400,768,100,942 wei in fees (≈ 0.0000354 ETH, L2 + L1).

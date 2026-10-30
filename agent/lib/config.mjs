@@ -1,27 +1,60 @@
-// LOCAL ONLY configuration. Refuses any RPC that is not loopback and any chain that is not Anvil (31337).
+// Network configuration. AGENTCOIN_NETWORK selects the target:
+//   "local" (default): Anvil, chainId 31337, loopback RPC only, deployments/local.json.
+//   "base-sepolia":    Base Sepolia TESTNET, chainId 84532, deployments/base-sepolia.json.
+//                      RPC default https://sepolia.base.org (public, rate-limited, eth_getLogs <= 200 blocks);
+//                      a loopback RPC is accepted for a local fork rehearsal. Mainnets are refused.
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const AGENT_DIR = path.join(ROOT, "agent");
-export const LOCAL_CHAIN_ID = 31337;
-export const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8545";
 
-export function assertLocalRpc(url = RPC_URL) {
-  const u = new URL(url);
-  if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(u.hostname)) {
-    throw new Error(`LOCAL ONLY: refusing non-loopback RPC ${url}`);
-  }
+export const NETWORKS = {
+  local: { chainId: 31337, name: "Anvil (local)", rpc: "http://127.0.0.1:8545", deployment: "local.json", maxLogRange: 0, token: { name: "Mock USDC (test only)", version: "2" }, testnet: true },
+  "base-sepolia": { chainId: 84532, name: "Base Sepolia (testnet)", rpc: "https://sepolia.base.org", deployment: "base-sepolia.json", maxLogRange: 200, token: { name: "USDC", version: "2" }, testnet: true },
+};
+export const NETWORK = process.env.AGENTCOIN_NETWORK ?? "local";
+if (!NETWORKS[NETWORK]) throw new Error(`unknown AGENTCOIN_NETWORK ${NETWORK}; expected ${Object.keys(NETWORKS).join(" | ")}`);
+export const NET = NETWORKS[NETWORK];
+export const CHAIN_ID = NET.chainId;
+/** @deprecated kept for older imports; equals the active network's chainId */
+export const LOCAL_CHAIN_ID = CHAIN_ID;
+export const RPC_URL = process.env.RPC_URL ?? NET.rpc;
+export const MAX_LOG_RANGE = Number(process.env.AGENTCOIN_MAX_LOG_RANGE ?? NET.maxLogRange);
+
+const LOOPBACK = ["127.0.0.1", "localhost", "::1", "[::1]"];
+export const isLoopback = (url) => LOOPBACK.includes(new URL(url).hostname);
+
+export function assertAllowedRpc(url = RPC_URL) {
+  if (NETWORK === "local" && !isLoopback(url)) throw new Error(`LOCAL ONLY: refusing non-loopback RPC ${url}`);
+  if (NETWORK !== "local" && !isLoopback(url) && new URL(url).protocol !== "https:") throw new Error(`refusing non-https RPC ${url}`);
 }
-assertLocalRpc();
+/** @deprecated use assertAllowedRpc */
+export const assertLocalRpc = assertAllowedRpc;
+assertAllowedRpc();
 
+/** Normalised deployment: flat addresses regardless of the JSON layout (local.json flat, base-sepolia.json nested). */
 export function loadDeployment() {
-  const p = path.join(ROOT, "deployments", "local.json");
-  if (!existsSync(p)) throw new Error(`missing ${p}: run the local deploy first (see README)`);
+  const p = path.join(ROOT, "deployments", NET.deployment);
+  if (!existsSync(p)) throw new Error(`missing ${p}: run the deploy for ${NETWORK} first (see README)`);
   const d = JSON.parse(readFileSync(p, "utf8"));
-  if (Number(d.chainId) !== LOCAL_CHAIN_ID) throw new Error(`LOCAL ONLY: deployment chainId ${d.chainId} != 31337`);
-  return d;
+  if (Number(d.chainId) !== CHAIN_ID) throw new Error(`deployment chainId ${d.chainId} != ${CHAIN_ID} (${NETWORK})`);
+  if (!d.contracts) return d;
+  const a = (n) => d.contracts[n]?.address ?? null;
+  return {
+    ...d,
+    usdc: d.usdc?.address ?? d.usdc,
+    escrow: a("JobEscrow"),
+    registry: a("EvaluatorRegistry"),
+    arbitrator: a("MockArbitrator"),
+    adapter: a("ERC8183EvaluatorAdapter"),
+    depositRouteFactory: a("EscrowDepositRouteFactory"),
+    recoveryVault: a("RecoveryVault"),
+    externalKernel: a("MockERC8183Kernel"),
+    identityRegistry: d.identityRegistry ?? null,
+    deployBlock: d.deployBlockFirst ?? d.deployBlock,
+  };
 }
 
 function abiOf(file, name) {
@@ -50,10 +83,11 @@ export const ADAPTER_STATES = ["None", "Proposed", "Active", "Held", "Disputed",
 export const KERNEL_STATES = ["Open", "Funded", "Submitted", "Completed", "Rejected", "Expired"];
 
 // A-6: open_job returns unsigned transactions unless this flag is set (local demo only).
-export const DEMO_SIGN = process.env.AGENTCOIN_DEMO_SIGN === "1";
+export const DEMO_SIGN = process.env.AGENTCOIN_DEMO_SIGN === "1" && NETWORK === "local"; // never on a public testnet
 
-// EIP-712 domain of src/mocks/MockUSDC.sol (EIP-3009). Real USDC on Base uses name "USD Coin", version "2".
-export const TOKEN_EIP712 = { name: "Mock USDC (test only)", version: "2" };
+// EIP-712 domain of the payment token (EIP-3009). local: src/mocks/MockUSDC.sol. base-sepolia: Circle test
+// USDC 0x036CbD53842c5426634e7929541eC2318f3dCF7e, name() "USDC", version() "2" (read on chain 2026-10-29).
+export const TOKEN_EIP712 = NET.token;
 
 // Well-known public Anvil dev keys (deterministic mnemonic "test test ... junk"). Local only; never fund on a real network.
 export const ANVIL_KEYS = {
@@ -68,4 +102,19 @@ export const ANVIL_KEYS = {
 };
 export const KEEPER_KEYS = [ANVIL_KEYS.keeper0, ANVIL_KEYS.keeper1, ANVIL_KEYS.keeper2];
 
+/**
+ * Private key for a role. local: the public Anvil dev keys above. base-sepolia: the THROWAWAY testnet keys in
+ * <repo>/.secrets/testnet-<role>.key (gitignored, mode 600; client = deployer). Never logged or returned by any tool.
+ */
+export function roleKey(role) {
+  if (NETWORK === "local") return ANVIL_KEYS[role];
+  const file = { client: "deployer", deployer: "deployer", facilitator: "provider", provider: "provider", evaluator: "evaluator" }[role];
+  if (!file) throw new Error(`no ${NETWORK} key for role ${role}`);
+  const p = path.join(ROOT, ".secrets", `testnet-${file}.key`);
+  if (!existsSync(p)) throw new Error(`missing key file .secrets/testnet-${file}.key`);
+  return readFileSync(p, "utf8").trim();
+}
+
+/** Where signed agent artifacts for the active network live (and are served from by the local x402 server). */
+export const ARTIFACTS_DIR = NETWORK === "local" ? path.join(AGENT_DIR, "artifacts") : path.join(AGENT_DIR, "artifacts", NETWORK);
 export const PUBLIC_BASE_URL = process.env.AGENTCOIN_BASE_URL ?? "http://127.0.0.1:4020";

@@ -5,7 +5,7 @@ import path from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
 import { parseEventLogs } from "viem";
 import { assertChain, contracts, wallet, send, read } from "../lib/chain.mjs";
-import { AGENT_DIR, ANVIL_KEYS } from "../lib/config.mjs";
+import { ARTIFACTS_DIR, NETWORK, ROOT, roleKey } from "../lib/config.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { URLS, buildRegistration, buildAgentCard, buildTrustManifest, signCard, buildJwks } from "../lib/artifacts.mjs";
 import { signEip191 } from "../lib/sign.mjs";
@@ -14,13 +14,15 @@ await assertChain();
 const c = contracts();
 const operator = operatorKey();
 const op = wallet(operator.privateKey);
-const outDir = path.join(AGENT_DIR, "artifacts");
+const outDir = ARTIFACTS_DIR;
 mkdirSync(outDir, { recursive: true });
 const write = (name, obj) => writeFileSync(path.join(outDir, name), JSON.stringify(obj, null, 2) + "\n");
 
 // 1. ERC-8004 identity (local registry). Reuse if the operator already owns one.
-let agentId;
-if ((await read(c.identity, "balanceOf", [operator.address])) > 0n) {
+let agentId = null;
+if (!c.identity.address) {
+  // No ERC-8004 registry on this network (base-sepolia): artifacts are signed off-chain by the operator key only.
+} else if ((await read(c.identity, "balanceOf", [operator.address])) > 0n) {
   const n = await read(c.identity, "agentCount");
   for (let i = 1n; i <= n; i++) if ((await read(c.identity, "ownerOf", [i])).toLowerCase() === operator.address.toLowerCase()) agentId = i;
 } else {
@@ -40,8 +42,8 @@ write("agent-card.json", card);
 write("jwks.json", buildJwks(operator)); // served at /.well-known/jwks.json (jku in the card's protected header)
 
 // 4. Trust manifest.
-const evaluator = privateKeyToAccount(ANVIL_KEYS.evaluator).address;
+const evaluator = privateKeyToAccount(roleKey("evaluator")).address; // address only
 const manifest = await buildTrustManifest({ operator, agentId, evaluators: [evaluator] });
 write("trust-manifest.json", manifest);
 
-console.log(JSON.stringify({ operator: operator.address, agentId: agentId.toString(), files: ["agent-registration.json", "agent-registration.sig.json", "agent-card.json", "jwks.json", "trust-manifest.json"].map((f) => `agent/artifacts/${f}`) }, null, 2));
+console.log(JSON.stringify({ operator: operator.address, network: NETWORK, agentId: agentId === null ? null : agentId.toString(), files: ["agent-registration.json", "agent-registration.sig.json", "agent-card.json", "jwks.json", "trust-manifest.json"].map((f) => path.relative(ROOT, path.join(outDir, f))) }, null, 2));
