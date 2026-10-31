@@ -38,7 +38,7 @@ export function toMarkdown(t) {
 }
 async function main() {
   mkdirSync(OUT, { recursive: true });
-  const tf = path.join(OUT, "targets.cycle1.json");
+  const tf = existsSync(path.join(OUT, "targets.cycle1.approved.json")) ? path.join(OUT, "targets.cycle1.approved.json") : path.join(OUT, "targets.cycle1.json");
   const targets = existsSync(tf) ? JSON.parse(readFileSync(tf, "utf8")).targets : [];
   const lf = path.join(OUT, "knock-log.jsonl");
   const log = existsSync(lf) ? readFileSync(lf, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
