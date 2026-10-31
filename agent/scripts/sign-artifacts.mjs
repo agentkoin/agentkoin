@@ -1,5 +1,6 @@
 // Builds and signs: ERC-8004 registration (+ EIP-191 sidecar), A2A agent card (JWS ES256K), trust manifest (EIP-191).
-// Registers the agent in the LOCAL MockIdentityRegistry on Anvil. Writes agent/artifacts/*.json.
+// local: registers in the MockIdentityRegistry on Anvil. Public testnet: reads the ERC-8004 agentId from the
+// deployment file (registered by scripts/sepolia-v04.mjs). Writes the network's artifacts dir.
 import { writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
@@ -20,8 +21,13 @@ const write = (name, obj) => writeFileSync(path.join(outDir, name), JSON.stringi
 
 // 1. ERC-8004 identity (local registry). Reuse if the operator already owns one.
 let agentId = null;
-if (!c.identity.address) {
-  // No ERC-8004 registry on this network (base-sepolia): artifacts are signed off-chain by the operator key only.
+if (NETWORK !== "local") {
+  // Public testnet: the operator registered in the official ERC-8004 IdentityRegistry via scripts/sepolia-v04.mjs;
+  // the agentId is recorded in the deployment file (never re-registered here). null if not registered.
+  agentId = c.d.erc8004?.agentId != null ? BigInt(c.d.erc8004.agentId) : null;
+  if (agentId !== null && (await read(c.identity, "ownerOf", [agentId])).toLowerCase() !== operator.address.toLowerCase()) throw new Error("ERC-8004 agentId is not owned by the operator");
+} else if (!c.identity.address) {
+  // no registry
 } else if ((await read(c.identity, "balanceOf", [operator.address])) > 0n) {
   const n = await read(c.identity, "agentCount");
   for (let i = 1n; i <= n; i++) if ((await read(c.identity, "ownerOf", [i])).toLowerCase() === operator.address.toLowerCase()) agentId = i;
@@ -31,13 +37,13 @@ if (!c.identity.address) {
 }
 
 // 2. Registration JSON + sidecar signature.
-const registration = buildRegistration({ agentId });
+const registration = await buildRegistration({ agentId });
 const signedReg = await signEip191(registration, operator.privateKey);
 write("agent-registration.json", registration);
 write("agent-registration.sig.json", { document: "agent-registration.json", signature: signedReg.signature });
 
 // 3. A2A card.
-const card = await signCard(buildAgentCard(), operator);
+const card = await signCard(await buildAgentCard(), operator);
 write("agent-card.json", card);
 write("jwks.json", buildJwks(operator)); // served at /.well-known/jwks.json (jku in the card's protected header)
 

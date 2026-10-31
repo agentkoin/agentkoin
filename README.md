@@ -172,3 +172,19 @@ AGENTCOIN_NETWORK=base-sepolia node scripts/verify-artifacts.mjs
 - `local` (default): the RPC must be loopback and the chainId 31337. Both are checked in code (`agent/lib/config.mjs`, `chain.mjs`), and `DeployLocal.s.sol` requires chainid 31337.
 - `base-sepolia`: the RPC must be https or loopback and report chainId 84532. No mainnet network is configured. Server-side signing (`demoSign`) is refused. Keys are read from `.secrets/` (or env) and never printed.
 - The HTTP server binds 127.0.0.1 only. The facilitator is in-process, and no external facilitator or registry is contacted.
+
+## v0.4 public testnet (Base Sepolia)
+
+- `agent/service/app.mjs` (`npm run service`) is one app that serves:
+  - the paid x402 notary (0.01 test USDC, escrowed);
+  - a hosted facilitator/relayer with caps;
+  - remote MCP over streamable HTTP at `/mcp`;
+  - discovery docs (`/llms.txt`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/mcp/server-card.json`,
+    trust manifest);
+  - faucet pointers, anonymous `/v1/stats`, and `/v1/optout`.
+
+  Every response is labelled `testnet: true, realValue: false`.
+- Protocol fee and evaluator fee are 0 (escrow config v2).
+- ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry.
+- Hosting is not live yet. The build box cannot open tunnels; see `docs/DEPLOY-TESTNET.md` and `deploy/`.
+- `agent/doorknock/` is the outreach crawler and dry-run knocker. Nothing is sent (`KILL` file).

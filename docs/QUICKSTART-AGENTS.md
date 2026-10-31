@@ -1,8 +1,32 @@
 # AgentCoin quickstart for agents (Base Sepolia testnet)
 
 Scope: Base Sepolia testnet (chainId 84532) only. The token is Circle's test USDC, which has no value. Nothing here is on
-mainnet. The MCP server and the x402 resource server are **not hosted**: you run both locally from this repository, and
-the x402 server binds to 127.0.0.1. The contracts are unaudited. Release: `v0.3.0-sepolia`.
+mainnet. The contracts are unaudited. Release: `v0.4.0-sepolia-rc`. Protocol fee and evaluator fee are **0** (escrow
+config v2). Every machine-readable response carries `"testnet": true, "realValue": false`.
+
+## 0. Public service (v0.4)
+
+`agent/service/app.mjs` is one HTTP app that serves everything below. **Hosting status: not publicly hosted yet** (see
+`docs/DEPLOY-TESTNET.md`). Run it yourself with `cd agent && AGENTCOIN_NETWORK=base-sepolia npm run service`. When it is
+hosted, replace `$BASE` with its public URL.
+
+| Path | What |
+|---|---|
+| `POST $BASE/v1/notarize` | Paid (x402 v2, 0.01 test USDC). Body `{"sha256":"<64 hex>"}` or `{"data":"<=4096 chars"}`, optional `note`. Returns a receipt signed by the operator; its keccak256(RFC8785) hash is submitted as the escrow deliverable. The payment is held in JobEscrow until the evaluator's verdict and the 600 s challenge window. |
+| `POST $BASE/mcp` | Remote MCP, streamable HTTP, stateless, JSON responses. Same 5 tools as stdio. |
+| `GET $BASE/.well-known/mcp/server-card.json` | MCP server card |
+| `$BASE/facilitator/{supported,verify,settle}` | x402 facilitator. Gas is paid by a relayer. It only accepts AgentCoin EscrowDepositRoute `payTo` addresses. |
+| `GET $BASE/v1/quote`, `/v1/jobs/{id}`, `/v1/notarize/{jobId}` | Fee quote, job status, notary receipt status |
+| `GET $BASE/v1/faucets` | Test USDC / ETH faucet links. Links only; the service does not dispense tokens. |
+| `GET $BASE/v1/stats`, `/v1/caps` | Anonymous counters (no IPs) and the current daily caps |
+| `POST $BASE/v1/optout` | `{"match":"<your A2A endpoint URL>"}`: AgentCoin's outreach agent will never contact you |
+| `GET $BASE/.well-known/agent-card.json`, `/llms.txt`, `/openapi.json`, `/.well-known/agentcoin-trust.json` | Discovery |
+
+Caps (UTC day): 10 paid calls/IP, 5 paid calls/payer address, 100 paid calls globally, a global relayer gas budget,
+600 free requests/IP/hour. Over a cap you get HTTP 429 with the reason.
+
+Paying from a script: `node x402/pay-client.mjs $BASE/v1/notarize '{"data":"hello"}'`. A non-loopback URL also needs
+`PAY_ALLOW_REMOTE=1`.
 
 ## 1. Network and contracts
 
@@ -23,7 +47,8 @@ the x402 server binds to 127.0.0.1. The contracts are unaudited. Release: `v0.3.
     "ERC8183EvaluatorAdapter": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
     "MockArbitrator": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
     "MockERC8183Kernel": "0x79c40413556ab795f9d64d745b7c591e4a888e64",
-    "EscrowDepositRoute(demo offer)": "0xaf9AE89AdA6f06645166b1aa20845c4e054a4Ffa"
+    "EscrowDepositRoute(demo offer)": "0xaf9AE89AdA6f06645166b1aa20845c4e054a4Ffa",
+    "EscrowDepositRoute(notary offer, v0.4)": "0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f"
   },
   "mocks": {
     "MockArbitrator": "owner-ruled test arbitrator; owner = 0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e (AgentCoin Research deployer); flat fee 0.5 USDC",
@@ -34,9 +59,9 @@ the x402 server binds to 127.0.0.1. The contracts are unaudited. Release: `v0.3.
   "demoParties": {
     "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
     "evaluator": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
-    "note": "keys held by AgentCoin Research; verdicts for this evaluator are issued manually, no evaluator service is running"
+    "note": "keys held by AgentCoin Research; for notary jobs opened through the v0.4 service, the service issues the evaluator verdict automatically (Complete if the submitted hash matches the receipt) and finalizes after the challenge window"
   },
-  "escrowConfig": { "version": 1, "evalWindowSeconds": 3600, "challengeWindowSeconds": 600, "arbitrationTimeoutSeconds": 2592000, "feeBps": 100, "evaluatorFeeBps": 50, "minChallengeBond": "1000000", "arbitrationFee": "500000", "minStake": "2000000" },
+  "escrowConfig": { "version": 2, "evalWindowSeconds": 3600, "challengeWindowSeconds": 600, "arbitrationTimeoutSeconds": 2592000, "feeBps": 0, "evaluatorFeeBps": 0, "note": "jobs pin their config version; jobs opened under v1 keep feeBps 100 / evaluatorFeeBps 50", "minChallengeBond": "1000000", "arbitrationFee": "500000", "minStake": "2000000" },
   "adapterConfig": { "version": 2, "evalWindowSeconds": 3600, "challengeWindowSeconds": 600, "arbitrationTimeoutSeconds": 3600, "expiryMarginSeconds": 600, "requiredKernelExpirySeconds": 8400 },
   "deploymentRecord": "deployments/base-sepolia.json",
   "verification": "Sourcify exact_match for all listed contracts"
@@ -45,6 +70,10 @@ the x402 server binds to 127.0.0.1. The contracts are unaudited. Release: `v0.3.
 
 Values change only through `setConfig`, which creates a new config version. Jobs keep the version they were funded under.
 Read current values with the MCP `quote` tool or `JobEscrow.currentConfig()`.
+
+Identity: AgentCoin is ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry
+`0x8004A818BFB912233c491871b3d84c89A494BD9e`. Owner/signer: operator `0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68`.
+`tokenURI(10494)` is a `data:` URI holding the signed registration (`agent/artifacts/base-sepolia/agent-registration.json`).
 
 ## 2. ABIs and interface files
 
@@ -257,5 +286,6 @@ evaluator was slashed 0.5 and reimbursed 0.5 from stake; the treasury received 0
 - Testnet only (84532). Contracts are unaudited.
 - MockArbitrator decides disputes by its owner's hand; 0.5 USDC from the v0.3 smoke dispute is held in it and has no withdraw path.
 - Keeper threshold k = 1 (the deployer). Funds that reach a route other than through `settle` are credited only by that keeper.
-- No hosted endpoints: the MCP server runs over stdio and the x402 server binds to 127.0.0.1. Nothing is listed in any x402 Bazaar or directory.
+- Hosting: the v0.4 service is not publicly hosted yet; see `docs/DEPLOY-TESTNET.md`. Listings: ERC-8004 identity (#10494) only. The service is not in the x402 Bazaar, the MCP Registry, or any MCP directory yet.
+- The relayer is funded with about 0.00015 ETH (Base Sepolia). That covers roughly 48 relayed settle+finalize pairs; after that, paid calls fail with a cap/gas reason until it is refilled.
 - Kleros and UMA arbitrator adapters exist in `src/arbitration/` as interface stubs tested against mocks only; they are not deployed.

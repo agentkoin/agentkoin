@@ -7,7 +7,7 @@
 //   4. GET again with PAYMENT-SIGNATURE; print the resource and the decoded PAYMENT-RESPONSE (settle tx, jobId).
 // Usage: AGENTCOIN_NETWORK=base-sepolia node x402/pay-client.mjs [url]   (default http://127.0.0.1:4020/v1/demo/resource)
 // Payer key: AGENTCOIN_PAYER_KEY, else the network's "client" role key (local: Anvil dev key; base-sepolia: .secrets
-// throwaway testnet key). The key is never printed. Only loopback URLs are accepted.
+// throwaway testnet key). The key is never printed. Only loopback URLs unless PAY_ALLOW_REMOTE=1.
 import { getAddress, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { randomBytes } from "node:crypto";
@@ -27,10 +27,11 @@ const AUTH_TYPES = {
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 
-export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "1000000"), log = () => {} } = {}) {
-  if (!isLoopback(url)) throw new Error(`refusing non-loopback resource URL ${url}`);
+export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "1000000"), log = () => {}, method = "GET", body = undefined, allowRemote = process.env.PAY_ALLOW_REMOTE === "1" } = {}) {
+  if (!allowRemote && !isLoopback(url)) throw new Error(`refusing non-loopback resource URL ${url} (set PAY_ALLOW_REMOTE=1 to pay a remote testnet resource)`);
   const payer = privateKeyToAccount(process.env.AGENTCOIN_PAYER_KEY ?? roleKey("client"));
-  const r1 = await fetch(url);
+  const init = (headers = {}) => ({ method, headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers }, ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) });
+  const r1 = await fetch(url, init());
   if (r1.status !== 402) throw new Error(`expected 402, got ${r1.status}`);
   const pr = unb64(r1.headers.get("payment-required"));
   const req = pr.accepts.find((a) => a.scheme === "exact");
@@ -55,15 +56,17 @@ export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "10
     message: { ...authorization, value: BigInt(authorization.value), validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore) },
   });
   const payload = { x402Version: 2, resource: pr.resource, accepted: req, payload: { signature, authorization } };
-  const r2 = await fetch(url, { headers: { "PAYMENT-SIGNATURE": b64(payload) } });
-  const body = await r2.json();
+  const r2 = await fetch(url, init({ "PAYMENT-SIGNATURE": b64(payload) }));
+  const out = await r2.json();
   const resp = r2.headers.get("payment-response");
-  if (r2.status !== 200) throw new Error(`payment rejected (${r2.status}): ${body.error ?? JSON.stringify(body).slice(0, 300)}`);
-  return { status: r2.status, payer: payer.address, authorizationNonce: authorization.nonce, resource: body, paymentResponse: resp ? unb64(resp) : null };
+  if (r2.status !== 200) throw new Error(`payment rejected (${r2.status}): ${out.error ?? JSON.stringify(out).slice(0, 300)}`);
+  return { status: r2.status, payer: payer.address, authorizationNonce: authorization.nonce, resource: out, paymentResponse: resp ? unb64(resp) : null };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  // node x402/pay-client.mjs [url] [jsonBody]  (a jsonBody switches to POST, e.g. '{"sha256":"0x…"}' for /v1/notarize)
   const url = process.argv[2] ?? "http://127.0.0.1:4020/v1/demo/resource";
-  const out = await payExact(url, { log: (x) => console.error(JSON.stringify(x)) });
+  const body = process.argv[3];
+  const out = await payExact(url, { log: (x) => console.error(JSON.stringify(x)), ...(body ? { method: "POST", body } : {}) });
   console.log(JSON.stringify(out, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
 }

@@ -1,0 +1,718 @@
+#!/usr/bin/env node
+// AgentCoin public TESTNET service (one process). Base Sepolia only when AGENTCOIN_NETWORK=base-sepolia; test USDC,
+// no real value. Binds 127.0.0.1 (put a tunnel / reverse proxy in front; set TRUST_PROXY=1 behind one).
+//  - x402 paid endpoint POST /v1/notarize (0.01 test USDC): payment is routed into JobEscrow (EscrowDepositRoute).
+//    The service returns an operator-signed timestamp receipt whose keccak256(RFC8785) is submitted on chain as the
+//    escrow deliverableHash; a background evaluator checks the hash, issues the verdict and finalizes after the
+//    challenge window.
+//  - hosted facilitator /facilitator/{supported,verify,settle} (relayer pays gas; restricted to AgentCoin routes)
+//  - remote MCP over streamable HTTP at /mcp (stateless), same tools as the stdio server
+//  - discovery docs: /QUICKSTART-AGENTS.md, /llms.txt, /openapi.json, /.well-known/*, /discovery/resources
+//  - /v1/faucets (pointers only), /v1/stats (anonymous), /v1/caps
+// Every JSON object response carries the VALUE_LABEL fields (testnet/realValue) and an X-AgentCoin-Testnet header.
+import http from "node:http";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import path from "node:path";
+import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { contracts, wallet, send, read, publicClient, assertChain } from "../lib/chain.mjs";
+import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
+import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
+import { evaluatorReputation } from "../lib/indexer.mjs";
+import { verifyDocument } from "../lib/verify.mjs";
+import { jcs } from "../lib/canonical.mjs";
+import { signEip191 } from "../lib/sign.mjs";
+import { operatorKey } from "../lib/keys.mjs";
+import { checkExactAuthorization } from "../x402/server.mjs";
+import { Caps } from "./caps.mjs";
+import { Stats } from "./stats.mjs";
+
+export const VERSION = "0.4.0";
+const env = process.env;
+const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
+const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
+
+export const CONFIG = {
+  port: num("SERVICE_PORT", Number(new URL(PUBLIC_BASE_URL).port || 8402)),
+  publicUrl: PUBLIC_BASE_URL.replace(/\/$/, ""),
+  trustProxy: env.TRUST_PROXY === "1",
+  price: big("NOTARY_PRICE", 10_000n), // 0.01 test USDC
+  deadlineSeconds: num("NOTARY_DEADLINE_SECONDS", 3600),
+  facilitatorMaxAmount: big("FACILITATOR_MAX_AMOUNT", 5_000_000n), // 5 test USDC
+  // measured on Base Sepolia v0.3 (settle 397k + submit 71k + verdict 64k + finalize 114k gas at 0.006 gwei) ~3.9e12 wei; 2x margin
+  estLifecycleWei: big("EST_LIFECYCLE_WEI", 8_000_000_000_000n),
+  estSettleWei: big("EST_SETTLE_WEI", 5_000_000_000_000n),
+  caps: {
+    perIpPerDay: num("CAP_PER_IP_PER_DAY", 10),
+    perAddressPerDay: num("CAP_PER_ADDRESS_PER_DAY", 5),
+    globalPaidPerDay: num("CAP_GLOBAL_PAID_PER_DAY", 100),
+    globalGasWeiPerDay: big("CAP_GLOBAL_GAS_WEI_PER_DAY", 50_000_000_000_000n), // 0.00005 ETH/day
+    freePerIpPerHour: num("CAP_FREE_PER_IP_PER_HOUR", 600),
+  },
+  stateDir: env.SERVICE_STATE_DIR ?? path.join(AGENT_DIR, ".state", NETWORK),
+  loopMs: num("SERVICE_LOOP_MS", 20_000),
+  maxBody: 16_384,
+};
+
+const SPEC_TEXT = "agentcoin-notary/v1: JSON receipt {v, digest, note, jobId, client, settleTx, notarizedAt, chainId}; deliverableHash = keccak256(RFC8785(receipt))";
+const SPEC_HASH = keccak256(toBytes(SPEC_TEXT));
+const FAUCETS = [
+  { asset: "USDC (test)", network: "eip155:84532", url: "https://faucet.circle.com", note: "Circle testnet faucet; select Base Sepolia. The x402 exact scheme needs only test USDC: the relayer pays gas." },
+  { asset: "ETH (test, gas)", network: "eip155:84532", url: "https://docs.base.org/base-chain/tools/network-faucets", note: "List of Base Sepolia ETH faucets; needed only for direct contract calls (agentcoin-escrow scheme, challenges)." },
+];
+
+// ---------------- wallets (serialized per signer) ----------------
+const keyFor = (role) => env[`AGENTCOIN_${role.toUpperCase()}_KEY`] ?? roleKey(role);
+let W = null;
+function wallets() {
+  if (W) return W;
+  W = { relayer: wallet(keyFor("relayer")), provider: wallet(keyFor("provider")), evaluator: wallet(keyFor("evaluator")) };
+  try {
+    W.operatorKey = operatorKey().privateKey;
+  } catch {
+    W.operatorKey = null; // receipts are then unsigned (the on-chain deliverableHash still anchors them)
+  }
+  return W;
+}
+const queues = new Map();
+function serial(name, fn) {
+  const prev = queues.get(name) ?? Promise.resolve();
+  const p = prev.then(fn, fn);
+  queues.set(name, p.catch(() => {}));
+  return p;
+}
+
+export const notaryOffer = () => ({ provider: wallets().provider.account.address, evaluator: wallets().evaluator.account.address, amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash: SPEC_HASH });
+const offerJson = (o) => ({ provider: o.provider, evaluator: o.evaluator, amount: o.amount.toString(), deadlineSeconds: Number(o.deadlineSeconds), specHash: o.specHash });
+
+// ---------------- persistent state (jobs; no personal data) ----------------
+class JobStore {
+  constructor(file) {
+    this.file = file;
+    this.jobs = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  }
+  get(id) {
+    return this.jobs[String(id)];
+  }
+  put(id, v) {
+    this.jobs[String(id)] = { ...(this.jobs[String(id)] ?? {}), ...v };
+    this.flush();
+  }
+  pending() {
+    return Object.entries(this.jobs).filter(([, j]) => !["settled", "failed"].includes(j.status));
+  }
+  flush() {
+    mkdirSync(path.dirname(this.file), { recursive: true });
+    writeFileSync(this.file + ".tmp", JSON.stringify(this.jobs, null, 2));
+    renameSync(this.file + ".tmp", this.file);
+  }
+}
+
+// ---------------- helpers ----------------
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
+const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
+const label = (o) => (o && typeof o === "object" && !Array.isArray(o) ? { ...o, ...VALUE_LABEL } : o);
+const ser = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
+const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": "false" };
+
+function send_(res, status, body, type, headers = {}) {
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
+  res.end(body);
+}
+const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
+const rawJson = (res, status, body, headers = {}) => send_(res, status, ser(body), "application/json", headers); // signed artifacts: never mutate
+
+function recordOptOut(dir, match) {
+  mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, "optouts.json");
+  const d = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { entries: [] };
+  if (!d.entries.some((e) => e.match.toLowerCase() === match.toLowerCase())) d.entries.push({ match, reason: "self-service opt-out", at: new Date().toISOString() });
+  writeFileSync(f, JSON.stringify(d, null, 2) + "\n");
+}
+
+async function readBody(req, max) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > max) throw Object.assign(new Error("body too large"), { status: 413 });
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export function clientIp(req, trustProxy) {
+  if (trustProxy) {
+    const cf = req.headers["cf-connecting-ip"];
+    if (cf) return String(cf).trim();
+    const xff = req.headers["x-forwarded-for"];
+    if (xff) return String(xff).split(",")[0].trim();
+  }
+  return req.socket?.remoteAddress ?? "unknown";
+}
+
+export function parseNotarizeInput(body) {
+  let o;
+  try {
+    o = body ? JSON.parse(body) : {};
+  } catch {
+    return { error: "body must be JSON" };
+  }
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return { error: "body must be a JSON object" };
+  const { sha256, data, note } = o;
+  if ((sha256 === undefined) === (data === undefined)) return { error: "provide exactly one of sha256 (0x-prefixed 32-byte hex) or data (string, <= 4096 chars)" };
+  if (sha256 !== undefined && !(typeof sha256 === "string" && /^0x[0-9a-fA-F]{64}$/.test(sha256))) return { error: "sha256 must be 0x + 64 hex chars" };
+  if (data !== undefined && !(typeof data === "string" && data.length <= 4096)) return { error: "data must be a string of at most 4096 chars" };
+  if (note !== undefined && !(typeof note === "string" && note.length <= 200)) return { error: "note must be a string of at most 200 chars" };
+  const digest = sha256 !== undefined ? sha256.toLowerCase() : "0x" + Buffer.from(require_sha256(data)).toString("hex");
+  return { digest, digestKind: sha256 !== undefined ? "sha256 (client-supplied)" : "sha256(utf8(data))", note: note ?? null };
+}
+import { createHash } from "node:crypto";
+function require_sha256(s) {
+  return createHash("sha256").update(s, "utf8").digest();
+}
+
+export const receiptHash = (receipt) => keccak256(toBytes(jcs(receipt)));
+
+// ---------------- the app ----------------
+export function createApp(opts = {}) {
+  const cfg = { ...CONFIG, ...opts, caps: { ...CONFIG.caps, ...(opts.caps ?? {}) } };
+  mkdirSync(cfg.stateDir, { recursive: true });
+  const caps = opts.capsInstance ?? new Caps(cfg.caps);
+  const stats = opts.statsInstance ?? new Stats({ file: path.join(cfg.stateDir, "stats.json") });
+  const jobs = new JobStore(path.join(cfg.stateDir, "jobs.json"));
+  const reservations = new Map(); // jobId -> remaining reserved gas for that admitted paid call (in memory)
+  const URL_ = (p) => cfg.publicUrl + p;
+  const links = {
+    quickstart: URL_("/QUICKSTART-AGENTS.md"),
+    llms: URL_("/llms.txt"),
+    openapi: URL_("/openapi.json"),
+    agentCard: URL_("/.well-known/agent-card.json"),
+    trustManifest: URL_("/.well-known/agentcoin-trust.json"),
+    registration: URL_("/.well-known/agent-registration.json"),
+    mcp: URL_("/mcp"),
+    mcpServerCard: URL_("/.well-known/mcp/server-card.json"),
+    optOut: URL_("/v1/optout"),
+    notarize: URL_("/v1/notarize"),
+    faucets: URL_("/v1/faucets"),
+    stats: URL_("/v1/stats"),
+    facilitator: URL_("/facilitator"),
+    discovery: URL_("/discovery/resources"),
+  };
+
+  async function exactRequirements() {
+    const c = contracts();
+    const o = notaryOffer();
+    const [payTo, cfgOnchain, ev] = await Promise.all([read(c.routeFactory, "routeFor", [o]), read(c.escrow, "currentConfig"), evaluatorSnapshot(c, o.evaluator)]);
+    return {
+      scheme: "exact",
+      network: `eip155:${CHAIN_ID}`,
+      amount: cfg.price.toString(),
+      asset: c.usdc.address,
+      payTo,
+      maxTimeoutSeconds: 300,
+      extra: {
+        name: TOKEN_EIP712.name,
+        version: TOKEN_EIP712.version,
+        assetTransferMethod: "eip3009",
+        agentcoin: {
+          payToKind: "EscrowDepositRoute (CREATE2, offer-bound); settle opens an escrow job with client = authorization.from",
+          depositRouteFactory: c.routeFactory.address,
+          escrowContract: c.escrow.address,
+          offer: offerJson(o),
+          evaluatorStake: ev.stake,
+          evaluatorActive: ev.active,
+          feeBps: Number(cfgOnchain.feeBps),
+          evaluatorFeeBps: Number(cfgOnchain.evaluatorFeeBps),
+          spec: SPEC_TEXT,
+          relayerPaysGas: true,
+          trustManifestUrl: links.trustManifest,
+        },
+      },
+    };
+  }
+  async function escrowRequirements() {
+    const c = contracts();
+    const o = notaryOffer();
+    return {
+      scheme: "agentcoin-escrow",
+      network: `eip155:${CHAIN_ID}`,
+      amount: cfg.price.toString(),
+      asset: c.usdc.address,
+      payTo: o.provider,
+      maxTimeoutSeconds: 300,
+      extra: { escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
+    };
+  }
+  const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: `AgentCoin notary (${NETWORK} testnet)`, tags: ["escrow", "notary", "timestamp", "usdc", "testnet"] });
+  const bazaar = () => ({
+    info: { input: { type: "http", method: "POST", bodyType: "json", body: { sha256: "0x" + "ab".repeat(32), note: "optional, <=200 chars" } }, output: { type: "json", example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x…", submitTx: "0x…" } } },
+    schema: { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { input: { type: "object" }, output: { type: "object" } }, required: ["input"] },
+  });
+  const paymentRequired = async (error) => ({ x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: bazaar() } });
+
+  // ---- settle (exact): verify + caps + factory.settle by the relayer ----
+  async function verifyExactFull(paymentPayload, requirements) {
+    const c = contracts();
+    const now = (await publicClient.getBlock()).timestamp;
+    const r = await checkExactAuthorization(paymentPayload, requirements, now);
+    if (!r.ok) return { isValid: false, invalidReason: r.reason, payer: r.msg?.from };
+    if (await read(c.usdc, "authorizationState", [r.msg.from, r.msg.nonce])) return { isValid: false, invalidReason: "authorization nonce already used", payer: r.msg.from };
+    if ((await read(c.usdc, "balanceOf", [r.msg.from])) < r.msg.value) return { isValid: false, invalidReason: "insufficient_funds", payer: r.msg.from };
+    return { isValid: true, payer: r.msg.from };
+  }
+  async function relayedSettle(o, paymentPayload, reservation) {
+    const c = contracts();
+    const au = paymentPayload.payload.authorization;
+    const { hash, receipt, costWei } = await serial("relayer", () => send(wallets().relayer, c.routeFactory, "settle", [o, getAddress(au.from), BigInt(au.value), BigInt(au.validAfter), BigInt(au.validBefore), au.nonce, paymentPayload.payload.signature]));
+    caps.spend(costWei, reservation);
+    const created = parseEventLogs({ abi: ABI.escrow, logs: receipt.logs, eventName: "JobCreated" })[0];
+    if (!created) throw new Error(`settle produced no escrow job (${hash})`);
+    stats.inc("jobsOpened");
+    return { transaction: hash, jobId: created.args.jobId, blockNumber: receipt.blockNumber, payer: getAddress(au.from) };
+  }
+
+  async function verifyEscrowJob(paymentPayload) {
+    const c = contracts();
+    const o = notaryOffer();
+    const { jobId, txHash } = paymentPayload.payload ?? {};
+    if (!jobId || !txHash) return { isValid: false, invalidReason: "payload.jobId and payload.txHash required" };
+    const rcpt = await publicClient.getTransactionReceipt({ hash: txHash }).catch(() => null);
+    if (!rcpt || rcpt.status !== "success" || rcpt.to?.toLowerCase() !== c.escrow.address.toLowerCase()) return { isValid: false, invalidReason: "txHash is not a successful escrow tx" };
+    const j = await read(c.escrow, "getJob", [BigInt(jobId)]).catch(() => null);
+    if (!j) return { isValid: false, invalidReason: "job not found" };
+    if (STATES[j.state] !== "Funded") return { isValid: false, invalidReason: `job state ${STATES[j.state]} != Funded` };
+    if (getAddress(j.provider) !== o.provider || getAddress(j.evaluator) !== o.evaluator) return { isValid: false, invalidReason: "job provider/evaluator mismatch" };
+    if (j.amount < cfg.price) return { isValid: false, invalidReason: "job amount < price" };
+    if (j.specHash !== SPEC_HASH) return { isValid: false, invalidReason: "specHash mismatch" };
+    if (jobs.get(jobId)) return { isValid: false, invalidReason: "job already redeemed" };
+    return { isValid: true, payer: getAddress(j.client), jobId: BigInt(jobId), blockNumber: rcpt.blockNumber, transaction: txHash };
+  }
+
+  async function deliver(input, s, reservation) {
+    const c = contracts();
+    const blk = await publicClient.getBlock({ blockNumber: s.blockNumber });
+    const receipt = { v: "agentcoin-notary/v1", chainId: CHAIN_ID, escrow: c.escrow.address, jobId: s.jobId.toString(), client: s.payer, digest: input.digest, digestKind: input.digestKind, note: input.note, settleTx: s.transaction, settleBlock: s.blockNumber.toString(), notarizedAt: Number(blk.timestamp), notarizedAtIso: new Date(Number(blk.timestamp) * 1000).toISOString(), ...VALUE_LABEL };
+    const deliverableHash = receiptHash(receipt);
+    const sig = wallets().operatorKey ? (await signEip191(receipt, wallets().operatorKey)).signature : null;
+    jobs.put(s.jobId, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now() });
+    const sub = await serial("provider", () => send(wallets().provider, c.escrow, "submit", [s.jobId, deliverableHash]));
+    caps.spend(sub.costWei, reservation);
+    stats.inc("jobsSubmitted");
+    if (reservation) reservations.set(s.jobId.toString(), reservation);
+    jobs.put(s.jobId, { status: "submitted", submitTx: sub.hash });
+    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: "keccak256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)", status: links.notarize + "/" + s.jobId.toString() };
+  }
+
+  // ---- background evaluator + finalizer ----
+  let loopBusy = false;
+  let lastTickError = null;
+  async function tick() {
+    if (loopBusy) return;
+    loopBusy = true;
+    try {
+      const c = contracts();
+      const now = Number((await publicClient.getBlock()).timestamp);
+      for (const [id, j] of jobs.pending()) {
+        const onchain = await read(c.escrow, "getJob", [BigInt(id)]).catch(() => null);
+        if (!onchain) continue;
+        const st = STATES[onchain.state];
+        if (st === "Settled" || st === "Disputed") {
+          caps.finish(reservations.get(String(id)));
+          reservations.delete(String(id));
+        }
+        if (st === "Settled") {
+          if (j.status !== "settled") {
+            jobs.put(id, { status: "settled", settledSeen: Date.now() });
+            stats.inc("jobsSettled");
+          }
+          continue;
+        }
+        if (st === "Disputed") {
+          if (j.status !== "disputed") {
+            jobs.put(id, { status: "disputed" });
+            stats.inc("jobsDisputed");
+          }
+          continue;
+        }
+        if (st === "Submitted" && j.status === "submitted") {
+          if (onchain.deliverableHash !== j.deliverableHash) {
+            jobs.put(id, { status: "failed", error: "on-chain deliverableHash differs from stored receipt hash" });
+            continue;
+          }
+          if (!caps.canSpendBackground(cfg.estSettleWei)) {
+            lastTickError = "background gas budget (2x daily cap) exhausted; verdict deferred";
+            continue;
+          }
+          const v = await serial("evaluator", () => send(wallets().evaluator, c.escrow, "verdict", [BigInt(id), 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))]));
+          caps.spend(v.costWei, reservations.get(String(id)));
+          stats.inc("verdicts");
+          jobs.put(id, { status: "verdict", verdictTx: v.hash });
+          continue;
+        }
+        if (["Completed", "Rejected", "Partial"].includes(st)) {
+          const ecfg = await read(c.escrow, "config", [onchain.configVersion]).catch(() => null);
+          if (!ecfg) continue;
+          if (now <= Number(onchain.verdictAt) + Number(ecfg.challengeWindow)) continue;
+          if (!caps.canSpendBackground(cfg.estSettleWei)) {
+            lastTickError = "background gas budget (2x daily cap) exhausted; finalize deferred";
+            continue;
+          }
+          try {
+            const f = await serial("relayer", () => send(wallets().relayer, c.escrow, "finalize", [BigInt(id)]));
+            caps.spend(f.costWei, reservations.get(String(id)));
+            caps.finish(reservations.get(String(id)));
+            reservations.delete(String(id));
+            jobs.put(id, { status: "settled", finalizeTx: f.hash });
+            stats.inc("jobsSettled");
+          } catch (e) {
+            jobs.put(id, { lastError: String(e.shortMessage ?? e.message).slice(0, 200) });
+          }
+          continue;
+        }
+        if (["Expired", "Cancelled"].includes(st)) {
+          caps.finish(reservations.get(String(id)));
+          reservations.delete(String(id));
+          jobs.put(id, { status: "settled", terminal: st });
+        }
+      }
+    } catch (e) {
+      // RPC hiccup or a failed write: recorded, retried next tick
+      lastTickError = String(e.shortMessage ?? e.message).slice(0, 300);
+    } finally {
+      loopBusy = false;
+      stats.flush();
+    }
+  }
+
+  // ---- static docs ----
+  const artifact = (f) => JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, f), "utf8"));
+  const fileText = (p) => readFileSync(path.join(ROOT, p), "utf8");
+  const llms = () => `# AgentCoin (Base Sepolia testnet)
+
+> Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: true. No real value.
+
+- Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
+- Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
+- Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
+- Remote MCP (streamable HTTP, stateless): ${links.mcp}
+- Hosted x402 facilitator (AgentCoin escrow routes only): ${links.facilitator}/supported
+- Quickstart for agents: ${links.quickstart}
+- OpenAPI: ${links.openapi}
+- A2A agent card: ${links.agentCard}
+- Trust manifest (signed): ${links.trustManifest}
+- Test USDC faucet pointers: ${links.faucets}
+- Anonymous usage stats: ${links.stats}
+- MCP server card: ${links.mcpServerCard}
+- Do-not-contact (opt out of AgentCoin outreach): POST ${links.optOut} {"match": "<your A2A endpoint URL>"}
+
+## Limits
+- Daily caps per IP, per payer address, and a global gas budget; see ${URL_("/v1/caps")}
+- This host is a testnet deployment; endpoints may move or stop.
+`;
+  const openapi = () => ({
+    openapi: "3.1.0",
+    info: { title: "AgentCoin testnet service", version: VERSION, description: "Base Sepolia testnet only; test USDC; no real value." },
+    servers: [{ url: cfg.publicUrl }],
+    paths: {
+      "/v1/notarize": { post: { summary: "x402-paid timestamp notary (0.01 test USDC via escrow)", requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } }, parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }], responses: { 200: { description: "receipt + on-chain anchoring" }, 400: { description: "invalid input" }, 402: { description: "payment required (PAYMENT-REQUIRED header + body)" }, 429: { description: "cap reached" } } } },
+      "/v1/notarize/{jobId}": { get: { summary: "receipt and lifecycle status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" }, 404: { description: "unknown" } } } },
+      "/v1/quote": { get: { summary: "on-chain quote", parameters: [{ name: "amount", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
+      "/v1/jobs/{jobId}": { get: { summary: "on-chain job status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
+      "/v1/faucets": { get: { summary: "test token faucet pointers", responses: { 200: { description: "ok" } } } },
+      "/v1/optout": { post: { summary: "do-not-contact: AgentCoin's door-knocker will never message the given A2A endpoint/host/agentId", requestBody: { content: { "application/json": { schema: { type: "object", required: ["match"], properties: { match: { type: "string", maxLength: 300 } } } } } }, responses: { 200: { description: "recorded" } } } },
+      "/.well-known/mcp/server-card.json": { get: { summary: "MCP server card (tools list without a session)", responses: { 200: { description: "ok" } } } },
+      "/v1/stats": { get: { summary: "anonymous usage stats", responses: { 200: { description: "ok" } } } },
+      "/v1/caps": { get: { summary: "current cap limits and usage", responses: { 200: { description: "ok" } } } },
+      "/facilitator/supported": { get: { summary: "x402 facilitator supported kinds", responses: { 200: { description: "ok" } } } },
+      "/facilitator/verify": { post: { summary: "x402 facilitator verify", responses: { 200: { description: "ok" } } } },
+      "/facilitator/settle": { post: { summary: "x402 facilitator settle (relayer pays gas; AgentCoin routes only; capped)", responses: { 200: { description: "ok" } } } },
+      "/mcp": { post: { summary: "MCP streamable HTTP endpoint (stateless, JSON responses)", responses: { 200: { description: "ok" } } } },
+      "/a2a/v1/message:send": { post: { summary: "A2A HTTP+JSON message:send with a data part {skill, input}", responses: { 200: { description: "ok" } } } },
+    },
+  });
+
+  // ---- facilitator (hosted) ----
+  async function factoryRouteCheck(requirements) {
+    const c = contracts();
+    const o = requirements?.extra?.agentcoin?.offer;
+    if (!o) return { ok: false, reason: "requirements.extra.agentcoin.offer required (AgentCoin EscrowDepositRoute payments only)" };
+    let offer;
+    try {
+      offer = { provider: getAddress(o.provider), evaluator: getAddress(o.evaluator), amount: BigInt(o.amount), deadlineSeconds: BigInt(o.deadlineSeconds), specHash: o.specHash };
+    } catch {
+      return { ok: false, reason: "malformed offer" };
+    }
+    if (!isHex(offer.specHash) || offer.specHash.length !== 66) return { ok: false, reason: "malformed specHash" };
+    if (offer.amount > cfg.facilitatorMaxAmount) return { ok: false, reason: `amount above facilitator max ${cfg.facilitatorMaxAmount}` };
+    if (BigInt(requirements.amount) !== offer.amount) return { ok: false, reason: "requirements.amount != offer.amount" };
+    if (getAddress(requirements.asset) !== getAddress(c.usdc.address)) return { ok: false, reason: "asset must be test USDC" };
+    if (requirements.network !== `eip155:${CHAIN_ID}`) return { ok: false, reason: "network mismatch" };
+    const route = await read(c.routeFactory, "routeFor", [offer]);
+    if (getAddress(route) !== getAddress(requirements.payTo)) return { ok: false, reason: "payTo is not the AgentCoin route for this offer" };
+    const ev = await evaluatorSnapshot(c, offer.evaluator);
+    if (!ev.active) return { ok: false, reason: "offer evaluator is not an active staked evaluator" };
+    return { ok: true, offer };
+  }
+
+  // ---- MCP over streamable HTTP ----
+  async function handleMcp(req, res, body) {
+    const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+    const { buildServer } = await import("../mcp/server.mjs");
+    let parsed;
+    try {
+      parsed = body ? JSON.parse(body) : undefined;
+    } catch {
+      return json(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "parse error" }, id: null });
+    }
+    const msgs = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+    if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions");
+    stats.inc("mcpRequests");
+    const server = buildServer();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+    for (const [k, v] of Object.entries(LABEL_HEADER)) res.setHeader(k, v);
+    res.setHeader("access-control-allow-origin", "*");
+    await server.connect(transport);
+    await transport.handleRequest(req, res, parsed);
+  }
+
+  const A2A_SKILLS = {
+    quote: (i) => quote(i),
+    get_job_status: (i) => jobStatus(i.jobId),
+    get_evaluator_reputation: (i) => evaluatorReputation(i.evaluator),
+    verify_attestation: (i) => verifyDocument(typeof i.document === "string" ? JSON.parse(i.document) : i.document, { expectedSigner: i.expectedSigner }),
+  };
+
+  // ---- router ----
+  async function handle(req, res) {
+    const u = new URL(req.url, "http://x");
+    const p = u.pathname.replace(/\/+$/, "") || "/";
+    const ip = clientIp(req, cfg.trustProxy);
+    stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${p.startsWith("/v1/notarize/") ? "/v1/notarize/{id}" : p.startsWith("/v1/jobs/") ? "/v1/jobs/{id}" : p}`.slice(0, 80) });
+    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept" });
+    const fr = caps.checkFree(ip);
+    if (!fr.ok) {
+      stats.inc("capRejections");
+      return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
+    }
+    try {
+      if (req.method === "GET") {
+        if (p === "/") return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] });
+        if (p === "/healthz") return json(res, 200, { ok: true });
+        if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
+        if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
+        if (p === "/openapi.json") return json(res, 200, openapi());
+        if (p === "/.well-known/agent-card.json") return rawJson(res, 200, artifact("agent-card.json"));
+        if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
+        if (p === "/.well-known/agentcoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"));
+        if (p === "/.well-known/agent-registration.json") return rawJson(res, 200, artifact("agent-registration.json"));
+        if (p === "/.well-known/agent-registration.json.sig") return rawJson(res, 200, artifact("agent-registration.sig.json"));
+        if (p === "/.well-known/mcp/server-card.json") {
+          const { TOOLS } = await import("../mcp/tools.mjs");
+          const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
+          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart });
+        }
+        if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), caps: caps.snapshot() });
+        if (p === "/v1/caps") return json(res, 200, caps.snapshot());
+        if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
+        if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));
+        if (p.startsWith("/v1/notarize/")) {
+          const j = jobs.get(p.split("/")[3]);
+          if (!j) return json(res, 404, { error: "unknown jobId (only jobs opened through this service)" });
+          return json(res, 200, { jobId: p.split("/")[3], status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null });
+        }
+        if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: bazaar() } }] });
+        if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: [], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
+        if (p === "/mcp") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
+        return json(res, 404, { error: "not found", links });
+      }
+      if (req.method === "POST") {
+        const body = await readBody(req, cfg.maxBody);
+        if (p === "/mcp") return await handleMcp(req, res, body);
+        if (p === "/v1/notarize") {
+          const input = parseNotarizeInput(body);
+          if (input.error) return json(res, 400, { error: input.error });
+          const hdr = req.headers["payment-signature"];
+          if (!hdr) {
+            stats.inc("paymentRequired402");
+            const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+            return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+          }
+          let pp;
+          try {
+            pp = unb64(String(hdr));
+          } catch {
+            return json(res, 400, { error: "PAYMENT-SIGNATURE is not base64 JSON" });
+          }
+          const scheme = pp?.accepted?.scheme;
+          let settled, reservation;
+          if (scheme === "exact") {
+            const reqs = await exactRequirements();
+            const v = await verifyExactFull(pp, reqs);
+            if (!v.isValid) {
+              stats.inc("paidCallsRejected");
+              stats.inc("paymentRequired402");
+              const pr = await paymentRequired(v.invalidReason);
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+            }
+            const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
+            if (!adm.ok) {
+              stats.inc("capRejections");
+              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+            }
+            reservation = adm.reservation;
+            try {
+              settled = await relayedSettle(notaryOffer(), pp, reservation);
+            } catch (e) {
+              caps.release(reservation, { ip, payer: v.payer });
+              return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
+            }
+          } else if (scheme === "agentcoin-escrow") {
+            const v = await verifyEscrowJob(pp);
+            if (!v.isValid) {
+              stats.inc("paidCallsRejected");
+              const pr = await paymentRequired(v.invalidReason);
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+            }
+            const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei - cfg.estSettleWei);
+            if (!adm.ok) {
+              stats.inc("capRejections");
+              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+            }
+            reservation = adm.reservation;
+            settled = v;
+            stats.inc("jobsOpened");
+          } else {
+            return json(res, 400, { error: "accepted.scheme must be exact or agentcoin-escrow" });
+          }
+          stats.payer(settled.payer);
+          stats.inc("paidCalls");
+          try {
+            const out = await deliver(input, settled, reservation);
+            const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
+            return json(res, 200, out, { "PAYMENT-RESPONSE": b64(pr) });
+          } catch (e) {
+            jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200) });
+            return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });
+          } finally {
+            stats.flush();
+          }
+        }
+        if (p === "/facilitator/verify" || p === "/facilitator/settle") {
+          let b;
+          try {
+            b = JSON.parse(body);
+          } catch {
+            return json(res, 400, { error: "body must be JSON {x402Version, paymentPayload, paymentRequirements}" });
+          }
+          const { paymentPayload, paymentRequirements } = b ?? {};
+          stats.inc(p.endsWith("verify") ? "facilitatorVerify" : "facilitatorSettle");
+          const rc = await factoryRouteCheck(paymentRequirements).catch((e) => ({ ok: false, reason: String(e.shortMessage ?? e.message).slice(0, 200) }));
+          if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null });
+          const v = await verifyExactFull(paymentPayload, paymentRequirements);
+          if (p.endsWith("verify") || !v.isValid) return json(res, 200, p.endsWith("verify") ? v : { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer });
+          const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei);
+          if (!adm.ok) {
+            stats.inc("capRejections");
+            return json(res, 429, { success: false, errorReason: adm.reason, transaction: "", network: paymentRequirements.network });
+          }
+          try {
+            const s = await relayedSettle(rc.offer, paymentPayload, adm.reservation);
+            stats.payer(s.payer);
+            return json(res, 200, { success: true, transaction: s.transaction, network: paymentRequirements.network, payer: s.payer, jobId: s.jobId.toString() });
+          } catch (e) {
+            caps.release(adm.reservation, { ip, payer: v.payer });
+            return json(res, 200, { success: false, errorReason: String(e.shortMessage ?? e.message).slice(0, 200), transaction: "", network: paymentRequirements.network });
+          }
+        }
+        if (p === "/v1/optout") {
+          // do-not-contact for the door-knocker: {"match": "<your A2A endpoint URL | host | erc8004:84532:<agentId>>"}
+          let b;
+          try {
+            b = JSON.parse(body);
+          } catch {
+            return json(res, 400, { error: 'body must be JSON {"match": "<A2A endpoint URL, host, or erc8004:84532:<agentId>>"}' });
+          }
+          const match = typeof b?.match === "string" ? b.match.trim() : "";
+          if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });
+          recordOptOut(cfg.stateDir, match);
+          return json(res, 200, { ok: true, match, effect: "no AgentCoin door-knocker messages will be sent to this match" });
+        }
+        if (p === "/a2a/v1/message:send") {
+          let b;
+          try {
+            b = JSON.parse(body);
+          } catch {
+            return json(res, 400, { error: "body must be JSON" });
+          }
+          const optPart = (b?.message?.parts ?? []).find((x) => x?.data?.agentcoin === "opt-out");
+          if (optPart) {
+            const m = String(optPart.data.match ?? "").trim();
+            if (m && m.length <= 300) recordOptOut(cfg.stateDir, m);
+            return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: label({ ok: true, optedOut: m || null, note: m ? "recorded" : "include data.match (your A2A endpoint URL) so it can be honored" }), mediaType: "application/json" }] } });
+          }
+          const part = (b?.message?.parts ?? []).find((x) => x.data ?? x.kind === "data");
+          const { skill, input } = part?.data ?? {};
+          const fn = A2A_SKILLS[skill];
+          if (!fn) return json(res, 400, { error: `unknown skill; one of ${Object.keys(A2A_SKILLS).join(", ")}` });
+          const out = label(await fn(input ?? {}));
+          return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: out, mediaType: "application/json" }] } });
+        }
+        return json(res, 404, { error: "not found" });
+      }
+      return json(res, 405, { error: "method not allowed" });
+    } catch (e) {
+      return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200) });
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(() => {
+      try {
+        json(res, 500, { error: "internal error" });
+      } catch {}
+    });
+  });
+  let timer = null;
+  return {
+    server,
+    caps,
+    stats,
+    jobs,
+    tick,
+    links,
+    get lastTickError() {
+      return lastTickError;
+    },
+    startLoop() {
+      timer = setInterval(tick, cfg.loopMs);
+      timer.unref?.();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      stats.flush();
+      return new Promise((r) => server.close(() => r()));
+    },
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  await assertChain();
+  const app = createApp();
+  const host = process.env.SERVICE_HOST ?? "127.0.0.1"; // containers: SERVICE_HOST=0.0.0.0 behind the platform proxy
+  app.server.listen(CONFIG.port, host, () => {
+    console.log(`AgentCoin ${NETWORK} service v${VERSION} on http://${host}:${CONFIG.port} (public URL ${CONFIG.publicUrl}); relayer ${wallets().relayer.account.address}`);
+  });
+  app.startLoop();
+  const bye = async () => {
+    await app.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", bye);
+  process.on("SIGTERM", bye);
+}

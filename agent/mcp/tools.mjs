@@ -18,6 +18,9 @@ const env = {
   chainId: z.number().int(),
   network: z.string(),
   networkName: z.string().optional(),
+  testnet: z.boolean().optional(),
+  localDevnet: z.boolean().optional(),
+  realValue: z.boolean().optional(),
   blockNumber: uint,
   contracts: z.object({ escrow: address, evaluatorRegistry: address, token: address, arbitrator: address, identityRegistry: address.nullable(), evaluatorAdapter: address, depositRouteFactory: address }),
 };

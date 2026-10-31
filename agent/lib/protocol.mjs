@@ -3,7 +3,7 @@
 // chainId, block and contract addresses so the caller can re-check it against the chain.
 import { getAddress, keccak256 } from "viem";
 import { publicClient, contracts, read, contractEvents } from "./chain.mjs";
-import { STATES, OUTCOMES, CHAIN_ID, NETWORK } from "./config.mjs";
+import { STATES, OUTCOMES, CHAIN_ID, NETWORK, VALUE_LABEL } from "./config.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
 const BPS = 10000n;
@@ -13,6 +13,7 @@ export function envelope(c, blockNumber) {
     chainId: CHAIN_ID,
     network: `eip155:${CHAIN_ID}`,
     networkName: NETWORK,
+    ...VALUE_LABEL,
     blockNumber: s(blockNumber),
     contracts: {
       escrow: c.escrow.address,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LOCAL ONLY end-to-end demo. Starts a fresh Anvil on 127.0.0.1:8545, deploys, seeds, signs artifacts,
-# starts the x402 server on 127.0.0.1:4020, runs demo/run-demo.mjs, then stops both.
+# starts the x402 server on 127.0.0.1:4020, runs demo/run-demo.mjs and the v0.4 service e2e, then stops both.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 export PATH="$HOME/.foundry/bin:$PATH"
@@ -24,3 +24,4 @@ node scripts/verify-artifacts.mjs --tamper
 node x402/server.mjs & X402_PID=$!
 for i in $(seq 1 50); do curl -s http://127.0.0.1:4020/facilitator/supported >/dev/null 2>&1 && break; sleep 0.2; done
 node demo/run-demo.mjs
+node service/e2e-local.mjs   # v0.4 public service: paid notarize -> verdict -> finalize, facilitator, MCP over HTTP, caps, stats

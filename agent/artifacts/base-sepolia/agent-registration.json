@@ -1,32 +1,39 @@
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
   "name": "AgentCoin Evaluator Escrow (base-sepolia testnet)",
-  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Fee 1% of provider payout. Base Sepolia (testnet) (84532) testnet deployment; endpoints local-only (127.0.0.1), unaudited.",
+  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints not publicly hosted yet, contracts callable directly (ABIs on Sourcify), unaudited.",
+  "testnet": true,
+  "realValue": false,
   "services": [
     {
-      "name": "A2A",
-      "endpoint": "http://127.0.0.1:4020/.well-known/agent-card.json",
-      "version": "1.0"
+      "name": "escrow-contract",
+      "endpoint": "eip155:84532:0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+      "version": "agentcoin/0.4"
     },
     {
-      "name": "MCP",
-      "endpoint": "stdio:node agent/mcp/server.mjs",
-      "version": "2025-11-25"
+      "name": "escrow-abi",
+      "endpoint": "https://sourcify.dev/server/v2/contract/84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D?fields=abi",
+      "version": "sourcify-v2"
     },
     {
-      "name": "x402",
-      "endpoint": "http://127.0.0.1:4020/v1/quote",
-      "version": "2"
+      "name": "x402-deposit-route-factory",
+      "endpoint": "eip155:84532:0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
+      "version": "agentcoin/0.4"
     },
     {
-      "name": "trust-manifest",
-      "endpoint": "http://127.0.0.1:4020/.well-known/agentcoin-trust.json",
-      "version": "agentcoin-trust/0.1"
+      "name": "evaluator-registry",
+      "endpoint": "eip155:84532:0x30576DE005df028D1947C56dEcc85a2a5612036a",
+      "version": "agentcoin/0.4"
     }
   ],
-  "x402Support": true,
+  "x402Support": false,
   "active": true,
-  "registrations": [],
+  "registrations": [
+    {
+      "agentId": 10494,
+      "agentRegistry": "eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e"
+    }
+  ],
   "supportedTrust": [
     "crypto-economic",
     "reputation"

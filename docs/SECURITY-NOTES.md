@@ -172,3 +172,32 @@ These are the eight open questions carried over from v0.1.2-local, in priority o
   - griefing and gas-limit analysis beyond `docs/GAS.md`;
   - MEV and ordering attacks on public mempools;
   - the off-chain agent code (MCP/x402 server), beyond its unit tests and the demo.
+
+## v0.4 public testnet service
+
+- **Keys.**
+  - Four throwaway testnet keys: relayer, provider, evaluator, operator. They are read from `.secrets/` /
+    `agent/.keys/` (gitignored, mode 600) or from `AGENTCOIN_*_KEY` env secrets on a host. They are never logged or
+    returned.
+  - The relayer key is dedicated, new in v0.4, and holds about 0.00015 ETH (Base Sepolia).
+  - A host compromise loses only test ETH/USDC.
+- **Relayer abuse.**
+  - Only AgentCoin routes are relayed: payTo must equal `factory.routeFor(offer)`, the evaluator must be active, and the
+    amount must be ≤ 5 USDC.
+  - EIP-3009 authorizations are fully verified before any tx: signature, value, time window, unused nonce, and payer
+    balance.
+  - Per-IP, per-address and global paid caps apply, plus a global daily gas cap with a 2× allowance for background
+    verdict/finalize of already-admitted jobs, so the evaluator is never left with a missed verdict.
+- **Payer ≠ provider/evaluator.** The escrow reverts with `InvalidParty` and the service returns an error.
+- **Evaluator automation.** The service issues `Complete` only when the on-chain deliverableHash equals the hash of the
+  receipt it built. Anything else is left for manual handling.
+- **Privacy.**
+  - Stats store counters only: user-agent product token, referrer hostname, endpoint template, and unique payer
+    addresses, which are public on-chain anyway.
+  - IPs exist only in memory, HMAC'd with a random daily salt, for caps.
+- **Request limits.** Request bodies are capped. `data` ≤ 4096 chars and `note` ≤ 200. Opt-out `match` ≤ 300.
+- **Door-knocker.**
+  - Machine channels only (A2A).
+  - DRY_RUN by default, and the `KILL` file blocks all sends.
+  - A live send also needs an explicit ack env.
+  - One knock per endpoint, one follow-up only if engaged, 50/day, and opt-outs honored.

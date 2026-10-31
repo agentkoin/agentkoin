@@ -71,8 +71,11 @@ export async function send(w, c, functionName, args = []) {
   const hash = await w.writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`${functionName} reverted: ${hash}`);
-  return { hash, receipt };
+  return { hash, receipt, costWei: txCostWei(receipt) };
 }
+
+/** Total fee paid by a tx: L2 execution (gasUsed * effectiveGasPrice) plus the OP-stack L1 data fee when reported. */
+export const txCostWei = (r) => BigInt(r.gasUsed ?? 0n) * BigInt(r.effectiveGasPrice ?? 0n) + BigInt(r.l1Fee ?? 0n);
 
 export const read = (c, functionName, args = []) => publicClient.readContract({ ...c, functionName, args });
 

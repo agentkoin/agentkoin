@@ -507,3 +507,118 @@ plus the new `MockERC8183Kernel` and `routes[]` entries. The run was rehearsed o
   0.5 USDC arbitration fee held by MockArbitrator (no withdraw function).
 - x402 (job 4) and adapter (adapter job 1 / kernel job 1): each 1 USDC → provider 0.985, treasury 0.01, evaluator 0.005.
 - 29 txs, 5,900,128 gas, 35,400,768,100,942 wei in fees (≈ 0.0000354 ETH, L2 + L1).
+
+## Testnet v0.4 "public testnet" (Base Sepolia, chain 84532), `v0.4.0-sepolia-rc`
+
+Scope: Base Sepolia only, test USDC, $0 spend, no accounts created, nothing sent to humans or outside agents.
+
+**Fees set to 0.** `JobEscrow.setConfig` by the owner/deployer moved the config from v1 to v2, keeping every v1 field
+except `feeBps` 100→0 and `evaluatorFeeBps` 50→0. Tx `0xae6196bc447eac6f6ff2c0d043ec3708afb90d205ec6d5a04f6e6586b1be396d`
+(127,074 gas).
+
+Why the evaluator fee is also 0, and why that is safe:
+- Test USDC has no value, and the only active evaluator is our own.
+- The escrow skips zero-amount transfers.
+- Stake, slashing, challenge bonds, and the arbitration fee are unchanged, so evaluator incentives against wrong
+  verdicts (slashing) still hold.
+- Jobs pin `configVersion`, so jobs opened under v1 keep their v1 fees.
+- It is reversible by publishing a new config version.
+
+Job 5 confirms `configVersion` 2.
+
+**Public service** is `agent/service/app.mjs`, a single Node HTTP app:
+- **Paid endpoint:** notary, `POST /v1/notarize`, 0.01 test USDC over x402 `exact`. The payTo is the pre-deployed
+  EscrowDepositRoute `0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f` (deploy tx
+  `0x9cbc0b7a89ad9a32b0ca474ee6dc304d8aa55640532786cb656ad03becf26469`). The service:
+  1. relays `factory.settle`, which opens and funds an escrow job;
+  2. builds the receipt and submits keccak256(RFC8785(receipt)) as the deliverable (provider);
+  3. issues `verdict(Complete)` (evaluator, background loop);
+  4. calls `finalize` after the 600 s challenge window (relayer).
+- **Facilitator:** `/facilitator/{supported,verify,settle}` accepts only payTo addresses that equal
+  `factory.routeFor(offer)` with an active evaluator and amount ≤ 5 USDC.
+- **Remote MCP** at `POST /mcp`: stateless streamable HTTP. Also serves an MCP server card, A2A card, llms.txt,
+  openapi.json, trust manifest, faucet pointers, `/v1/stats` (anonymous counters; IPs are never stored, only HMAC'd
+  with a daily in-memory salt for caps), and `/v1/optout`.
+- Every JSON body carries `testnet: true, realValue: false`; the headers are `X-AgentCoin-Testnet` and
+  `X-AgentCoin-Real-Value`.
+
+**Caps** (UTC day):
+
+| Cap | Limit |
+|---|---|
+| Paid calls per IP | 10 |
+| Paid calls per payer address | 5 |
+| Paid calls, global | 100 |
+| Relayer/service gas | 5e13 wei/day (about 13 full lifecycles); background verdict/finalize for admitted jobs may go up to 2× so no admitted job is stranded |
+| Free requests per IP | 600/hour |
+
+**Relayer** `0x0a7BFbed71B157Eb3Ce3140CA197f41B43D4877C` is a new key in `.secrets/testnet-relayer.key` (mode 600).
+
+Funding from the deployer:
+
+| To | Amount (wei) | Tx |
+|---|---|---|
+| Relayer | 1.5e14 | `0x4e15e8cf55325bfd6dc4a3d87adaa3f0020abbec7dfa4369e7cf38edf8166877` |
+| Provider | 2e13 | `0xe6e67edb70ea1c5c165d1209d9b26a5ee57ca534d133b1429062925723ae8074` |
+| Operator | 3e13 | `0x0f38cec88c8db6bdaf2636a1d35b7603f221047dedff96a1b53eb623befefd81` |
+
+Measured per paid call on Sepolia (job 5):
+
+| Tx | Signer | Gas | Cost (wei) |
+|---|---|---|---|
+| Settle | Relayer | 397,139 | 2.38e12 |
+| Submit | Provider | 70,540 | 4.2e11 |
+| Verdict | Evaluator | 63,496 | 3.8e11 |
+| Finalize | Relayer | 81,238 | 4.9e11 |
+
+That gives about 51 relayer lifecycles (1.47e14 left / 2.87e12), about 96 provider submits, and about 66 evaluator
+verdicts. The binding limit is the relayer, at roughly 50 paid calls.
+
+**Live paid call (Base Sepolia, job 5):**
+
+| Step | Tx |
+|---|---|
+| Settle (open + fund) | `0x8c1d250db0886e46257d8538d7d29396d2724cdadd4eb7daa3a565762b7e87d8` |
+| Submit | `0x438bea135c4be567bd5ed750ffd568178df080203b7af5fd1869994b1cb53203` |
+| Verdict | `0xa52aeb6494a5a18307fd87a28075a083ca7cb629dffda394c56babc92caf95d5` |
+| Finalize | `0x457e5a1e1729698200627d51659ceb0c4d5f8b5192df8bdd0b84b8777dcf968f` |
+
+`getJob(5)` reads state Settled, amount 10000, deliverableHash
+`0x22d4800369d9ad63fb77ccda28abbbcfb7459137284bbe64b9c3656f73c62df5`, which equals the receipt hash.
+
+**ERC-8004.** The official IdentityRegistry on Base Sepolia is `0x8004A818BFB912233c491871b3d84c89A494BD9e` (proxy;
+`getVersion()` returns 2.0.0), per the erc-8004/erc-8004-contracts README and Sourcify. The operator `0xf1b2…cF68`
+called `register()`, which assigned **agentId 10494** (tx
+`0x45e5c1484c2606fa6ad4aa2a06fede61ff6bf58933359971afba9c6908bda602`), then
+`setAgentURI(10494, data:application/json;base64,…)` (tx
+`0xf10423237ba35ad1a3681370e77189a67a5dd369359413badb595bb3279e3626`, 1,387,267 gas). `tokenURI` equals the signed
+registration. The registration states the service is not publicly hosted; `sepolia-v04.mjs uri` repoints it once a
+stable host exists.
+
+**Hosting: blocked.** The build box has HTTP(S)-proxy-only egress, so every account-free tunnel fails
+(`docs/DEPLOY-TESTNET.md`). Deploy configs are ready (`deploy/`). The service was verified on 127.0.0.1 only, not from
+outside, so this release is tagged `-rc`.
+
+**Listings:**
+
+| Listing | Status / path | Blocker |
+|---|---|---|
+| ERC-8004 | Done (#10494) | none |
+| A2A card | Served by the service | not reachable until hosted |
+| x402 Bazaar | Indexed automatically when a payment settles through the **CDP facilitator** with `paymentPayload.resource` set, after CDP's crawler gets a 402 from a public URL. Read APIs are public. | CDP API keys (CDP account) and a public URL |
+| x402.org facilitator | Testnet, no auth | its Bazaar listing is not documented as CDP-indexed |
+| Official MCP Registry | `mcp-publisher` with GitHub auth (namespace `io.github.<user>/*`) or DNS/HTTP domain proof; remote URL must be public. Template: `deploy/mcp-server.json` | Carter's GitHub or a domain, plus hosting |
+| Smithery | Submit a public HTTPS streamable-HTTP URL; server card at `/.well-known/mcp/server-card.json` is served | Smithery login + hosting |
+| Glama | Add server from a GitHub repo, or ingest from the official registry | GitHub repo |
+| mcp.so | Free reviewed submission or registry ingest | login/submission + repo |
+| PulseMCP | Paused for new submissions; ingests the official registry | official registry first |
+| Public GitHub repo | Needs Carter's GitHub | Carter's GitHub |
+
+**Git history secret scan** (before any public repo): 34 commits and 286 blobs, including unreachable objects. No
+`.secrets/`, `.keys/`, `*.key`, `operator.json`, `.env` or `.pem` path was ever committed. None of the five real
+testnet private keys appears in any blob or in the working tree to be committed. There were 0 hits for PEM, AWS,
+GitHub, Slack or OpenAI token patterns, and 0 for `private_key = <64 hex>` assignments. The only private keys in the
+repo are Anvil's published dev keys (local tests).
+
+**Door-knocker (Phase B)** lives in `agent/doorknock/`. It is a read-only crawler plus a knock planner. It is DRY_RUN
+by default and the `KILL` file is committed. **Nothing has been sent.**

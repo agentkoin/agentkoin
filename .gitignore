@@ -16,3 +16,7 @@ deployments/fork-*.json
 
 # agent event-log cache (public RPC getLogs results)
 agent/.cache/
+
+# public testnet service state (jobs, anonymous stats)
+agent/.state/
+agent/doorknock/out/knock-log.jsonl

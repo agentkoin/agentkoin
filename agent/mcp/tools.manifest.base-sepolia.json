@@ -2,7 +2,7 @@
   "v": "agentcoin-mcp-tools/0.3",
   "server": {
     "name": "agentcoin-base-sepolia",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "transport": "stdio",
     "command": "node",
     "args": [
@@ -29,7 +29,7 @@
     "evaluatorAdapter": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
     "depositRouteFactory": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
     "recoveryVault": "0xac3bFF013bABD1F8B671b4838Cd54aA98bd3B460",
-    "identityRegistry": null
+    "identityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e"
   },
   "units": {
     "token": "USDC base units (6 decimals), decimal strings",
@@ -81,6 +81,15 @@
           },
           "networkName": {
             "type": "string"
+          },
+          "testnet": {
+            "type": "boolean"
+          },
+          "localDevnet": {
+            "type": "boolean"
+          },
+          "realValue": {
+            "type": "boolean"
           },
           "blockNumber": {
             "type": "string",
@@ -433,6 +442,15 @@
           "networkName": {
             "type": "string"
           },
+          "testnet": {
+            "type": "boolean"
+          },
+          "localDevnet": {
+            "type": "boolean"
+          },
+          "realValue": {
+            "type": "boolean"
+          },
           "blockNumber": {
             "type": "string",
             "pattern": "^[0-9]+$",
@@ -692,6 +710,15 @@
           },
           "networkName": {
             "type": "string"
+          },
+          "testnet": {
+            "type": "boolean"
+          },
+          "localDevnet": {
+            "type": "boolean"
+          },
+          "realValue": {
+            "type": "boolean"
           },
           "blockNumber": {
             "type": "string",
@@ -971,6 +998,15 @@
           },
           "networkName": {
             "type": "string"
+          },
+          "testnet": {
+            "type": "boolean"
+          },
+          "localDevnet": {
+            "type": "boolean"
+          },
+          "realValue": {
+            "type": "boolean"
           },
           "blockNumber": {
             "type": "string",
@@ -1323,6 +1359,15 @@
           },
           "networkName": {
             "type": "string"
+          },
+          "testnet": {
+            "type": "boolean"
+          },
+          "localDevnet": {
+            "type": "boolean"
+          },
+          "realValue": {
+            "type": "boolean"
           },
           "blockNumber": {
             "type": "string",

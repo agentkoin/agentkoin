@@ -1,0 +1,171 @@
+// Offline tests for the public testnet service: caps, anonymous stats, input validation, labels (no chain needed).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Caps, utcDay } from "../service/caps.mjs";
+import { Stats, uaBucket, refBucket } from "../service/stats.mjs";
+import { createApp, parseNotarizeInput, clientIp, receiptHash } from "../service/app.mjs";
+
+const A = "0x1111111111111111111111111111111111111111";
+const B = "0x2222222222222222222222222222222222222222";
+
+test("caps: per-IP, per-address, global paid and global gas limits", () => {
+  const c = new Caps({ perIpPerDay: 2, perAddressPerDay: 3, globalPaidPerDay: 4, globalGasWeiPerDay: 100n, freePerIpPerHour: 1000 });
+  assert.equal(c.admitPaid("1.1.1.1", A, 10n).ok, true);
+  assert.equal(c.admitPaid("1.1.1.1", A, 10n).ok, true);
+  assert.equal(c.admitPaid("1.1.1.1", B, 10n).reason, "per_ip_daily_cap");
+  assert.equal(c.admitPaid("2.2.2.2", A, 10n).ok, true);
+  assert.equal(c.admitPaid("3.3.3.3", A, 10n).reason, "per_address_daily_cap");
+  assert.equal(c.admitPaid("3.3.3.3", B, 10n).ok, true); // 4th paid call
+  assert.equal(c.admitPaid("4.4.4.4", B, 10n).reason, "global_daily_paid_call_cap");
+  const g = new Caps({ perIpPerDay: 99, perAddressPerDay: 99, globalPaidPerDay: 99, globalGasWeiPerDay: 100n });
+  const r1 = g.admitPaid("a", A, 60n);
+  assert.equal(r1.ok, true);
+  assert.equal(g.admitPaid("b", B, 60n).reason, "global_daily_gas_cap"); // 60 reserved + 60 > 100
+  g.spend(20n, r1.reservation); // actual cost replaces part of the reservation: spent 20, reserved 40
+  assert.equal(g.snapshot().usage.gasSpentWei, "20");
+  assert.equal(g.snapshot().usage.gasReservedWei, "40");
+  assert.equal(g.admitPaid("b", B, 40n).ok, true); // 20 + 40 + 40 = 100
+  assert.equal(g.admitPaid("c", B, 1n).reason, "global_daily_gas_cap");
+});
+
+test("caps: release undoes an admission; background spend allowed up to 2x budget", () => {
+  const c = new Caps({ perIpPerDay: 1, perAddressPerDay: 1, globalPaidPerDay: 1, globalGasWeiPerDay: 100n });
+  const r = c.admitPaid("ip", A, 50n);
+  assert.equal(c.admitPaid("ip", A, 1n).ok, false);
+  c.release(r.reservation, { ip: "ip", payer: A });
+  assert.equal(c.snapshot().usage.paidCalls, 0);
+  assert.equal(c.snapshot().usage.gasReservedWei, "0");
+  assert.equal(c.admitPaid("ip", A, 1n).ok, true);
+  c.spend(150n);
+  assert.equal(c.canSpendBackground(50n), true);
+  assert.equal(c.canSpendBackground(51n), false);
+});
+
+test("caps: UTC day rollover resets counters and rotates the IP salt", () => {
+  let t = Date.parse("2026-10-30T23:59:00Z");
+  const c = new Caps({ perIpPerDay: 1, perAddressPerDay: 1, globalPaidPerDay: 5, globalGasWeiPerDay: 1000n, now: () => t });
+  const h1 = c.ipKey("9.9.9.9");
+  assert.equal(c.admitPaid("9.9.9.9", A, 1n).ok, true);
+  assert.equal(c.admitPaid("9.9.9.9", A, 1n).ok, false);
+  t = Date.parse("2026-10-31T00:00:01Z");
+  assert.equal(c.admitPaid("9.9.9.9", A, 1n).ok, true);
+  assert.equal(c.day, utcDay(t));
+  assert.notEqual(c.ipKey("9.9.9.9"), h1);
+  assert.ok(!JSON.stringify(c.snapshot()).includes("9.9.9.9"));
+});
+
+test("caps: free requests per IP per hour", () => {
+  const c = new Caps({ freePerIpPerHour: 2 });
+  assert.equal(c.checkFree("x").ok, true);
+  assert.equal(c.checkFree("x").ok, true);
+  const r = c.checkFree("x");
+  assert.equal(r.ok, false);
+  assert.ok(r.retryAfterSeconds > 0);
+  assert.equal(c.checkFree("y").ok, true);
+});
+
+test("stats: buckets, unique payers, persistence, and no personal data", () => {
+  assert.equal(uaBucket("Mozilla/5.0 (X11; Linux) Chrome/1"), "Mozilla");
+  assert.equal(uaBucket("python-httpx/0.27"), "python-httpx");
+  assert.equal(uaBucket(""), "(none)");
+  assert.equal(refBucket("https://Example.com/path?q=secret"), "example.com");
+  assert.equal(refBucket("nonsense"), "(invalid)");
+  const dir = mkdtempSync(path.join(tmpdir(), "acstats-"));
+  const f = path.join(dir, "stats.json");
+  const s = new Stats({ file: f });
+  s.request({ userAgent: "curl/8.0 extra", referer: "https://a.example/x?token=1", endpoint: "GET /" });
+  s.inc("paymentRequired402");
+  s.payer(A);
+  s.payer(A.toUpperCase().replace("0X", "0x"));
+  s.payer("not-an-address");
+  s.inc("mcpSessions");
+  s.flush();
+  const raw = readFileSync(f, "utf8");
+  assert.ok(!raw.includes("token=1") && !raw.includes("extra") && !raw.includes("/x"));
+  const s2 = new Stats({ file: f });
+  const snap = s2.snapshot();
+  assert.equal(snap.counters.paymentRequired402, 1);
+  assert.equal(snap.counters.mcpSessions, 1);
+  assert.equal(snap.uniquePayerAddresses, 1);
+  assert.equal(snap.userAgents.curl, 1);
+  assert.equal(snap.referrers["a.example"], 1);
+  for (let i = 0; i < 300; i++) s2.request({ userAgent: `bot${i}/1` });
+  assert.ok(Object.keys(s2.snapshot().userAgents).length <= 201);
+  assert.ok(s2.snapshot().userAgents["(overflow)"] > 0);
+});
+
+test("notarize input validation and receipt hash determinism", () => {
+  assert.ok(parseNotarizeInput("{}").error);
+  assert.ok(parseNotarizeInput("[1]").error);
+  assert.ok(parseNotarizeInput('{"sha256":"0x12"}').error);
+  assert.ok(parseNotarizeInput(JSON.stringify({ data: "x".repeat(4097) })).error);
+  assert.ok(parseNotarizeInput(JSON.stringify({ data: "a", sha256: "0x" + "00".repeat(32) })).error);
+  const d = parseNotarizeInput(JSON.stringify({ data: "abc" }));
+  assert.equal(d.digest, "0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const h = parseNotarizeInput(JSON.stringify({ sha256: "0x" + "AB".repeat(32), note: "n" }));
+  assert.equal(h.digest, "0x" + "ab".repeat(32));
+  assert.equal(receiptHash({ b: 1, a: 2 }), receiptHash({ a: 2, b: 1 }));
+});
+
+test("clientIp honours proxy headers only when TRUST_PROXY", () => {
+  const req = { headers: { "x-forwarded-for": "5.5.5.5, 10.0.0.1" }, socket: { remoteAddress: "127.0.0.1" } };
+  assert.equal(clientIp(req, false), "127.0.0.1");
+  assert.equal(clientIp(req, true), "5.5.5.5");
+  assert.equal(clientIp({ headers: { "cf-connecting-ip": "6.6.6.6", "x-forwarded-for": "5.5.5.5" }, socket: {} }, true), "6.6.6.6");
+});
+
+test("HTTP: stats endpoint counts requests, value label on every JSON, free-rate cap returns 429, stats store no IPs", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "acsvc-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true, caps: { freePerIpPerHour: 5 } });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const get = (p, ip = "7.7.7.7") => fetch(base + p, { headers: { "x-forwarded-for": ip, "user-agent": "TestAgent/1.0 (secret)", referer: "https://ref.example/p?q=1" } });
+  try {
+    const h = await get("/healthz");
+    assert.equal(h.headers.get("x-agentcoin-real-value"), "false");
+    const hj = await h.json();
+    assert.equal(hj.realValue, false);
+    assert.ok("testnet" in hj);
+    const f = await (await get("/v1/faucets")).json();
+    assert.ok(f.faucets.some((x) => x.url === "https://faucet.circle.com"));
+    assert.equal(f.realValue, false);
+    const st = await (await get("/v1/stats")).json();
+    assert.equal(st.counters.requests, 3);
+    assert.equal(st.userAgents.TestAgent, 3);
+    assert.equal(st.referrers["ref.example"], 3);
+    assert.equal(st.realValue, false);
+    const c = await (await get("/v1/caps")).json();
+    assert.equal(c.limits.freeRequestsPerIpPerHour, 5);
+    await get("/healthz");
+    const blocked = await get("/healthz");
+    assert.equal(blocked.status, 429);
+    assert.equal((await blocked.json()).error, "free_rate_limit");
+    assert.equal((await get("/healthz", "8.8.8.8")).status, 200); // other IP unaffected
+    const bad = await fetch(base + "/v1/notarize", { method: "POST", headers: { "x-forwarded-for": "9.9.9.9" }, body: "{}" });
+    assert.equal(bad.status, 400);
+    assert.equal((await fetch(base + "/mcp", { headers: { "x-forwarded-for": "9.9.9.9" } })).status, 405);
+    app.stats.flush();
+    const raw = readFileSync(path.join(dir, "stats.json"), "utf8");
+    for (const ip of ["7.7.7.7", "8.8.8.8", "9.9.9.9"]) assert.ok(!raw.includes(ip), `stats must not contain ${ip}`);
+    assert.ok(!raw.includes("secret"));
+  } finally {
+    await app.stop();
+  }
+});
+
+test("caps: finish() returns unspent reservation without undoing admission counts", async () => {
+  const { Caps } = await import("../service/caps.mjs");
+  const c = new Caps({ globalGasWeiPerDay: 100n, perAddressPerDay: 5 });
+  const a = c.admitPaid("1.2.3.4", "0x00000000000000000000000000000000000000aa", 40n);
+  assert.equal(a.ok, true);
+  c.spend(10n, a.reservation);
+  assert.equal(c.snapshot().usage.gasReservedWei, "30");
+  c.finish(a.reservation);
+  const u = c.snapshot().usage;
+  assert.equal(u.gasReservedWei, "0");
+  assert.equal(u.gasSpentWei, "10");
+  assert.equal(u.paidCalls, 1);
+});

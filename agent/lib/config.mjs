@@ -52,7 +52,7 @@ export function loadDeployment() {
     depositRouteFactory: a("EscrowDepositRouteFactory"),
     recoveryVault: a("RecoveryVault"),
     externalKernel: a("MockERC8183Kernel"),
-    identityRegistry: d.identityRegistry ?? null,
+    identityRegistry: d.identityRegistry ?? d.erc8004?.identityRegistry ?? null,
     deployBlock: d.deployBlockFirst ?? d.deployBlock,
   };
 }
@@ -67,7 +67,9 @@ export const ABI = {
   registry: abiOf("EvaluatorRegistry.sol", "EvaluatorRegistry"),
   usdc: abiOf("MockUSDC.sol", "MockUSDC"),
   arbitrator: abiOf("MockArbitrator.sol", "MockArbitrator"),
-  identity: abiOf("MockIdentityRegistry.sol", "MockIdentityRegistry"),
+  // local: MockIdentityRegistry (ERC-8004 subset). Public testnets: the official ERC-8004 IdentityRegistry ABI
+  // (agent/abis/ERC8004IdentityRegistry.json, from github.com/erc-8004/erc-8004-contracts).
+  identity: NETWORK === "local" ? abiOf("MockIdentityRegistry.sol", "MockIdentityRegistry") : JSON.parse(readFileSync(path.join(AGENT_DIR, "abis", "ERC8004IdentityRegistry.json"), "utf8")),
   adapter: abiOf("ERC8183EvaluatorAdapter.sol", "ERC8183EvaluatorAdapter"),
   kernel: abiOf("MockERC8183Kernel.sol", "MockERC8183Kernel"),
   routeFactory: abiOf("EscrowDepositRoute.sol", "EscrowDepositRouteFactory"),
@@ -99,6 +101,8 @@ export const ANVIL_KEYS = {
   keeper0: "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
   keeper1: "0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97",
   keeper2: "0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6",
+  // Anvil #5: local stand-in for the public service's dedicated relayer key
+  relayer: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
 };
 export const KEEPER_KEYS = [ANVIL_KEYS.keeper0, ANVIL_KEYS.keeper1, ANVIL_KEYS.keeper2];
 
@@ -108,8 +112,11 @@ export const KEEPER_KEYS = [ANVIL_KEYS.keeper0, ANVIL_KEYS.keeper1, ANVIL_KEYS.k
  */
 export function roleKey(role) {
   if (NETWORK === "local") return ANVIL_KEYS[role];
-  const file = { client: "deployer", deployer: "deployer", facilitator: "provider", provider: "provider", evaluator: "evaluator" }[role];
+  const file = { client: "deployer", deployer: "deployer", facilitator: "provider", provider: "provider", evaluator: "evaluator", relayer: "relayer" }[role];
   if (!file) throw new Error(`no ${NETWORK} key for role ${role}`);
+  // hosted deployments inject keys as secrets/env instead of files (never logged)
+  const fromEnv = process.env[`AGENTCOIN_${file.toUpperCase()}_KEY`];
+  if (fromEnv) return fromEnv.trim();
   const p = path.join(ROOT, ".secrets", `testnet-${file}.key`);
   if (!existsSync(p)) throw new Error(`missing key file .secrets/testnet-${file}.key`);
   return readFileSync(p, "utf8").trim();
@@ -118,3 +125,6 @@ export function roleKey(role) {
 /** Where signed agent artifacts for the active network live (and are served from by the local x402 server). */
 export const ARTIFACTS_DIR = NETWORK === "local" ? path.join(AGENT_DIR, "artifacts") : path.join(AGENT_DIR, "artifacts", NETWORK);
 export const PUBLIC_BASE_URL = process.env.AGENTCOIN_BASE_URL ?? "http://127.0.0.1:4020";
+
+/** Factual value label merged into machine-readable responses. */
+export const VALUE_LABEL = NETWORK === "local" ? { testnet: false, localDevnet: true, realValue: false } : { testnet: true, realValue: false };

@@ -435,6 +435,18 @@
       "additionalProperties": {
         "$ref": "#/$defs/uintString"
       }
+    },
+    "testnet": {
+      "type": "boolean",
+      "description": "true on a public testnet deployment (factual label)"
+    },
+    "localDevnet": {
+      "type": "boolean",
+      "description": "true on a local Anvil devnet"
+    },
+    "realValue": {
+      "type": "boolean",
+      "description": "false: tokens settled here have no real-world value"
     }
   }
 }
