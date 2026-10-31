@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Door-knocker step 2: machine-channel knocks (A2A only). DRY_RUN=1 by default: nothing is sent.
 // Live sending requires ALL of: DRY_RUN=0, DOORKNOCK_LIVE_ACK=send-to-outside-agents, no KILL file, no DOORKNOCK_KILL=1.
-// Limits: 1 knock per agent endpoint, 1 follow-up only if the agent replied (engaged), 50 sends per rolling 24h, opt-outs honored.
+// Limits: 1 knock per agent endpoint, 1 follow-up only if the agent replied (engaged), 50 sends per rolling 24h.
+// Opt-outs: only an explicit {"agentcoin":"opt-out"} reply or a /v1/optout record blocks; ambiguous signals -> out/optout-review.jsonl (never block).
 import { readFileSync, existsSync, appendFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -25,30 +26,43 @@ export function readLog(file) {
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
-const OPT_OUT_RE = /"agentcoin"\s*:\s*"opt-out"|\bopt[- ]?out\b|\bunsubscribe\b|do not contact|stop contacting/i;
-// Text the reply wrote itself: every string in the JSON except echoes of our own offer (agents often echo the request,
-// and our offer itself contains the opt-out instructions, which must not count as their opt-out).
+// Opt-out policy (Carter, 2026-10-30 23:18 ET): NO automatic blocking from classifiers, errors, or reply wording.
+// Only an EXPLICIT opt-out blocks: the agent itself sent {"agentcoin":"opt-out"} (a data part / top-level object, or a
+// text part that is exactly that JSON), not inside an echo of our offer. Anything else that merely looks like an opt-out
+// ("unsubscribe", "opt out", an echo of our instructions) is logged to out/optout-review.jsonl for a human and never blocks.
+// Self-service opt-outs via the service's /v1/optout are honored separately (optout.mjs).
+const AMBIGUOUS_OPT_OUT_RE = /"agentcoin"\s*:\s*"opt-out"|\bopt[- ]?out\b|\bunsubscribe\b|do not contact|stop contacting/i;
+// strings that are echoes of our own offer (it contains the opt-out instructions itself)
 const OWN_TEXT_RE = /AgentCoin testnet offer \(no real value\)|agentcoin-offer\/0\.1|No further contact after opt-out|\/v1\/optout/;
-export function replyOwnText(bodyText) {
+const isOptOutObj = (v) => v && typeof v === "object" && !Array.isArray(v) && v.agentcoin === "opt-out";
+const isOptOutText = (s) => { try { return isOptOutObj(JSON.parse(String(s).trim())); } catch { return false; } };
+/** Walk the reply's own content (echoes of our offer removed). Returns { explicit, text }. */
+function replyOwn(bodyText) {
   let j;
-  try { j = JSON.parse(bodyText); } catch { return OWN_TEXT_RE.test(bodyText ?? "") ? "" : (bodyText ?? ""); }
-  const out = [];
-  const walk = (v, key) => {
-    if (typeof v === "string") { if (!OWN_TEXT_RE.test(v)) out.push(v); return; }
+  try { j = JSON.parse(bodyText); } catch { const t = bodyText ?? ""; return { explicit: isOptOutText(t), text: OWN_TEXT_RE.test(t) ? "" : t }; }
+  const out = []; let explicit = false;
+  const walk = (v) => {
+    if (typeof v === "string") { if (isOptOutText(v)) explicit = true; else if (!OWN_TEXT_RE.test(v)) out.push(v); return; }
     if (!v || typeof v !== "object") return;
-    if (v.type === "agentcoin-offer/0.1") return;
-    if (Array.isArray(v)) return v.forEach((x) => walk(x));
-    for (const [k, x] of Object.entries(v)) {
-      if (k === "agentcoin" && x === "opt-out" && v === j) { out.push('"agentcoin":"opt-out"'); continue; }
-      walk(x, k);
-    }
+    if (v.type === "agentcoin-offer/0.1") return; // our signed offer echoed back
+    if (isOptOutObj(v)) { explicit = true; return; }
+    if (Array.isArray(v)) return v.forEach(walk);
+    Object.values(v).forEach(walk);
   };
   walk(j);
-  return out.join("\n");
+  return { explicit, text: out.join("\n") };
+}
+export const replyOwnText = (bodyText) => replyOwn(bodyText).text;
+/** "explicit" (blocks), "ambiguous" (review only, never blocks), or null. */
+export function optOutSignal(status, bodyText) {
+  const own = replyOwn(bodyText);
+  if (status && status < 400 && own.explicit) return "explicit";
+  if (own.explicit || AMBIGUOUS_OPT_OUT_RE.test(own.text)) return "ambiguous";
+  return null;
 }
 export function classifyReply(status, bodyText) {
   if (!status || status >= 400) return "no-engagement";
-  if (OPT_OUT_RE.test(replyOwnText(bodyText))) return "opt-out";
+  if (optOutSignal(status, bodyText) === "explicit") return "opt-out";
   // a JSON-RPC error or empty ack is not engagement; an agent message/task with content is
   try {
     const j = JSON.parse(bodyText);
@@ -60,6 +74,7 @@ export function classifyReply(status, bodyText) {
     return "no-engagement";
   }
 }
+export const reviewFileFor = (logFile) => path.join(path.dirname(logFile), "optout-review.jsonl");
 
 /**
  * Plan (and, only when live, send) knocks. `send` is injected for tests; default uses fetch.
@@ -106,7 +121,10 @@ export async function run({ targets, logFile, privateKey, base, env = process.en
       entry.respondedAt = now().toISOString();
       // the reply is untrusted data: only recorded and classified, never acted on beyond an opt-out
       entry.reply = classifyReply(r.status, r.text);
-      if (entry.reply === "opt-out") addOptOut(ep, "replied opt-out");
+      const sig = optOutSignal(r.status, r.text);
+      if (sig) entry.optOutSignal = sig;
+      if (sig === "explicit") addOptOut(ep, 'explicit {"agentcoin":"opt-out"} reply');
+      else if (sig === "ambiguous") appendFileSync(reviewFileFor(logFile), JSON.stringify({ at: entry.respondedAt, id: t.id, name: t.name ?? null, endpoint: ep, kind, status: r.status, signal: "ambiguous", blocked: false, excerpt: (r.text ?? "").slice(0, 500) }) + "\n");
       out.sent.push(entry);
     }
     appendFileSync(logFile, JSON.stringify(entry) + "\n");

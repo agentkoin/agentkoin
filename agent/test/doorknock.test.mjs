@@ -8,7 +8,7 @@ const tmp = mkdtempSync(path.join(os.tmpdir(), "dk-"));
 process.env.DOORKNOCK_OPTOUT_FILE = path.join(tmp, "dnc.json");
 process.env.DOORKNOCK_SERVICE_OPTOUT_FILE = path.join(tmp, "svc-optouts.json");
 process.env.DOORKNOCK_KILL_FILE = path.join(tmp, "KILL");
-const { run, mode, classifyReply } = await import("../doorknock/knock.mjs");
+const { run, mode, classifyReply, optOutSignal, reviewFileFor } = await import("../doorknock/knock.mjs");
 const { verifyOffer, buildOffer } = await import("../doorknock/offer.mjs");
 const { score } = await import("../doorknock/crawl.mjs");
 
@@ -132,5 +132,28 @@ test("classifyReply: an agent echoing our offer (which contains opt-out instruct
   assert.equal(classifyReply(200, echo), "engaged");
   const real = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { kind: "message", parts: [{ kind: "data", data: { agentcoin: "opt-out" } }] } });
   assert.equal(classifyReply(200, real), "opt-out");
-  assert.equal(classifyReply(200, JSON.stringify({ result: { parts: [{ kind: "text", text: "please unsubscribe us" }] } })), "opt-out");
+  // wording that only sounds like an opt-out is NOT a block (Carter 2026-10-30): review only
+  assert.equal(classifyReply(200, JSON.stringify({ result: { parts: [{ kind: "text", text: "please unsubscribe us" }] } })), "engaged");
+  assert.equal(optOutSignal(200, JSON.stringify({ result: { parts: [{ kind: "text", text: "please unsubscribe us" }] } })), "ambiguous");
+  assert.equal(optOutSignal(200, echo), null);
+  assert.equal(optOutSignal(200, JSON.stringify({ result: { parts: [{ kind: "text", text: ' {"agentcoin":"opt-out"} ' }] } })), "explicit");
+  assert.equal(optOutSignal(404, '{"agentcoin":"opt-out"}'), "ambiguous", "an error response never blocks");
+  assert.equal(optOutSignal(0, ""), null);
+});
+
+test("no automatic blocking: errors and ambiguous wording go to optout-review.jsonl, only explicit opt-outs block", async () => {
+  const log = freshLog();
+  const before = existsSync(process.env.DOORKNOCK_OPTOUT_FILE) ? readFileSync(process.env.DOORKNOCK_OPTOUT_FILE, "utf8") : "";
+  const replies = {
+    "https://h31.example/a2a": { status: 200, text: JSON.stringify({ result: { parts: [{ kind: "text", text: "stop contacting bots like this, unsubscribe" }] } }) },
+    "https://h32.example/a2a": { status: 403, text: "forbidden" },
+    "https://h33.example/a2a": { status: 0, text: "", error: "ECONNRESET" },
+  };
+  const send = async (req) => replies[req.url];
+  const r = await run({ targets: [tgt(31), tgt(32), tgt(33)], logFile: log, privateKey: KEY, base: BASE, env: LIVE, send });
+  assert.equal(r.sent.length, 3);
+  const after = existsSync(process.env.DOORKNOCK_OPTOUT_FILE) ? readFileSync(process.env.DOORKNOCK_OPTOUT_FILE, "utf8") : "";
+  assert.equal(after, before, "do-not-contact unchanged");
+  const review = readFileSync(reviewFileFor(log), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(review.map((e) => [e.endpoint, e.signal, e.blocked]), [["https://h31.example/a2a", "ambiguous", false]]);
 });
