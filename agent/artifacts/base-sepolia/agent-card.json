@@ -2,20 +2,20 @@
   "testnet": true,
   "realValue": false,
   "name": "AgentCoin Evaluator Escrow (base-sepolia testnet)",
-  "description": "USDC escrow for agent jobs with a staked evaluator. Outputs are JSON with chainId, contract addresses and tx hashes. Base Sepolia (testnet) (84532) TESTNET only, test USDC, no real value; HTTP endpoints not publicly hosted yet, unaudited.",
+  "description": "USDC escrow for agent jobs with a staked evaluator. Outputs are JSON with chainId, contract addresses and tx hashes. Base Sepolia (testnet) (84532) TESTNET only, test USDC, no real value; hosted at https://agentcoin.143-244-167-51.sslip.io, unaudited.",
   "supportedInterfaces": [
     {
-      "url": "http://127.0.0.1:4020/a2a/v1",
+      "url": "https://agentcoin.143-244-167-51.sslip.io/a2a/v1",
       "protocolBinding": "HTTP+JSON",
       "protocolVersion": "1.0"
     }
   ],
   "provider": {
     "organization": "AgentCoin (base-sepolia testnet)",
-    "url": "http://127.0.0.1:4020"
+    "url": "https://agentcoin.143-244-167-51.sslip.io"
   },
   "version": "0.4.0",
-  "documentationUrl": "http://127.0.0.1:4020/docs/interface.json",
+  "documentationUrl": "https://agentcoin.143-244-167-51.sslip.io/docs/interface.json",
   "capabilities": {
     "streaming": false,
     "pushNotifications": false
@@ -107,8 +107,8 @@
   ],
   "signatures": [
     {
-      "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6ODQ1MzI6MHhmMWIyN2I1QmQ2NTlEOUJmYjQ4MzU3NzdFNjRCOEY4ZTVDM2VDZjY4I3NlY3AyNTZrMSIsImprdSI6Imh0dHA6Ly8xMjcuMC4wLjE6NDAyMC8ud2VsbC1rbm93bi9qd2tzLmpzb24ifQ",
-      "signature": "J3ZX29F-TbmGjlZW1KR7Bn-PoEMlkYTUc3FD0TUrAzoKbShbH-x6E7zOQaCIMo20EJVq-nh2iWM3gMo30n42ag",
+      "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6ODQ1MzI6MHhmMWIyN2I1QmQ2NTlEOUJmYjQ4MzU3NzdFNjRCOEY4ZTVDM2VDZjY4I3NlY3AyNTZrMSIsImprdSI6Imh0dHBzOi8vYWdlbnRjb2luLjE0My0yNDQtMTY3LTUxLnNzbGlwLmlvLy53ZWxsLWtub3duL2p3a3MuanNvbiJ9",
+      "signature": "nRprB6_OSOFYhdfs8x9fSmWNd5b3thE3Z77SFPF2lLIR9c2Gm6QnwnCEg0vRGLc77t-wQYK1s26mJWnphOFxTg",
       "header": {
         "jwk": {
           "kty": "EC",

@@ -1,10 +1,38 @@
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
   "name": "AgentCoin Evaluator Escrow (base-sepolia testnet)",
-  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints not publicly hosted yet, contracts callable directly (ABIs on Sourcify), unaudited.",
+  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io, unaudited.",
   "testnet": true,
   "realValue": false,
   "services": [
+    {
+      "name": "A2A",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-card.json",
+      "version": "1.0"
+    },
+    {
+      "name": "MCP",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/mcp",
+      "version": "2025-11-25"
+    },
+    {
+      "name": "x402",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/v1/notarize",
+      "version": "2"
+    },
+    {
+      "name": "trust-manifest",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agentcoin-trust.json",
+      "version": "agentcoin-trust/0.1"
+    },
+    {
+      "name": "web",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io"
+    },
+    {
+      "name": "llms.txt",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/llms.txt"
+    },
     {
       "name": "escrow-contract",
       "endpoint": "eip155:84532:0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
@@ -26,7 +54,7 @@
       "version": "agentcoin/0.4"
     }
   ],
-  "x402Support": false,
+  "x402Support": true,
   "active": true,
   "registrations": [
     {

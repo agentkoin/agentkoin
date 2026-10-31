@@ -1,5 +1,5 @@
 {
-  "$schema": "http://127.0.0.1:4020/schemas/trust-manifest-0.1.json",
+  "$schema": "https://agentcoin.143-244-167-51.sslip.io/schemas/trust-manifest-0.1.json",
   "v": "agentcoin-trust/0.1",
   "issuer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
   "agent": {
@@ -8,8 +8,8 @@
   },
   "chainId": 84532,
   "network": "eip155:84532",
-  "issuedAt": "2026-10-31T02:08:00.793Z",
-  "snapshotBlock": "52453053",
+  "issuedAt": "2026-10-31T02:36:41.976Z",
+  "snapshotBlock": "52461658",
   "contracts": {
     "escrow": {
       "address": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
@@ -105,7 +105,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "1000000",
-      "snapshotBlock": "52453053"
+      "snapshotBlock": "52461658"
     }
   ],
   "sla": {
@@ -119,7 +119,7 @@
     },
     {
       "path": "docs/ASSUMPTIONS.md",
-      "sha256": "0xe1fce7d22aa5de220cf9e5a17c4b25849685fe1b217ae7c1da6717c4467e507e"
+      "sha256": "0x6c8b2340157156bd7a89dacd3dc524762429747448776e506df58b1991717df4"
     }
   ],
   "audits": [],
@@ -130,7 +130,7 @@
       "type": "evaluator-stake",
       "subject": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "stake": "3000000",
         "active": true,
@@ -141,8 +141,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x31622b4ee18e00770b4d172367da8ef9abce3915900363439828f629b110b078",
-        "value": "0xcf9d61e9235520c0de5e0a2de77c54acb215f26d7287b33ee908720487b4d91c51de662c40d9b377678a8017f103c33271a26cb7360ca170795bd2ab581fa3101b"
+        "signedDigest": "0x51bac401d209f6019014f732e0017d4a2e0cc1a7963ebf527b3a8feea628c5e4",
+        "value": "0x33ffcd574f98fbfdf09563dfde69cfbcc0f527885e1b1b45711c2c94f67a92397fe9bc4636d4f95e2681a0544c33d74083c5b7565339946eef4e4daeb6d3c7381c"
       }
     },
     {
@@ -150,7 +150,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "escrow",
         "codeHash": "0x11bc5beacc8dca74745956ea8993ea5541cfe9533ae45ea0902fb755fe3641ee"
@@ -160,8 +160,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x8b1c338ecfc7f634f77e08e4307ce4f679192cd535d3e941abe87204c4b7018b",
-        "value": "0x051b2384d19593d2e955bfcb89d8543dd7c9048ccaadfccba88c2b6cc41ba7cb1bd8baf13f4d6ed74b93c34f15d573f4a6ccf7376bdde35aa62624008b30bf151c"
+        "signedDigest": "0x155de19fad563ecc96431e204b5f71a3260afdda9d17b157e44f0fdfa6aae076",
+        "value": "0xc82f73afa9e4d9cc3a1c87b775616c0269d05e626285ff0b877959c8b13594c454c8f2d23a2eb5929fbcb265e6a5275db05b126be50904f74c3397893ecce4071b"
       }
     },
     {
@@ -169,7 +169,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0xc248c0e267e26f05aac6b885fd584c4813d7f55966fe9c3686809f212e565b8f"
@@ -179,8 +179,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x742c38efc3ca6627207cd8935ebf5895d32208a171607c61a4ab8de225221ea8",
-        "value": "0x0614000f3382f4e7aa7d3c5075cef80c9e37ee7408b7e217852cc8b9d633766c1ce37c50762e11d05c825058ff3c62546212afb54ea1270c5f654a3c031455261b"
+        "signedDigest": "0xfb1b2db33aa869b61e5e6f58c11dab65993ca01a6419a263e701132c60147b0c",
+        "value": "0x9fe1320b6710a379d1980189d3cc113e36c7e4bfec60f2c6d7caa5378453a1065ebe6719db55d41009f95f454fa02e716906d2ceb6abf9470ec85ac50a0e69ea1b"
       }
     },
     {
@@ -188,7 +188,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "token",
         "codeHash": "0xedc5281a85c0efecd49999a1ef668390c59b88702f2d4a07029d7f5d63059d6c"
@@ -198,8 +198,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x2adee9d596245eb9c701d79faacd80e3426e833f31a07f87db3443cb6bcf7bc3",
-        "value": "0x16e21d7f974668c0e08a3912db9522875a643f1baa60bc39ed04850fabc4fcc50d504162da4ed6608518fbf1cf0e23ed44acf7577d62be5028aa3809a5bbf5c81b"
+        "signedDigest": "0x6d0563d53b84f2e416c5dbc9b530cb96a052daf64c6f247b8401b4ab522b87ee",
+        "value": "0xf7ad8a53e6a137b4ea4b109a49284b2640f94258de89dbda433c18e5ea6a91212d33317fde09172b04d41c32d08237195a2862073922bc0b7b8bc65a81effb4e1c"
       }
     },
     {
@@ -207,7 +207,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "arbitrator",
         "codeHash": "0x64d8fb9958a0f36a2716c5cf96f7f248b4b4a9d930fe02f56c587a22fe8b1328"
@@ -217,8 +217,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x9abb7db3223cd3501e7fbb74aec397546d9aca622d1b8927f709ebd6cdeaeb4d",
-        "value": "0xc2bc8a366c9c7f9039786fb4752ff5a113bcfc904a74d182bf9ff241b59861932eab9d0bb36ff1be639bf0385b019e585bcfe3598b70d112e4c5b4c6927e42551b"
+        "signedDigest": "0x18d1aea8938f075252b2e4d63e58fb136c1a987788f13e5849c4b57aa2437eac",
+        "value": "0x5e236ac2a460a8f23fa118c50f737c10b7a9d1ad564a9754b917f0145043e8563d71cd12ba7de7815dd29e4184902733952fecc47ce958ac97ec2253a15b22b01b"
       }
     },
     {
@@ -226,7 +226,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0xd0e45b1d89fa9b6cc7e97c1f155d64180e5c232aaccf9900ef9d4fd738c02b41"
@@ -236,8 +236,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x7b88d9ec8cef26748d4a9d6d2f6080e22e3c372a6bbe3f6a967fed8e3bb10348",
-        "value": "0x4d61a0d47ef5f0fcc712ef201ac7c2b766f2a0d3faedabce5a529613acf11cf3769ac15218499cbe9a050a0e56bd29b01f01b76e04ba9001d7c5c370542c35db1b"
+        "signedDigest": "0x5da1163b995b1d6ffda31eb1123cee67df448857dfd5fa6070378022fb9a0822",
+        "value": "0x42f8c755ce6c33f3fdc4cdedc8e7e0bfdf8072eddcf07a7dfa50687bbb6003790f15c023afcd4d188cea3740ea6929cd7fd148c699c138fde2cd8567c82ba4bb1c"
       }
     },
     {
@@ -245,7 +245,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "evaluatorAdapter",
         "codeHash": "0x02e928f2c75a55986909c6b473412182e2ed7c7b77d0c0abdd8af1fcb5568e80"
@@ -255,8 +255,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x17a5aaa879702081b5a53a525e4d152eec27181064b3b335aa5533b9def11168",
-        "value": "0xd855389712730adc820ad7e520bcb7a27b18785df865bc4419fe44886db7f9b00cf71cd1f01dacbad7a90ac9da4cffe656a80164675315d57075178c1c29b6f01c"
+        "signedDigest": "0xd38b9cf471fc9581c77907d1cef61c3d13efc495d18f12d79d01dfadba917045",
+        "value": "0x5bd9aceda3b8cf55b7b91678bd63c072bc15104688e86f4e1b78e0e4a9fd787a7e54b9b0f828608a5b4a4de00918a7bb14e3f111c5d4e7ec08b8f31ae670f74e1c"
       }
     },
     {
@@ -264,7 +264,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
-      "blockNumber": "52453053",
+      "blockNumber": "52461658",
       "claim": {
         "name": "depositRouteFactory",
         "codeHash": "0xe9f11acdd45c84aa23d6625d5892f0a4f0abf7155eb99c65adacc083f6d7f1d8"
@@ -274,22 +274,27 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x04f0d6dac04972163dd55fc8e5ac75c4dd02be8c1a80a1d090555cd9a82bf7bb",
-        "value": "0xfa86aae1ab73b18ddae443515b314f9005697bee52b4a5baa731b320006e7d7874f16dfe5e171413f280447bb3b50a4ff827de2177aa481c2543460047a88c1c1b"
+        "signedDigest": "0x467e4b6cfe7abe85ed127f84a3f3e0c83f7175a103fb7b6353ceb39d76814c47",
+        "value": "0xb8944a5f5e49cbc0a2df550655a5d25665d608d89910b4fec9f5ba4111914a393ccaf45143b8c02e843b2215bfb47ba157051c41a0fefbfd9d89f69f625ea1781b"
       }
     }
   ],
   "testnet": true,
   "realValue": false,
   "endpoints": {
-    "agentRegistration": "http://127.0.0.1:4020/.well-known/agent-registration.json",
-    "agentCard": "http://127.0.0.1:4020/.well-known/agent-card.json",
-    "quote": "http://127.0.0.1:4020/v1/quote",
-    "mcp": "stdio:node agent/mcp/server.mjs"
+    "agentRegistration": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json",
+    "agentCard": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-card.json",
+    "quote": "https://agentcoin.143-244-167-51.sslip.io/v1/quote",
+    "mcp": "https://agentcoin.143-244-167-51.sslip.io/mcp",
+    "mcpStdio": "stdio:node agent/mcp/server.mjs",
+    "notarize": "https://agentcoin.143-244-167-51.sslip.io/v1/notarize",
+    "quickstart": "https://agentcoin.143-244-167-51.sslip.io/QUICKSTART-AGENTS.md",
+    "llms": "https://agentcoin.143-244-167-51.sslip.io/llms.txt",
+    "stats": "https://agentcoin.143-244-167-51.sslip.io/v1/stats"
   },
   "limitations": [
     "Base Sepolia (testnet) (chainId 84532) TESTNET deployment only; no mainnet deployment; test USDC has no value",
-    "HTTP endpoints (x402, A2A, MCP over HTTP) are not publicly hosted; URLs above are the service's local default (http://127.0.0.1:4020)",
+    "HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io (testnet service; may move or stop)",
     "single keeper (k=1, deployer)",
     "contracts unaudited",
     "arbitrator is an owner-controlled mock",
@@ -300,7 +305,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x60806ca6cb1df8a7770418b42c3aee7cb6fc1cf16581aaa86f2a474065097642",
-    "value": "0x8e120f80799f0f8863ca6d9d3b73cd757a86f826192d07b4c5a1cabeabd70f6329d95aa252e3c8d5a8510f915721af2ac39309c616570f5de3d51e48f422d7531c"
+    "signedDigest": "0x9c59dbb7d8ae33bb685bcb3fc92f3d85c7cc83e845b8fe141a02a5a892282bfe",
+    "value": "0xa611de1c1084587576e0d4f1d18422754a6b673d1c2b0c382ad5819e6845563c00128ef2a70f5b8eeb314b3f1503c38452a6486e0370c7b4ed3db157081774881c"
   }
 }

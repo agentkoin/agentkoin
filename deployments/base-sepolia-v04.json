@@ -82,6 +82,17 @@
       "effectiveGasPrice": "6000000",
       "l1Fee": "14018",
       "costWei": "8323602014018"
+    },
+    {
+      "phase": "uri-1793413424069",
+      "label": "ERC-8004 IdentityRegistry.setAgentURI(agentId, https URI) by operator",
+      "hash": "0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c33aae6fcd2bddaf848",
+      "from": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+      "block": "52457779",
+      "gasUsed": "266589",
+      "effectiveGasPrice": "6000000",
+      "l1Fee": "1072",
+      "costWei": "1599534001072"
     }
   ],
   "phases": {
@@ -164,6 +175,12 @@
           "reputation"
         ]
       }
+    },
+    "uri-1793413424069": {
+      "done": true,
+      "agentId": "10494",
+      "uri": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json",
+      "setAgentURITx": "0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c33aae6fcd2bddaf848"
     }
   }
 }

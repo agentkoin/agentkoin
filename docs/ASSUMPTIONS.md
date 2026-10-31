@@ -508,7 +508,7 @@ plus the new `MockERC8183Kernel` and `routes[]` entries. The run was rehearsed o
 - x402 (job 4) and adapter (adapter job 1 / kernel job 1): each 1 USDC → provider 0.985, treasury 0.01, evaluator 0.005.
 - 29 txs, 5,900,128 gas, 35,400,768,100,942 wei in fees (≈ 0.0000354 ETH, L2 + L1).
 
-## Testnet v0.4 "public testnet" (Base Sepolia, chain 84532), `v0.4.0-sepolia-rc`
+## Testnet v0.4 "public testnet" (Base Sepolia, chain 84532), `v0.4.0-sepolia`
 
 Scope: Base Sepolia only, test USDC, $0 spend, no accounts created, nothing sent to humans or outside agents.
 
@@ -592,23 +592,54 @@ called `register()`, which assigned **agentId 10494** (tx
 `0x45e5c1484c2606fa6ad4aa2a06fede61ff6bf58933359971afba9c6908bda602`), then
 `setAgentURI(10494, data:application/json;base64,…)` (tx
 `0xf10423237ba35ad1a3681370e77189a67a5dd369359413badb595bb3279e3626`, 1,387,267 gas). `tokenURI` equals the signed
-registration. The registration states the service is not publicly hosted; `sepolia-v04.mjs uri` repoints it once a
-stable host exists.
+registration (rc). After hosting, `sepolia-v04.mjs uri` repointed it to
+`https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json` (see "Hosted" below).
 
-**Hosting: blocked.** The build box has HTTP(S)-proxy-only egress, so every account-free tunnel fails
-(`docs/DEPLOY-TESTNET.md`). Deploy configs are ready (`deploy/`). The service was verified on 127.0.0.1 only, not from
-outside, so this release is tagged `-rc`.
+**Hosted (v0.4.0-sepolia).** The rc was verified on 127.0.0.1 only because the build box cannot open tunnels. Carter
+then offered his own DigitalOcean droplet `ai-agents-01` (143.244.167.51, Ubuntu 24.04), which also runs his other
+services. Deployment details are in `docs/DEPLOY-TESTNET.md`. In short:
+- SSH as root with a pinned ED25519 host key (`SHA256:vMe0jS51mfuImzVLOYDm6Jwgwhkc3Q7rfioM96h5EiE`, matched).
+- Additive changes only: a new container `agentcoin-testnet` (host network, `127.0.0.1:8402`), a root-only 0600 env
+  file `/etc/agentcoin/testnet.env` holding the four service keys (relayer, provider, evaluator, operator; not the
+  deployer), a state dir `/var/lib/agentcoin`, and one new Caddy site block for `agentcoin.143-244-167-51.sslip.io`.
+- The firewall is unchanged (80/443 were already open). The Let's Encrypt cert was issued over tls-alpn-01.
+- Caddy there runs with `admin off`, so `caddy reload` (which needs the admin API) could not apply the change, and a
+  restart was out of scope. The config was applied with `SIGUSR1`, which Caddy documents as a reload from the config
+  file when started with `caddy run --config` and no API changes. The PID stayed 811. The config had first passed
+  `caddy validate` as a separate candidate file.
+- Before and after the reload, the existing site and services returned identical status, redirect target and
+  body hash: the existing Caddy site (https 303 to /login, http 308), 127.0.0.1:8765 (303 to /login) and
+  172.30.0.1:8768 (501, same 356-byte body), and the same TLS cert fingerprint. No rollback was needed.
+- Only one instance runs the verdict/finalize loop: the build-box copy was stopped before the container started.
+
+ERC-8004 repoint: `setAgentURI(10494, "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json")`, tx
+`0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c33aae6fcd2bddaf848` (266,589 gas). Afterwards `tokenURI(10494)`
+returns that URL, and the served registration, card and trust manifest equal the signed files in `agent/artifacts/base-sepolia/`.
+
+Paid call through the public URL (job 6, payer = deployer, gasless for the payer):
+
+| Step | Tx | Gas |
+|---|---|---|
+| settle (relayer, via x402 facilitator) | `0xd20941651d8f5c4b3737079204a4ab72c33a7f233ef9f8d2c79a61685a4d810b` | 397,139 |
+| submit (provider) | `0xb6899b8c4fd8402384e261473084dcbcd124c084303f9abd049552d98f8d6cd4` | 70,540 |
+| verdict (evaluator, background loop) | `0xdd9bac243cfcc8921ef1d6515debf7ad1da3e7584d3d13f8f30c56db190c2b53` | 63,508 |
+| finalize (relayer, after the 600 s window) | `0xc158558906d71baf15bdd5796ec783c44d349650a5729cf41ac98f92ff65c5fa` | 81,238 |
+
+`getJob(6)` reads state Settled, amount 10000, configVersion 2, deliverableHash
+`0x013473ccc8a943e5b74bc02afaec6821278b682fc2aa1cbb8f6064fa7bdcc170` (= keccak256(RFC8785(receipt))). Balances after
+(wei / test USDC): deployer 615584709494287 / 11.27, provider 40539387978793 / 5.215, evaluator 24992373876573 /
+0.015, relayer 144259475993075 / 0, operator 19435565983894 / 0. The relayer covers roughly 50 more paid calls.
 
 **Listings:**
 
 | Listing | Status / path | Blocker |
 |---|---|---|
 | ERC-8004 | Done (#10494) | none |
-| A2A card | Served by the service | not reachable until hosted |
-| x402 Bazaar | Indexed automatically when a payment settles through the **CDP facilitator** with `paymentPayload.resource` set, after CDP's crawler gets a 402 from a public URL. Read APIs are public. | CDP API keys (CDP account) and a public URL |
+| A2A card | Served at `https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-card.json` | none |
+| x402 Bazaar | Indexed automatically when a payment settles through the **CDP facilitator** with `paymentPayload.resource` set, after CDP's crawler gets a 402 from a public URL. Read APIs are public. | CDP API keys (CDP account) |
 | x402.org facilitator | Testnet, no auth | its Bazaar listing is not documented as CDP-indexed |
-| Official MCP Registry | `mcp-publisher` with GitHub auth (namespace `io.github.<user>/*`) or DNS/HTTP domain proof; remote URL must be public. Template: `deploy/mcp-server.json` | Carter's GitHub or a domain, plus hosting |
-| Smithery | Submit a public HTTPS streamable-HTTP URL; server card at `/.well-known/mcp/server-card.json` is served | Smithery login + hosting |
+| Official MCP Registry | `mcp-publisher` with GitHub auth (namespace `io.github.<user>/*`) or DNS/HTTP domain proof; remote URL must be public. Template: `deploy/mcp-server.json` (remote URL filled in) | Carter's GitHub or a domain |
+| Smithery | Submit a public HTTPS streamable-HTTP URL; server card at `/.well-known/mcp/server-card.json` is served | Smithery login |
 | Glama | Add server from a GitHub repo, or ingest from the official registry | GitHub repo |
 | mcp.so | Free reviewed submission or registry ingest | login/submission + repo |
 | PulseMCP | Paused for new submissions; ingests the official registry | official registry first |

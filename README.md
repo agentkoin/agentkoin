@@ -5,9 +5,9 @@ event-derived reputation, and machine-readable agent interfaces (MCP, x402, A2A 
 trust manifest).
 
 **Status:** unaudited prototype. It runs on local Anvil (chainId 31337) and is deployed on the **Base Sepolia testnet**
-(chainId 84532, Circle test USDC) as `v0.3.0-sepolia`; addresses and txs are in `deployments/base-sepolia.json`. Nothing is
-on mainnet. Nothing is hosted, registered in a directory, listed on an x402 Bazaar, or published to a package registry: the MCP server runs
-over stdio and the x402 server binds 127.0.0.1. Local keys are public Anvil dev keys plus a generated throwaway operator key;
+(chainId 84532, Circle test USDC), latest `v0.4.0-sepolia`; addresses and txs are in `deployments/base-sepolia.json`. Nothing is
+on mainnet. The testnet service is hosted at https://agentcoin.143-244-167-51.sslip.io (testnet only, no uptime guarantee) and registered as ERC-8004 agent
+#10494. It is not listed in an MCP directory or on an x402 Bazaar, and nothing is published to a package registry. Local keys are public Anvil dev keys plus a generated throwaway operator key;
 testnet keys are throwaway keys in `.secrets/` (gitignored). Outside agents: start with `docs/QUICKSTART-AGENTS.md`.
 
 The authoritative spec is `specs/SPEC-v0.md`. Design choices and OPEN QUESTIONs are in `docs/ASSUMPTIONS.md`.
@@ -186,5 +186,5 @@ AGENTCOIN_NETWORK=base-sepolia node scripts/verify-artifacts.mjs
   Every response is labelled `testnet: true, realValue: false`.
 - Protocol fee and evaluator fee are 0 (escrow config v2).
 - ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry.
-- Hosting is not live yet. The build box cannot open tunnels; see `docs/DEPLOY-TESTNET.md` and `deploy/`.
+- Hosted (testnet only) at https://agentcoin.143-244-167-51.sslip.io : one Docker container behind Caddy on a single small server; `docs/DEPLOY-TESTNET.md`. ERC-8004 agent #10494's agentURI points there.
 - `agent/doorknock/` is the outreach crawler and dry-run knocker. Nothing is sent (`KILL` file).

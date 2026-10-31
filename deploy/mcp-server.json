@@ -5,5 +5,5 @@
   "description": "Testnet-only USDC escrow with staked evaluators: quotes, unsigned job txs, job status, evaluator reputation, attestation verification.",
   "version": "0.4.0",
   "repository": { "url": "https://github.com/REPLACE_WITH_GITHUB_USER/agentcoin", "source": "github" },
-  "remotes": [{ "type": "streamable-http", "url": "https://REPLACE_WITH_PUBLIC_HOST/mcp" }]
+  "remotes": [{ "type": "streamable-http", "url": "https://agentcoin.143-244-167-51.sslip.io/mcp" }]
 }

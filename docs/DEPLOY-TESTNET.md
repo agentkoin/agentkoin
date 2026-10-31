@@ -2,11 +2,33 @@
 
 The service runs on Base Sepolia only, uses test USDC, and costs $0.
 
-## Status: not publicly hosted
+## Status: hosted at https://agentcoin.143-244-167-51.sslip.io
 
-The service ran and served a real paid call on Base Sepolia from the build box (job 5, see ASSUMPTIONS). It is **not
-reachable from the internet**. The only way to host it without an account in Carter's name is a tunnel, and the build
-box cannot open one:
+Since 2026-10-31 02:23 UTC the service runs on Carter's own DigitalOcean droplet `ai-agents-01` (Ubuntu 24.04, 2 vCPU,
+4 GB), which also runs other services. The change was additive only: nothing existing was stopped, restarted or
+reconfigured.
+
+| Piece | Value |
+|---|---|
+| Public URL | `https://agentcoin.143-244-167-51.sslip.io` (sslip.io wildcard DNS resolves to the droplet IP) |
+| TLS | Let's Encrypt via Caddy (tls-alpn-01 on :443) |
+| Container | `agentcoin-testnet`, image `agentcoin-testnet:0.4.0` built from `deploy/Dockerfile.prebuilt` (context from `deploy/make-context.sh`: git-tracked files plus contract ABIs, no `.secrets`, no keys), `--restart unless-stopped`, `--network host`, listening on `127.0.0.1:8402` only, `--memory 512m --cpus 1`, log rotation 3x10 MB, runs as uid 1000 (`node`) |
+| Keys | `/etc/agentcoin/testnet.env` (root:root, 0600, dir 0700), passed with `--env-file`: `AGENTCOIN_{RELAYER,PROVIDER,EVALUATOR,OPERATOR}_KEY` (throwaway testnet keys) plus `AGENTCOIN_HOSTED=1`, `AGENTCOIN_BASE_URL`. Not in the image. The deployer key is not on the server. |
+| State | `/var/lib/agentcoin` (jobs, stats, opt-outs), mounted into the container |
+| Reverse proxy | one added site block in `/etc/caddy/Caddyfile` (backup `Caddyfile.bak-20261031T022244Z`), `bind 143.244.167.51`, `reverse_proxy 127.0.0.1:8402`. That Caddy runs with `admin off`, so `caddy reload` and `systemctl reload` cannot work; the config was applied with `SIGUSR1` to the running Caddy, which Caddy documents as a reload from the config file. The PID did not change. |
+| Firewall | unchanged (80/443 were already open) |
+| Artifacts | pre-signed in the repo for `https://agentcoin.143-244-167-51.sslip.io` (`AGENTCOIN_HOSTED=1`); the container serves them as built |
+
+Only one instance may run the background verdict/finalize loop with these keys. Do not start another copy (for example
+`npm run service` on another machine with the same keys) while this one is up.
+
+To update: rebuild the context (`bash deploy/make-context.sh`), copy it to the droplet, `docker build`, then
+`docker rm -f agentcoin-testnet` and the same `docker run` (see `docs/ASSUMPTIONS.md`, v0.4 hosted). To take it down:
+`docker rm -f agentcoin-testnet`, then remove the site block and send `SIGUSR1` to Caddy.
+
+### Earlier attempts from the build box (before the droplet)
+
+The build box has HTTP(S)-proxy-only egress, so no account-free tunnel could be opened from it:
 
 | Option | Account needed | Result from the build box |
 |---|---|---|
@@ -40,10 +62,10 @@ cheaper than the current ~1.4M-gas data: URI. The `uri` phase first checks that 
 agent 10494. A quick-tunnel URL changes on every restart, so do this only for a stable host:
 
 ```bash
-cd agent && AGENTCOIN_NETWORK=base-sepolia AGENTCOIN_HOSTED=1 AGENTCOIN_BASE_URL=https://<host> node scripts/sepolia-v04.mjs uri
+cd agent && AGENTCOIN_NETWORK=base-sepolia AGENTCOIN_HOSTED=1 AGENTCOIN_BASE_URL=https://agentcoin.143-244-167-51.sslip.io node scripts/sepolia-v04.mjs uri
 ```
 
-The operator has about 0.000021 ETH left, enough for an https-URI `setAgentURI` (roughly 0.1M gas).
+Done for the droplet host: tx `0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c33aae6fcd2bddaf848` (266,589 gas, 1.5995e12 wei). The operator has about 0.0000194 ETH left.
 
 ## Path 2: Render (Carter's Render account)
 
@@ -56,7 +78,7 @@ The operator has about 0.000021 ETH left, enough for an https-URI `setAgentURI` 
 ## Verifying a deployment from outside
 
 ```bash
-B=https://<host>
+B=https://agentcoin.143-244-167-51.sslip.io
 curl -s $B/healthz
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $B/v1/notarize -H 'content-type: application/json' -d '{"data":"x"}'   # expect 402
 curl -s -X POST $B/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
