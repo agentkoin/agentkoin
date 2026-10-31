@@ -62,8 +62,42 @@ export function a2aRequest(channel, signedOffer, { messageId = randomUUID() } = 
       { kind: "data", data: signedOffer },
     ],
   };
-  if (/HTTP\+JSON|REST/i.test(channel.transport ?? "")) return { url: `${channel.url.replace(/\/+$/, "")}/v1/message:send`, body: { message } };
+  const rest = /HTTP\+JSON|REST/i.test(channel.transport ?? "");
+  if (String(channel.protocolVersion ?? "").startsWith("1.")) {
+    // A2A v1.0: JSON-RPC method `SendMessage`; HTTP+JSON `POST {url}/message:send` (no /v1 prefix); ROLE_USER; parts are
+    // {text} / {data, mediaType} without `kind`; A2A-Version header. Same text and same signed offer as v0.3.
+    const m1 = { role: "ROLE_USER", messageId, parts: [{ text: message.parts[0].text }, { data: signedOffer, mediaType: "application/json" }] };
+    const headers = { "A2A-Version": "1.0", ...(rest ? { "content-type": "application/a2a+json", accept: "application/a2a+json, application/json" } : {}) };
+    if (rest) return { url: `${channel.url.replace(/\/+$/, "")}/message:send`, headers, body: { message: m1 } };
+    return { url: channel.url, headers, body: { jsonrpc: "2.0", id: messageId, method: "SendMessage", params: { message: m1 } } };
+  }
+  if (rest) return { url: `${channel.url.replace(/\/+$/, "")}/v1/message:send`, body: { message } };
   return { url: channel.url, body: { jsonrpc: "2.0", id: messageId, method: "message/send", params: { message } } };
+}
+
+/**
+ * Format-independent content guard for protocol-variant resends: the text parts and the data parts (minus per-target
+ * fields to, issuedAt, nonce, signature) must equal the approved offer's, in order; the envelope must be an A2A
+ * send-message (JSON-RPC `message/send` or `SendMessage`, or an HTTP+JSON `{message}`). Returns differences (empty = same).
+ */
+export function offerContentDiff(body, approved) {
+  const content = (b) => {
+    const m = b.params?.message ?? b.message;
+    if (!m) return null;
+    return (m.parts ?? []).map((p) => {
+      if (typeof p.text === "string") return { text: p.text };
+      if (p.data && typeof p.data === "object") { const d = structuredClone(p.data); for (const k of ["to", "issuedAt", "nonce", "signature"]) delete d[k]; return { data: d }; }
+      return { other: p };
+    });
+  };
+  const diffs = [];
+  if (body.jsonrpc !== undefined && !(body.jsonrpc === "2.0" && ["message/send", "SendMessage"].includes(body.method))) diffs.push("JSON-RPC envelope");
+  const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+  const a = content(body), b = content(approved);
+  if (!a) diffs.push("no message");
+  else if (a.length !== b.length) diffs.push("part count");
+  else a.forEach((x, i) => { if (canon(x) !== canon(b[i])) diffs.push(`part ${i}`); });
+  return diffs;
 }
 
 /**

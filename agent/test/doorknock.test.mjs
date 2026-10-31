@@ -157,3 +157,40 @@ test("no automatic blocking: errors and ambiguous wording go to optout-review.js
   const review = readFileSync(reviewFileFor(log), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(review.map((e) => [e.endpoint, e.signal, e.blocked]), [["https://h31.example/a2a", "ambiguous", false]]);
 });
+
+test("resend: A2A v1.0 formats, content guard, once only, only to knocked endpoints, skips logged", async () => {
+  const { a2aRequest, signOffer, offerContentDiff, offerBodyDiff } = await import("../doorknock/offer.mjs");
+  const offer = await signOffer(buildOffer(tgt(41), { base: BASE }), KEY);
+  const v03 = a2aRequest(tgt(41).channel, offer);
+  const rpc = a2aRequest({ url: "https://h41.example/a2a", transport: "JSONRPC", protocolVersion: "1.0" }, offer);
+  assert.equal(rpc.body.method, "SendMessage");
+  assert.equal(rpc.body.params.message.role, "ROLE_USER");
+  assert.equal(rpc.headers["A2A-Version"], "1.0");
+  assert.ok(rpc.body.params.message.parts.every((p) => !("kind" in p)));
+  const rest = a2aRequest({ url: "https://h41.example/a2a/", transport: "HTTP+JSON", protocolVersion: "1.0" }, offer);
+  assert.equal(rest.url, "https://h41.example/a2a/message:send");
+  assert.equal(rest.headers["content-type"], "application/a2a+json");
+  assert.deepEqual(offerContentDiff(rpc.body, v03.body), []);
+  assert.deepEqual(offerContentDiff(rest.body, v03.body), []);
+  assert.notDeepEqual(offerBodyDiff(rpc.body, v03.body), [], "the strict v0.3 diff would reject the v1 shape");
+  const tampered = structuredClone(rpc.body); tampered.params.message.parts[0].text += " extra";
+  assert.deepEqual(offerContentDiff(tampered, v03.body), ["part 0"]);
+  const bad = structuredClone(rpc.body); bad.method = "tools/call";
+  assert.deepEqual(offerContentDiff(bad, v03.body), ["JSON-RPC envelope"]);
+
+  const log = freshLog();
+  const sendOk = async () => ({ status: 200, text: '{"result":{"parts":[{"text":"hi"}]}}' });
+  await run({ targets: [tgt(41), tgt(42)], logFile: log, privateKey: KEY, base: BASE, env: LIVE, send: sendOk });
+  const seen = [];
+  const send = async (req) => { seen.push(req); return { status: 200, text: "{}" }; };
+  const rs = (n, decision, extra = {}) => ({ ...tgt(n), resend: { decision, reason: "why", channel: { protocolVersion: "1.0", transport: "JSONRPC" }, ...extra } });
+  const r = await run({ targets: [rs(41, "send"), rs(42, "skip"), rs(43, "send")], logFile: log, privateKey: KEY, base: BASE, env: LIVE, send, kind: "resend" });
+  assert.deepEqual(r.sent.map((e) => e.endpoint), ["https://h41.example/a2a"]);
+  assert.equal(seen[0].body.method, "SendMessage");
+  assert.deepEqual(r.skipped.map((s) => s.reason), ["format: why", "resend only to an already-knocked endpoint"]);
+  const again = await run({ targets: [rs(41, "send")], logFile: log, privateKey: KEY, base: BASE, env: LIVE, send, kind: "resend" });
+  assert.equal(again.skipped[0].reason, "already resent once");
+  const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.kind === "resend");
+  assert.ok(lines.every((e) => e.resend === true));
+  assert.equal(lines.filter((e) => e.sent).length, 1);
+});
