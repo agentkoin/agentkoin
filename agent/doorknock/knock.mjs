@@ -33,7 +33,7 @@ export function readLog(file) {
 // Self-service opt-outs via the service's /v1/optout are honored separately (optout.mjs).
 const AMBIGUOUS_OPT_OUT_RE = /"agentcoin"\s*:\s*"opt-out"|\bopt[- ]?out\b|\bunsubscribe\b|do not contact|stop contacting/i;
 // strings that are echoes of our own offer (it contains the opt-out instructions itself)
-const OWN_TEXT_RE = /AgentCoin testnet offer \(no real value\)|agentcoin-offer\/0\.1|No further contact after opt-out|\/v1\/optout/;
+const OWN_TEXT_RE = /AgentCoin testnet (job )?offer \((test USDC, )?no real value\)|agentcoin-offer\/0\.\d|No further contact after opt-out|\/v1\/optout/;
 const isOptOutObj = (v) => v && typeof v === "object" && !Array.isArray(v) && v.agentcoin === "opt-out";
 const isOptOutText = (s) => { try { return isOptOutObj(JSON.parse(String(s).trim())); } catch { return false; } };
 /** Walk the reply's own content (echoes of our offer removed). Returns { explicit, text }. */
@@ -44,7 +44,7 @@ function replyOwn(bodyText) {
   const walk = (v) => {
     if (typeof v === "string") { if (isOptOutText(v)) explicit = true; else if (!OWN_TEXT_RE.test(v)) out.push(v); return; }
     if (!v || typeof v !== "object") return;
-    if (v.type === "agentcoin-offer/0.1") return; // our signed offer echoed back
+    if (typeof v.type === "string" && v.type.startsWith("agentcoin-offer/")) return; // our signed offer (v0.1 or v2) echoed back
     if (isOptOutObj(v)) { explicit = true; return; }
     if (Array.isArray(v)) return v.forEach(walk);
     Object.values(v).forEach(walk);

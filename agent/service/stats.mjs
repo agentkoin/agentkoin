@@ -23,12 +23,21 @@ export function refBucket(ref) {
 
 const COUNTERS = ["requests", "paymentRequired402", "paidCalls", "paidCallsRejected", "jobsOpened", "jobsSubmitted", "verdicts", "jobsSettled", "jobsDisputed", "mcpSessions", "mcpRequests", "facilitatorVerify", "facilitatorSettle", "capRejections"];
 const MAX_BUCKETS = 200;
+// Door-knocker v2 attribution: an opaque ref id carried in our links (?ref=) or header (x-agentcoin-ref).
+// Format <channel:2><framing:1>-<8 hex>, e.g. "a1b-1f2e3d4c". Only refs in this format are counted (bounded), no IPs.
+export const REF_RE = /^(a3|a1|mc|xt)([abcd])-([0-9a-f]{8})$/;
+export const REF_FIELDS = ["requests", "quickstart", "llms", "agentCard", "openapi", "mcpSessions", "mcpRequests", "paymentRequired402", "paidCalls", "jobsOpened", "optouts"];
+const MAX_REFS = 1000;
+export function parseRef(v) {
+  const s = String(Array.isArray(v) ? v[0] : (v ?? "")).trim().toLowerCase();
+  return REF_RE.test(s) ? s : null;
+}
 
 export class Stats {
   constructor({ file = null, now = () => Date.now() } = {}) {
     this.file = file;
     this.now = now;
-    this.data = { since: new Date(now()).toISOString(), counters: Object.fromEntries(COUNTERS.map((k) => [k, 0])), payers: [], userAgents: {}, referrers: {}, endpoints: {} };
+    this.data = { since: new Date(now()).toISOString(), counters: Object.fromEntries(COUNTERS.map((k) => [k, 0])), payers: [], userAgents: {}, referrers: {}, endpoints: {}, refs: {} };
     if (file && existsSync(file)) {
       try {
         const d = JSON.parse(readFileSync(file, "utf8"));
@@ -56,6 +65,30 @@ export class Stats {
     if (endpoint) this._bucket(this.data.endpoints, endpoint);
   }
 
+  /** Count one attributed event for a valid ref (ignored otherwise). */
+  ref(ref, field) {
+    if (!ref || !REF_FIELDS.includes(field)) return;
+    const refs = (this.data.refs ??= {});
+    if (!refs[ref]) {
+      if (Object.keys(refs).length >= MAX_REFS) return;
+      refs[ref] = {};
+    }
+    refs[ref][field] = (refs[ref][field] ?? 0) + 1;
+    this.dirty = true;
+  }
+
+  doorknock() {
+    const refs = this.data.refs ?? {};
+    const byVariant = {};
+    for (const [r, c] of Object.entries(refs)) {
+      const v = r.split("-")[0];
+      const agg = (byVariant[v] ??= { refsSeen: 0 });
+      agg.refsSeen++;
+      for (const [k, n] of Object.entries(c)) agg[k] = (agg[k] ?? 0) + n;
+    }
+    return { refFormat: String(REF_RE), variantKey: "channel a3=A2A v0.3, a1=A2A v1.0, mc=MCP, xt=x402 testnet; framing a=factual, b=value-first, c=task-first, d=machine JSON", byVariant, byRef: { ...refs } };
+  }
+
   payer(addr) {
     const a = String(addr).toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(a)) return;
@@ -75,7 +108,8 @@ export class Stats {
       userAgents: { ...this.data.userAgents },
       referrers: { ...this.data.referrers },
       endpoints: { ...this.data.endpoints },
-      privacy: "no IP addresses or personal data stored; user agents reduced to the first product token, referrers to hostname",
+      doorknock: this.doorknock(),
+      privacy: "no IP addresses or personal data stored; user agents reduced to the first product token, referrers to hostname; doorknock refs are opaque ids we put in our own links",
     };
   }
 

@@ -169,3 +169,32 @@ test("caps: finish() returns unspent reservation without undoing admission count
   assert.equal(u.gasSpentWei, "10");
   assert.equal(u.paidCalls, 1);
 });
+
+test("HTTP: door-knocker v2 ref attribution (query or header, validated, per variant, no IPs)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "acref-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const h = { "x-forwarded-for": "6.6.6.6" };
+  try {
+    assert.equal((await fetch(base + "/QUICKSTART-AGENTS.md?ref=a1b-1f2e3d4c", { headers: h })).status, 200);
+    await fetch(base + "/llms.txt?ref=A1B-1F2E3D4C", { headers: h });
+    await fetch(base + "/healthz", { headers: { ...h, "x-agentcoin-ref": "a3d-00000000" } });
+    await fetch(base + "/healthz?ref=evil-<script>", { headers: h });
+    await fetch(base + "/healthz?ref=a1e-1f2e3d4c", { headers: h }); // framing e does not exist
+    const init = await fetch(base + "/mcp?ref=mcc-abcdef01", { method: "POST", headers: { ...h, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) });
+    assert.equal(init.status, 200);
+    const st = await (await fetch(base + "/v1/stats", { headers: h })).json();
+    const d = st.doorknock;
+    assert.deepEqual(d.byRef["a1b-1f2e3d4c"], { requests: 2, quickstart: 1, llms: 1 });
+    assert.deepEqual(d.byRef["a3d-00000000"], { requests: 1 });
+    assert.equal(d.byRef["mcc-abcdef01"].mcpSessions, 1);
+    assert.equal(Object.keys(d.byRef).length, 3, "invalid refs are ignored");
+    assert.equal(d.byVariant.a1b.quickstart, 1);
+    assert.equal(d.byVariant.mcc.refsSeen, 1);
+    app.stats.flush();
+    assert.ok(!readFileSync(path.join(dir, "stats.json"), "utf8").includes("6.6.6.6"));
+  } finally {
+    await app.stop();
+  }
+});

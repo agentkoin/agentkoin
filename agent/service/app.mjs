@@ -25,7 +25,7 @@ import { signEip191 } from "../lib/sign.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
 import { Caps } from "./caps.mjs";
-import { Stats } from "./stats.mjs";
+import { Stats, parseRef } from "./stats.mjs";
 
 export const VERSION = "0.4.0";
 const env = process.env;
@@ -456,7 +456,7 @@ export function createApp(opts = {}) {
   }
 
   // ---- MCP over streamable HTTP ----
-  async function handleMcp(req, res, body) {
+  async function handleMcp(req, res, body, ref = null) {
     const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
     const { buildServer } = await import("../mcp/server.mjs");
     let parsed;
@@ -466,8 +466,9 @@ export function createApp(opts = {}) {
       return json(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "parse error" }, id: null });
     }
     const msgs = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-    if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions");
+    if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
+    stats.ref(ref, "mcpRequests");
     const server = buildServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
@@ -492,8 +493,14 @@ export function createApp(opts = {}) {
     const u = new URL(req.url, "http://x");
     const p = u.pathname.replace(/\/+$/, "") || "/";
     const ip = clientIp(req, cfg.trustProxy);
+    const ref = parseRef(u.searchParams.get("ref") ?? req.headers["x-agentcoin-ref"]);
+    if (ref) {
+      stats.ref(ref, "requests");
+      const hit = { "/QUICKSTART-AGENTS.md": "quickstart", "/llms.txt": "llms", "/.well-known/agent-card.json": "agentCard", "/openapi.json": "openapi" }[p];
+      if (hit && req.method === "GET") stats.ref(ref, hit);
+    }
     stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${p.startsWith("/v1/notarize/") ? "/v1/notarize/{id}" : p.startsWith("/v1/jobs/") ? "/v1/jobs/{id}" : p}`.slice(0, 80) });
-    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept" });
+    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
     const fr = caps.checkFree(ip);
     if (!fr.ok) {
       stats.inc("capRejections");
@@ -533,13 +540,14 @@ export function createApp(opts = {}) {
       }
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
-        if (p === "/mcp") return await handleMcp(req, res, body);
+        if (p === "/mcp") return await handleMcp(req, res, body, ref);
         if (p === "/v1/notarize") {
           const input = parseNotarizeInput(body);
           if (input.error) return json(res, 400, { error: input.error });
           const hdr = req.headers["payment-signature"];
           if (!hdr) {
             stats.inc("paymentRequired402");
+            stats.ref(ref, "paymentRequired402");
             const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
             return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
           }
@@ -592,6 +600,8 @@ export function createApp(opts = {}) {
           }
           stats.payer(settled.payer);
           stats.inc("paidCalls");
+          stats.ref(ref, "paidCalls");
+          stats.ref(ref, "jobsOpened"); // every paid call opens exactly one escrow job
           try {
             const out = await deliver(input, settled, reservation);
             const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
@@ -641,6 +651,7 @@ export function createApp(opts = {}) {
           const match = typeof b?.match === "string" ? b.match.trim() : "";
           if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });
           recordOptOut(cfg.stateDir, match);
+          stats.ref(ref, "optouts");
           return json(res, 200, { ok: true, match, effect: "no AgentCoin door-knocker messages will be sent to this match" });
         }
         if (p === "/a2a/v1/message:send") {
