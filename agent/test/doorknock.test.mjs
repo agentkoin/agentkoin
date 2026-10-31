@@ -88,3 +88,49 @@ test("reply classification and factual scoring", () => {
   assert.ok(s.score > 60);
   assert.match(s.reason, /ERC-8004 agent #7/);
 });
+
+test("defaultSend: no redirects, 1 retry only on network error, none on 4xx/5xx", async () => {
+  const { defaultSend } = await import("../doorknock/knock.mjs");
+  let calls = 0;
+  const netErr = async () => { calls++; throw new TypeError("fetch failed"); };
+  const r1 = await defaultSend({ url: "https://h.example/a2a", body: {} }, { fetchImpl: netErr });
+  assert.equal(calls, 2); assert.equal(r1.status, 0); assert.equal(r1.attempts, 2); assert.match(r1.error, /fetch failed/);
+  for (const status of [404, 500]) {
+    calls = 0; let opts;
+    const httpErr = async (u, o) => { calls++; opts = o; return { status, headers: new Map(), text: async () => "nope" }; };
+    const r = await defaultSend({ url: "https://h.example/a2a", body: {} }, { fetchImpl: httpErr });
+    assert.equal(calls, 1, `no retry on ${status}`); assert.equal(r.status, status); assert.equal(opts.redirect, "manual");
+  }
+});
+
+test("offerBodyDiff: only per-target fields may differ; JSON-RPC and HTTP+JSON bindings both checked", async () => {
+  const { offerBodyDiff, a2aRequest, signOffer } = await import("../doorknock/offer.mjs");
+  const mk = async (t) => a2aRequest(t.channel, await signOffer(buildOffer(t, { base: BASE }), KEY));
+  const approved = (await mk(tgt(1))).body;
+  assert.deepEqual(offerBodyDiff((await mk(tgt(2))).body, approved), []);
+  const rest = await mk(tgt(3, { channel: { kind: "a2a", url: "https://h3.example", transport: "HTTP+JSON" } }));
+  assert.equal(rest.url, "https://h3.example/v1/message:send");
+  assert.deepEqual(offerBodyDiff(rest.body, approved), []);
+  const tampered = structuredClone((await mk(tgt(4))).body);
+  tampered.params.message.parts[0].text += " extra";
+  assert.notDeepEqual(offerBodyDiff(tampered, approved), []);
+  const tampered2 = structuredClone((await mk(tgt(5))).body);
+  tampered2.params.message.parts[1].data.links.quickstart = "https://evil.example";
+  assert.notDeepEqual(offerBodyDiff(tampered2, approved), []);
+  // live run logs request + response and the verify hook aborts before a send
+  const log = freshLog(); const sent = [];
+  await run({ targets: [tgt(6)], logFile: log, privateKey: KEY, base: BASE, env: LIVE, send: async (q) => { sent.push(q); return { status: 200, text: '{"result":{"kind":"message","parts":[{"kind":"text","text":"hi"}]}}', attempts: 1 }; }, verify: (q) => assert.deepEqual(offerBodyDiff(q.body, approved), []) });
+  const e = JSON.parse(readFileSync(log, "utf8").trim());
+  assert.equal(e.sent, true); assert.ok(e.request.body.params); assert.equal(e.response.status, 200); assert.equal(e.reply, "engaged");
+  await assert.rejects(run({ targets: [tgt(7)], logFile: freshLog(), privateKey: KEY, base: BASE, env: LIVE, send: noSend, verify: () => { throw new Error("differs"); } }), /differs/);
+});
+
+test("classifyReply: an agent echoing our offer (which contains opt-out instructions) is not an opt-out", async () => {
+  const { a2aRequest, signOffer } = await import("../doorknock/offer.mjs");
+  const req = a2aRequest(tgt(1).channel, await signOffer(buildOffer(tgt(1), { base: BASE }), KEY));
+  const echo = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { kind: "message", parts: [{ kind: "text", text: "Thanks. You said: " + req.body.params.message.parts[0].text }, { kind: "data", data: req.body.params.message.parts[1].data }] } });
+  assert.equal(classifyReply(200, echo), "engaged");
+  const real = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { kind: "message", parts: [{ kind: "data", data: { agentcoin: "opt-out" } }] } });
+  assert.equal(classifyReply(200, real), "opt-out");
+  assert.equal(classifyReply(200, JSON.stringify({ result: { parts: [{ kind: "text", text: "please unsubscribe us" }] } })), "opt-out");
+});

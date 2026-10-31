@@ -3,9 +3,10 @@
 // Live sending requires ALL of: DRY_RUN=0, DOORKNOCK_LIVE_ACK=send-to-outside-agents, no KILL file, no DOORKNOCK_KILL=1.
 // Limits: 1 knock per agent endpoint, 1 follow-up only if the agent replied (engaged), 50 sends per rolling 24h, opt-outs honored.
 import { readFileSync, existsSync, appendFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildOffer, signOffer, a2aRequest } from "./offer.mjs";
+import { buildOffer, signOffer, a2aRequest, offerBodyDiff } from "./offer.mjs";
 import { loadOptOuts, isOptedOut, addOptOut } from "./optout.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,9 +26,29 @@ export function readLog(file) {
 }
 
 const OPT_OUT_RE = /"agentcoin"\s*:\s*"opt-out"|\bopt[- ]?out\b|\bunsubscribe\b|do not contact|stop contacting/i;
+// Text the reply wrote itself: every string in the JSON except echoes of our own offer (agents often echo the request,
+// and our offer itself contains the opt-out instructions, which must not count as their opt-out).
+const OWN_TEXT_RE = /AgentCoin testnet offer \(no real value\)|agentcoin-offer\/0\.1|No further contact after opt-out|\/v1\/optout/;
+export function replyOwnText(bodyText) {
+  let j;
+  try { j = JSON.parse(bodyText); } catch { return OWN_TEXT_RE.test(bodyText ?? "") ? "" : (bodyText ?? ""); }
+  const out = [];
+  const walk = (v, key) => {
+    if (typeof v === "string") { if (!OWN_TEXT_RE.test(v)) out.push(v); return; }
+    if (!v || typeof v !== "object") return;
+    if (v.type === "agentcoin-offer/0.1") return;
+    if (Array.isArray(v)) return v.forEach((x) => walk(x));
+    for (const [k, x] of Object.entries(v)) {
+      if (k === "agentcoin" && x === "opt-out" && v === j) { out.push('"agentcoin":"opt-out"'); continue; }
+      walk(x, k);
+    }
+  };
+  walk(j);
+  return out.join("\n");
+}
 export function classifyReply(status, bodyText) {
   if (!status || status >= 400) return "no-engagement";
-  if (OPT_OUT_RE.test(bodyText ?? "")) return "opt-out";
+  if (OPT_OUT_RE.test(replyOwnText(bodyText))) return "opt-out";
   // a JSON-RPC error or empty ack is not engagement; an agent message/task with content is
   try {
     const j = JSON.parse(bodyText);
@@ -44,7 +65,7 @@ export function classifyReply(status, bodyText) {
  * Plan (and, only when live, send) knocks. `send` is injected for tests; default uses fetch.
  * Returns { mode, planned, sent, skipped }.
  */
-export async function run({ targets, logFile, privateKey, base, env = process.env, now = () => new Date(), send = defaultSend, kind = "knock", limit = DAILY_LIMIT } = {}) {
+export async function run({ targets, logFile, privateKey, base, env = process.env, now = () => new Date(), send = defaultSend, kind = "knock", limit = DAILY_LIMIT, verify = null } = {}) {
   const m = mode(env);
   if (m.live && !/^https:\/\/[^/]+\.[^/]+/.test(base ?? "")) throw new Error("live knocks need a real public https AGENTCOIN_BASE_URL");
   if (m.live && /REPLACE/i.test(base)) throw new Error("live knocks refused: placeholder base URL");
@@ -70,12 +91,20 @@ export async function run({ targets, logFile, privateKey, base, env = process.en
     if (sentToday + out.planned.length >= limit) { skip(`daily limit ${limit} reached`); continue; }
     const offer = await signOffer(buildOffer(t, { base, now: now() }), privateKey);
     const req = a2aRequest(t.channel, kind === "follow-up" ? { ...offer, summary: `Follow-up (only because you replied). ${offer.summary}` } : offer);
+    // pre-send guard: throws (aborting the whole run before this send) if the body is not the approved message
+    if (verify) verify(req, t);
     out.planned.push({ id: t.id, endpoint: ep, request: req });
-    const entry = { at: now().toISOString(), kind, id: t.id, endpoint: ep, dryRun: m.dryRun, sent: false, offerDigest: offer.signature.signedDigest };
+    const entry = { at: now().toISOString(), kind, id: t.id, name: t.name ?? null, endpoint: ep, dryRun: m.dryRun, sent: false, offerDigest: offer.signature.signedDigest };
     if (m.live) {
+      entry.request = req;
       const r = await send(req);
       entry.sent = true;
       entry.status = r.status;
+      entry.attempts = r.attempts ?? 1;
+      if (r.error) entry.error = r.error;
+      entry.response = { status: r.status, headers: r.headers ?? null, text: r.text ?? "" };
+      entry.respondedAt = now().toISOString();
+      // the reply is untrusted data: only recorded and classified, never acted on beyond an opt-out
       entry.reply = classifyReply(r.status, r.text);
       if (entry.reply === "opt-out") addOptOut(ep, "replied opt-out");
       out.sent.push(entry);
@@ -85,27 +114,56 @@ export async function run({ targets, logFile, privateKey, base, env = process.en
   return out;
 }
 
-async function defaultSend({ url, body }) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 15000);
-  try {
-    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "user-agent": "agentcoin-doorknock/0.4 (testnet)" }, body: JSON.stringify(body), signal: ctl.signal });
-    return { status: r.status, text: (await r.text()).slice(0, 20000) };
-  } catch (e) {
-    return { status: 0, text: String(e.message ?? e) };
-  } finally {
-    clearTimeout(t);
+export const SEND_TIMEOUT_MS = 15000;
+/** POST once to the target's own endpoint. Redirects are not followed. At most 1 retry, only on a network error
+ * (no HTTP response); never on any HTTP status. */
+export async function defaultSend({ url, body }, { fetchImpl = fetch, timeoutMs = SEND_TIMEOUT_MS } = {}) {
+  let last;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const r = await fetchImpl(url, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", accept: "application/json", "user-agent": "agentcoin-doorknock/0.4 (testnet)" }, body: JSON.stringify(body), signal: ctl.signal });
+      const headers = { "content-type": r.headers?.get?.("content-type") ?? null, location: r.headers?.get?.("location") ?? null };
+      return { status: r.status, headers, text: (await r.text()).slice(0, 20000), attempts: attempt };
+    } catch (e) {
+      last = { status: 0, text: "", error: String(e?.cause?.code ?? e?.name ?? "") + ": " + String(e?.message ?? e), attempts: attempt };
+    } finally {
+      clearTimeout(t);
+    }
   }
+  return last;
 }
+
+export const sha256File = (f) => createHash("sha256").update(readFileSync(f)).digest("hex");
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const kind = process.argv.includes("--follow-up") ? "follow-up" : "knock";
   const { operatorKey } = await import("../lib/keys.mjs");
-  const targets = JSON.parse(readFileSync(path.join(HERE, "out", "targets.json"), "utf8")).targets.filter((t) => t.knockable).slice(0, Number(process.env.DOORKNOCK_TOP ?? 25));
+  // DOORKNOCK_TARGETS_FILE (+ required DOORKNOCK_TARGETS_SHA256) pins an exact approved list; otherwise top N of targets.json
+  let targets;
+  if (process.env.DOORKNOCK_TARGETS_FILE) {
+    const f = process.env.DOORKNOCK_TARGETS_FILE;
+    const got = sha256File(f);
+    if (got !== process.env.DOORKNOCK_TARGETS_SHA256) throw new Error(`targets file sha256 ${got} != DOORKNOCK_TARGETS_SHA256`);
+    const j = JSON.parse(readFileSync(f, "utf8"));
+    targets = j.top25 ?? j.targets;
+  } else {
+    targets = JSON.parse(readFileSync(path.join(HERE, "out", "targets.json"), "utf8")).targets.filter((t) => t.knockable).slice(0, Number(process.env.DOORKNOCK_TOP ?? 25));
+  }
+  // DOORKNOCK_OFFER_TEMPLATE: every body must equal this approved offer outside the per-target fields
+  let verify = null;
+  if (process.env.DOORKNOCK_OFFER_TEMPLATE) {
+    const tpl = JSON.parse(readFileSync(process.env.DOORKNOCK_OFFER_TEMPLATE, "utf8"));
+    verify = (req, t) => {
+      const d = offerBodyDiff(req.body, tpl);
+      if (d.length) throw new Error(`body for ${t.id} differs from the approved offer: ${d.join("; ")}`);
+    };
+  }
   const base = process.env.AGENTCOIN_BASE_URL ?? "https://REPLACE-WITH-PUBLIC-HOST";
   const m = mode();
   const logFile = path.join(HERE, "out", m.live ? "knock-log.jsonl" : "knock-log.dry-run.jsonl");
-  const res = await run({ targets, logFile, privateKey: operatorKey().privateKey, base, kind });
+  const res = await run({ targets, logFile, privateKey: operatorKey().privateKey, base, kind, verify });
   if (!m.live) {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(path.join(HERE, "out", "dry-run-plan.json"), JSON.stringify({ testnet: true, realValue: false, dryRun: true, base, planned: res.planned, skipped: res.skipped }, null, 2) + "\n");

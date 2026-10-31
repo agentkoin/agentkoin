@@ -65,3 +65,28 @@ export function a2aRequest(channel, signedOffer, { messageId = randomUUID() } = 
   if (/HTTP\+JSON|REST/i.test(channel.transport ?? "")) return { url: `${channel.url.replace(/\/+$/, "")}/v1/message:send`, body: { message } };
   return { url: channel.url, body: { jsonrpc: "2.0", id: messageId, method: "message/send", params: { message } } };
 }
+
+/**
+ * Compare an A2A request body to the approved offer body. Only per-target fields may differ: JSON-RPC id, messageId,
+ * data.to, data.issuedAt, data.nonce, data.signature. The HTTP+JSON binding carries the same `message` without the
+ * JSON-RPC envelope. Returns a list of differences (empty = identical).
+ */
+export function offerBodyDiff(body, approved) {
+  const norm = (b) => {
+    const m = structuredClone(b.params?.message ?? b.message);
+    if (!m) return null;
+    delete m.messageId;
+    for (const p of m.parts ?? []) if (p.kind === "data" && p.data) for (const k of ["to", "issuedAt", "nonce", "signature"]) delete p.data[k];
+    return m;
+  };
+  const diffs = [];
+  if (body.jsonrpc !== undefined && (body.jsonrpc !== approved.jsonrpc || body.method !== approved.method)) diffs.push("JSON-RPC envelope");
+  const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+  const a = norm(body), b = norm(approved);
+  if (!a) diffs.push("no message");
+  else if (canon(a) !== canon(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (canon(a[k]) !== canon(b[k])) diffs.push(`message.${k}`);
+    if (!diffs.length) diffs.push("message");
+  }
+  return diffs;
+}

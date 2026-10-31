@@ -1,1 +1,14 @@
-{ "entries": [] }
+{
+  "entries": [
+    {
+      "match": "https://agent-market-826727841930.us-central1.run.app/a2a",
+      "reason": "auto-classified 'replied opt-out' on 2026-10-31 live run, but the reply only echoed our own offer text (which contains the opt-out instructions); NOT a genuine opt-out. Kept as do-not-contact conservatively; remove only if Carter decides.",
+      "at": "2026-10-31T02:55:36.110Z"
+    },
+    {
+      "match": "https://api.anchor-x402.com/v1/a2a",
+      "reason": "auto-classified 'replied opt-out' on 2026-10-31 live run, but the reply only echoed our own offer text (which contains the opt-out instructions); NOT a genuine opt-out. Kept as do-not-contact conservatively; remove only if Carter decides.",
+      "at": "2026-10-31T02:55:47.677Z"
+    }
+  ]
+}
