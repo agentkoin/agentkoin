@@ -1,0 +1,20 @@
+import { AgentCoin, type AgentCoinOptions } from "./client.ts";
+
+/**
+ * Client from environment variables:
+ * AGENTCOIN_PRIVATE_KEY (0x hex, optional; read-only without it), AGENTCOIN_BASE_URL, AGENTCOIN_CHAIN_ID (default 84532),
+ * AGENTCOIN_RPC_URL, AGENTCOIN_MAX_PAYMENT (USDC base units), AGENTCOIN_ALLOWED_SERVICE_IDS (comma-separated), AGENTCOIN_ORIGIN.
+ */
+export function fromEnv(overrides: AgentCoinOptions = {}, env: Record<string, string | undefined> = process.env): AgentCoin {
+  const pk = env.AGENTCOIN_PRIVATE_KEY;
+  return new AgentCoin({
+    ...(pk ? { account: pk as `0x${string}` } : {}),
+    ...(env.AGENTCOIN_BASE_URL ? { baseUrl: env.AGENTCOIN_BASE_URL } : {}),
+    ...(env.AGENTCOIN_CHAIN_ID ? { chainId: Number(env.AGENTCOIN_CHAIN_ID) } : {}),
+    ...(env.AGENTCOIN_RPC_URL ? { rpcUrl: env.AGENTCOIN_RPC_URL } : {}),
+    ...(env.AGENTCOIN_MAX_PAYMENT ? { maxPayment: env.AGENTCOIN_MAX_PAYMENT } : {}),
+    ...(env.AGENTCOIN_ALLOWED_SERVICE_IDS ? { allowedServiceIds: env.AGENTCOIN_ALLOWED_SERVICE_IDS.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+    ...(env.AGENTCOIN_ORIGIN === "agentcoin" ? { origin: "agentcoin" as const } : {}),
+    ...overrides,
+  });
+}

@@ -21,3 +21,12 @@ agent/.cache/
 agent/.state/
 agent/doorknock/out/knock-log.jsonl
 agent/router/data/
+
+# integrations (local, unpublished)
+integrations/**/dist/
+integrations/**/*.tsbuildinfo
+integrations/python/.venv/
+integrations/**/__pycache__/
+integrations/**/.pytest_cache/
+integrations/**/*.egg-info/
+integrations/out/*.local.json
