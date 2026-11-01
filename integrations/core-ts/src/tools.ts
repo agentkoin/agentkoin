@@ -99,3 +99,12 @@ export async function runTool(client: AgentCoin, name: string, args: Json = {}):
     default: throw new AgentCoinError("unknown_tool", `unknown tool ${name}`);
   }
 }
+
+/** Runs a tool and returns a JSON string. Errors become {"error": code, "message": ...} so agents see them as tool output. */
+export async function runToolJson(client: AgentCoin, name: string, args: Json = {}): Promise<string> {
+  try {
+    return JSON.stringify(await runTool(client, name, args ?? {}), (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+  } catch (e: any) {
+    return JSON.stringify({ error: e?.code ?? "error", message: String(e?.message ?? e) });
+  }
+}

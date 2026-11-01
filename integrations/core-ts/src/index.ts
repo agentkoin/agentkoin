@@ -5,7 +5,7 @@ export { BASE_SEPOLIA, MAINNET_CHAIN_IDS, DEFAULT_MAX_PAYMENT, ESCROW_ABI, ESCRO
 export { jcs, keccakJcs, verifyEip191Document } from "./canonical.ts";
 export { parse402, signExactPayment, readPaymentResponse, escrowPaymentHeader, toCaip2 } from "./x402.ts";
 export type { PaymentRequirement, Parsed402 } from "./x402.ts";
-export { toolSpecs, runTool } from "./tools.ts";
+export { toolSpecs, runTool, runToolJson } from "./tools.ts";
 export type { ToolSpec } from "./tools.ts";
-export { fromEnv } from "./env.ts";
+export { fromEnv, asClient } from "./env.ts";
 export { toZodObject } from "./zod.ts";

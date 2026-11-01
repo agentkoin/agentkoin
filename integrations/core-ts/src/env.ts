@@ -18,3 +18,9 @@ export function fromEnv(overrides: AgentCoinOptions = {}, env: Record<string, st
     ...overrides,
   });
 }
+
+/** Accepts an AgentCoin client, client options, or nothing (reads AGENTCOIN_* env vars). */
+export function asClient(x?: AgentCoin | AgentCoinOptions): AgentCoin {
+  if (x instanceof AgentCoin || (x && typeof (x as any).findService === "function" && typeof (x as any).placeOrder === "function")) return x as AgentCoin;
+  return fromEnv(x ?? {});
+}
