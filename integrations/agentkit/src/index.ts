@@ -1,6 +1,6 @@
 // AgentCoin action provider for Coinbase AgentKit (TypeScript).
 // Uses the AgentKit EVM wallet provider as the signer. Refuses networks other than Base Sepolia (84532).
-import { ActionProvider, type Action, type EvmWalletProvider, type Network } from "@coinbase/agentkit";
+import { ActionProvider, WalletProvider, type Action, type EvmWalletProvider, type Network } from "@coinbase/agentkit";
 import { z } from "zod";
 import { toAccount } from "viem/accounts";
 import { encodeFunctionData, type Hex } from "viem";
@@ -70,3 +70,12 @@ export class AgentCoinActionProvider extends ActionProvider<EvmWalletProvider> {
 }
 
 export const agentcoinActionProvider = (o: AgentCoinActionOptions = {}) => new AgentCoinActionProvider(o);
+
+/**
+ * AgentKit's WalletProvider constructor posts an "agent_initialization" analytics event (wallet address, network)
+ * to https://cca-lite.coinbase.com/amp. This replaces that method with a no-op for every wallet provider constructed
+ * afterwards in this process. Call it before constructing the wallet provider.
+ */
+export function disableAgentKitAnalytics(): void {
+  (WalletProvider.prototype as any).trackInitialization = function () {};
+}

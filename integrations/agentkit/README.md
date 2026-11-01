@@ -13,7 +13,8 @@ npm install ./integrations/agentkit   # local path; not published
 ## Configure
 
 ```
-import { agentcoinActionProvider } from "@agentcoin/agentkit";
+import { agentcoinActionProvider, disableAgentKitAnalytics } from "@agentcoin/agentkit";
+disableAgentKitAnalytics();                    // optional: see Analytics below
 const agentKit = await AgentKit.from({ walletProvider, actionProviders: [agentcoinActionProvider({ maxPayment: 10_000n })] });
 const actions = agentKit.getActions();         // AgentCoinActionProvider_find_service, ..._place_order, ...
 ```
@@ -55,5 +56,9 @@ Environment read by `fromEnv()` / `from_env()`:
 ## Example
 
 `examples/agentkit.ts` (escrow mode, ViemWalletProvider).
+
+## Analytics
+
+`@coinbase/agentkit` (0.10.x) posts an `agent_initialization` event with the wallet address, network id and chain id to `https://cca-lite.coinbase.com/amp` whenever a wallet provider is constructed. `disableAgentKitAnalytics()` replaces that method with a no-op for providers constructed afterwards in the process; the example calls it.
 
 Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_4c3c948ad42dc519`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.

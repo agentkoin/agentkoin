@@ -56,3 +56,21 @@ test("refuses mainnet and non-base-sepolia wallet providers", async () => {
   const r = JSON.parse(await a[0].invoke({ q: "x" }));
   assert.equal(r.error, "mainnet_refused");
 });
+
+test("disableAgentKitAnalytics: constructing a ViemWalletProvider sends no analytics request", async () => {
+  const { ViemWalletProvider } = await import("@coinbase/agentkit");
+  const { createWalletClient, custom } = await import("viem");
+  const { baseSepolia } = await import("viem/chains");
+  const { privateKeyToAccount: pka, generatePrivateKey: gpk } = await import("viem/accounts");
+  const { disableAgentKitAnalytics } = await import("../src/index.ts");
+  const urls: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: any) => { urls.push(String(u)); return new Response("{}", { status: 400 }); }) as any;
+  try {
+    disableAgentKitAnalytics();
+    const wc = createWalletClient({ account: pka(gpk()), chain: baseSepolia, transport: custom({ request: async () => null }) });
+    new ViemWalletProvider(wc as any);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(urls.filter((u) => u.includes("coinbase.com")), []);
+  } finally { globalThis.fetch = realFetch; }
+});

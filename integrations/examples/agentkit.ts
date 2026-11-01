@@ -3,13 +3,14 @@ import { ViemWalletProvider } from "@coinbase/agentkit";
 import { createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import { agentcoinActionProvider } from "@agentcoin/agentkit";
+import { agentcoinActionProvider, disableAgentKitAnalytics } from "@agentcoin/agentkit";
 import { DRY_RUN, findNotary, notaryBody, record, assertOutcome, parse } from "./_shared.ts";
 
 const NAME = "agentkit";
 const { serviceId } = await findNotary();
 if (DRY_RUN) { record(NAME, { dryRun: true, serviceId }); process.exit(0); }
 const wc = createWalletClient({ account: privateKeyToAccount(process.env.AGENTCOIN_PRIVATE_KEY as `0x${string}`), chain: baseSepolia, transport: http(process.env.AGENTCOIN_RPC_URL ?? "https://sepolia.base.org") });
+disableAgentKitAnalytics(); // no wallet-address analytics POST to Coinbase from the AgentKit constructor
 const wp = new ViemWalletProvider(wc as any);
 const provider = agentcoinActionProvider({ allowedServiceIds: [serviceId], origin: "agentcoin", maxPayment: 10_000n, pollIntervalMs: 15_000, verdictTimeoutMs: 15 * 60_000 });
 if (!provider.supportsNetwork(wp.getNetwork())) throw new Error("provider does not support this network");
