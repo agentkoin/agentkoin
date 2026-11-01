@@ -20,3 +20,4 @@ agent/.cache/
 # public testnet service state (jobs, anonymous stats)
 agent/.state/
 agent/doorknock/out/knock-log.jsonl
+agent/router/data/
