@@ -3339,12 +3339,21 @@
       "transport": "stdio",
       "command": "node agent/mcp/server.mjs",
       "tools": [
+        "find_service",
+        "route_task",
+        "place_order",
+        "get_order",
+        "claim_listing",
+        "verify"
+      ],
+      "legacyTools": [
         "quote",
         "open_job",
         "get_job_status",
         "get_evaluator_reputation",
         "verify_attestation"
       ],
+      "hosted": "POST {base}/mcp and stdio both serve the six router tools (v0.5); legacyTools remain callable via A2A aliases",
       "open_job": "returns unsigned EIP-1559 txs; server signing only with AGENTCOIN_DEMO_SIGN=1 and demoSign:true"
     },
     "http": {

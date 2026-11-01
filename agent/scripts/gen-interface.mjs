@@ -94,7 +94,7 @@ const iface = {
   },
   defaults: { source: "script/Defaults.sol", table: "docs/ASSUMPTIONS.md" },
   agentInterfaces: {
-    mcp: { transport: "stdio", command: "node agent/mcp/server.mjs", tools: ["quote", "open_job", "get_job_status", "get_evaluator_reputation", "verify_attestation"], open_job: "returns unsigned EIP-1559 txs; server signing only with AGENTCOIN_DEMO_SIGN=1 and demoSign:true" },
+    mcp: { transport: "stdio", command: "node agent/mcp/server.mjs", tools: ["find_service", "route_task", "place_order", "get_order", "claim_listing", "verify"], legacyTools: ["quote", "open_job", "get_job_status", "get_evaluator_reputation", "verify_attestation"], hosted: "POST {base}/mcp and stdio both serve the six router tools (v0.5); legacyTools remain callable via A2A aliases", open_job: "returns unsigned EIP-1559 txs; server signing only with AGENTCOIN_DEMO_SIGN=1 and demoSign:true" },
     http: { base: "http://127.0.0.1:4020", routes: ["GET /v1/quote", "GET /v1/demo/resource (x402)", "GET /discovery/resources", "GET /facilitator/supported", "POST /a2a/v1/message:send", "GET /.well-known/agent-card.json", "GET /.well-known/jwks.json", "GET /.well-known/agent-registration.json", "GET /.well-known/agentcoin-trust.json", "GET /schemas/trust-manifest-0.1.json", "GET /docs/interface.json"] },
   },
 };
