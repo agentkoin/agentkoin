@@ -8,3 +8,4 @@ export type { PaymentRequirement, Parsed402 } from "./x402.ts";
 export { toolSpecs, runTool } from "./tools.ts";
 export type { ToolSpec } from "./tools.ts";
 export { fromEnv } from "./env.ts";
+export { toZodObject } from "./zod.ts";

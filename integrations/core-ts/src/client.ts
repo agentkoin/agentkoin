@@ -52,7 +52,12 @@ export interface PayResult {
   sellerStatus: number | null;
   order: Json;
   transactions?: { label: string; hash: string }[];
+  /** Seller HTTP response after payment (body as bytes). */
+  response?: { status: number; headers: Record<string, string>; body: ArrayBuffer } | null;
 }
+
+const hdrs = (r: Response) => { const o: Record<string, string> = {}; r.headers.forEach((v, k) => { o[k] = v; }); return o; };
+const decodeBody = (buf: ArrayBuffer): unknown => { const text = new TextDecoder().decode(buf); try { return JSON.parse(text); } catch { return text; } };
 
 const isHex64 = (s: unknown) => typeof s === "string" && /^0x[0-9a-fA-F]{64}$/.test(s);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -248,20 +253,19 @@ export class AgentCoin {
     const pay = await signExactPayment(this.account, req, parsed, { chainId: this.chainId, tokenName: BASE_SEPOLIA.usdcEip712.name, tokenVersion: BASE_SEPOLIA.usdcEip712.version, nowSeconds: BigInt(blk.timestamp) });
     const t = Date.now();
     const r2 = await this.f(url, init({ [pay.header]: pay.value }));
+    const buf = await r2.arrayBuffer();
     const latencyMs = Date.now() - t;
-    const text = await r2.text();
-    let deliverable: unknown = text;
-    try { deliverable = JSON.parse(text); } catch { /* keep text */ }
+    const deliverable = decodeBody(buf);
     if (r2.status !== 200) throw new AgentCoinError("payment_rejected", `seller returned ${r2.status} after payment`, deliverable);
     const pr = readPaymentResponse(r2);
     const paymentTx = pr?.transaction ?? pr?.txHash ?? null;
     if (!isHex64(paymentTx)) throw new AgentCoinError("no_payment_tx", "seller returned no settlement transaction in PAYMENT-RESPONSE", { paymentResponse: pr, deliverable });
     const rec = await this.submitReceipt(order.orderId, { paymentTx, deliverable, latencyMs });
-    return { orderId: order.orderId, mode: "direct", serviceId: order.serviceId, amount: req.amount, paymentTx, jobId: pr?.jobId ?? null, deliverable, sellerStatus: r2.status, order: rec };
+    return { orderId: order.orderId, mode: "direct", serviceId: order.serviceId, amount: req.amount, paymentTx, jobId: pr?.jobId ?? null, deliverable, sellerStatus: r2.status, order: rec, response: { status: r2.status, headers: hdrs(r2), body: buf } };
   }
 
   /** Checks the router's unsigned escrow transactions against local constants, signs and sends them, records the job, calls the seller. */
-  async payEscrow(order: Json, a: { body?: unknown; headers?: Record<string, string> } = {}): Promise<PayResult> {
+  async payEscrow(order: Json, a: { body?: unknown; headers?: Record<string, string>; sellerCall?: { url: string; method?: string } | null } = {}): Promise<PayResult> {
     if (!this.account) throw new AgentCoinError("no_account", "payment needs a signer (account)");
     if (order.mode !== "escrow") throw new AgentCoinError("bad_order", "payEscrow needs an escrow order");
     this.assertServiceAllowed(order.serviceId);
@@ -300,14 +304,16 @@ export class AgentCoin {
     }
     let deliverable: unknown = null;
     let sellerStatus: number | null = null;
-    const sc = order.sellerCall;
+    let response: PayResult["response"] = null;
+    const sc = a.sellerCall === undefined ? order.sellerCall : a.sellerCall;
     if (sc?.url) {
       const r = await this.f(sc.url, { method: sc.method ?? "POST", headers: { "content-type": "application/json", ...(a.headers ?? {}), "PAYMENT-SIGNATURE": escrowPaymentHeader(this.chainId, jobId, fundTx) }, ...(a.body !== undefined ? { body: typeof a.body === "string" ? a.body : JSON.stringify(a.body) } : {}) });
       sellerStatus = r.status;
-      const text = await r.text();
-      try { deliverable = JSON.parse(text); } catch { deliverable = text; }
+      const buf = await r.arrayBuffer();
+      deliverable = decodeBody(buf);
+      response = { status: r.status, headers: hdrs(r), body: buf };
     }
-    return { orderId: order.orderId, mode: "escrow", serviceId: order.serviceId, amount: String(e.amount), paymentTx: fundTx, jobId, deliverable, sellerStatus, order: rec, transactions: sent.map(({ label, hash }) => ({ label, hash })) };
+    return { orderId: order.orderId, mode: "escrow", serviceId: order.serviceId, amount: String(e.amount), paymentTx: fundTx, jobId, deliverable, sellerStatus, order: rec, transactions: sent.map(({ label, hash }) => ({ label, hash })), response };
   }
 
   /** Polls an order until it has a verdict (escrow) or a terminal status. */

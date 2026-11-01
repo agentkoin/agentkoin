@@ -76,7 +76,7 @@ export async function runTool(client: AgentCoin, name: string, args: Json = {}):
       const order = await client.placeOrder({ serviceId: args.serviceId, skillId: args.skillId, mode: args.mode ?? "direct" });
       if (!client.account) return { unsigned: true, order };
       const paid = order.mode === "escrow" ? await client.payEscrow(order, { body: args.body }) : await client.payDirect(order, { body: args.body });
-      const { order: rec, ...rest } = paid;
+      const { order: rec, response: _r, ...rest } = paid;
       return { ...rest, status: rec?.status ?? null, verdict: rec?.verdict ?? null, testnet: true };
     }
     case "get_order": return args.waitForVerdict ? client.waitForVerdict(args.orderId) : client.getOrder(args.orderId);

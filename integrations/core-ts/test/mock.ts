@@ -13,7 +13,7 @@ export const EVALUATOR = "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a";
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s: string) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 
-export interface MockOpts { network?: string; asset?: string; amount?: string; sellerPayTo?: string; v1?: boolean; tamper?: "spender" | "client" | "contract" | null; scoreKey?: Hex }
+export interface MockOpts { network?: string; asset?: string; amount?: string; sellerPayTo?: string; v1?: boolean; tamper?: "spender" | "client" | "contract" | null; scoreKey?: Hex; escrowOffer?: boolean }
 
 export function makeMock(buyerAddress: string, o: MockOpts = {}) {
   const calls: { method: string; url: string; body: any; headers: Record<string, string> }[] = [];
@@ -48,15 +48,17 @@ export function makeMock(buyerAddress: string, o: MockOpts = {}) {
       }
       const sreq = { ...req, payTo: o.sellerPayTo ?? PAY_TO };
       if (o.v1) return json(402, { x402Version: 1, accepts: [{ scheme: "exact", network: network === "eip155:84532" ? "base-sepolia" : network, maxAmountRequired: amount, asset, payTo: sreq.payTo, resource: SELLER, maxTimeoutSeconds: 60, extra: { name: "USDC", version: "2" } }] });
-      return json(402, {}, { "PAYMENT-REQUIRED": b64({ x402Version: 2, resource: { url: SELLER }, accepts: [sreq] }) });
+      const accepts: any[] = [sreq];
+      if (o.escrowOffer) accepts.push({ scheme: "agentcoin-escrow", network, amount, asset, payTo: PROVIDER, maxTimeoutSeconds: 300, extra: {} });
+      return json(402, {}, { "PAYMENT-REQUIRED": b64({ x402Version: 2, resource: { url: SELLER }, accepts }) });
     }
     if (!url.startsWith(BASE)) return json(599, { error: "mock: unexpected host " + url });
     const p = u.pathname;
-    if (p === "/v1/services" && method === "GET") return json(200, { total: 1, results: [{ id: SERVICE_ID, name: "Test notary", status: "claimed", operatedBy: "AgentCoin" }], query: Object.fromEntries(u.searchParams) });
+    if (p === "/v1/services" && method === "GET") return json(200, { total: 1, results: [{ id: "svc_otherhost0001", host: "other.test" }, { id: SERVICE_ID, name: "Test notary", host: "seller.test", status: "claimed", operatedBy: "AgentCoin" }], query: Object.fromEntries(u.searchParams) });
     if (p === "/v1/services" && method === "POST") return json(200, { status: "created", listing: { id: "svc_new0000000001", status: "unclaimed" } });
     if (p.startsWith("/v1/services/") && p.endsWith("/claim/verify")) return json(200, { status: "claimed", received: body });
     if (p.startsWith("/v1/services/") && p.endsWith("/claim")) return json(200, { eip712: { typedData: {} }, wellKnown: { content: "tok" } });
-    if (p.startsWith("/v1/services/")) return json(200, { id: p.split("/")[3], metadataHash: "0x" + "cd".repeat(32), skills: [{ id: "POST /v1/notarize" }] });
+    if (p.startsWith("/v1/services/")) return json(200, { id: p.split("/")[3], metadataHash: "0x" + "cd".repeat(32), skills: [{ id: "POST /v1/notarize", method: "POST", url: SELLER }] });
     if (p === "/v1/route") return json(200, { candidates: [{ serviceId: "svc_outside000001" }, { serviceId: SERVICE_ID }], received: body });
     if (p === "/v1/orders" && method === "POST") {
       if (body.serviceId !== SERVICE_ID) return json(404, { error: "unknown serviceId" });
