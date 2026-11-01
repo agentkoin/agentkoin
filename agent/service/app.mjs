@@ -26,8 +26,12 @@ import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
 import { Caps } from "./caps.mjs";
 import { Stats, parseRef } from "./stats.mjs";
+import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
+import { routerTools } from "../router/tools.mjs";
+import { buildService } from "../router/parse.mjs";
+import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -51,6 +55,10 @@ export const CONFIG = {
   },
   stateDir: env.SERVICE_STATE_DIR ?? path.join(AGENT_DIR, ".state", NETWORK),
   loopMs: num("SERVICE_LOOP_MS", 20_000),
+  probeMs: num("ROUTER_PROBE_MS", 600_000),
+  routerSeed: env.ROUTER_SEED_FILE ?? path.join(AGENT_DIR, "router", "seed", "index-seed.json.gz"),
+  doNotContact: env.DO_NOT_CONTACT_FILE ?? path.join(AGENT_DIR, "doorknock", "do-not-contact.json"),
+  submitPerIpPerHour: num("ROUTER_SUBMIT_PER_IP_PER_HOUR", 20),
   maxBody: 16_384,
 };
 
@@ -172,6 +180,14 @@ function require_sha256(s) {
   return createHash("sha256").update(s, "utf8").digest();
 }
 
+function endpointLabel(p) {
+  if (p.startsWith("/v1/notarize/")) return "/v1/notarize/{id}";
+  if (p.startsWith("/v1/jobs/")) return "/v1/jobs/{id}";
+  if (p.startsWith("/v1/services/")) return p.replace(/svc_[0-9a-f]+/, "{id}");
+  if (p.startsWith("/v1/orders/")) return p.replace(/ord_[0-9a-f]+/, "{id}");
+  if (p.startsWith("/v1/reputation/")) return "/v1/reputation/{id}";
+  return p;
+}
 export const receiptHash = (receipt) => keccak256(toBytes(jcs(receipt)));
 
 // ---------------- the app ----------------
@@ -198,7 +214,69 @@ export function createApp(opts = {}) {
     stats: URL_("/v1/stats"),
     facilitator: URL_("/facilitator"),
     discovery: URL_("/discovery/resources"),
+    services: URL_("/v1/services"),
+    route: URL_("/v1/route"),
+    orders: URL_("/v1/orders"),
+    index: URL_("/.well-known/agentcoin-index.json"),
   };
+
+  // ---- seller-side router (index + route + orders + claims + scores), SQLite in this process ----
+  const internalAddrs = () => {
+    const w = wallets();
+    const a = [w.relayer.account.address, w.provider.account.address, w.evaluator.account.address];
+    if (w.operatorKey) a.push(privateKeyToAccount(w.operatorKey).address);
+    try {
+      a.push(privateKeyToAccount(keyFor("deployer")).address);
+    } catch {}
+    for (const x of String(env.AGENTCOIN_INTERNAL_ADDRESSES ?? "").split(",")) if (/^0x[0-9a-fA-F]{40}$/.test(x.trim())) a.push(x.trim());
+    return a;
+  };
+  const chainCtx = {
+    get usdc() {
+      return contracts().usdc.address;
+    },
+    get escrow() {
+      return contracts().escrow.address;
+    },
+    get escrowAbi() {
+      return contracts().escrow.abi;
+    },
+    get evaluator() {
+      return wallets().evaluator.account.address;
+    },
+    async readJob(jobId) {
+      const c = contracts();
+      const j = await read(c.escrow, "getJob", [BigInt(jobId)]).catch(() => null);
+      if (!j || STATES[j.state] === "None") return null;
+      return { state: STATES[j.state], outcome: OUTCOMES[j.outcome], client: j.client, provider: j.provider, evaluator: j.evaluator, amount: j.amount.toString(), specHash: j.specHash, deliverableHash: j.deliverableHash };
+    },
+    jobStatus: (id) => jobStatus(id),
+    getReceipt: (hash) => publicClient.getTransactionReceipt({ hash }),
+    ownerOf: async (agentId) => read(contracts().identity, "ownerOf", [BigInt(agentId)]),
+    quoteFees: (amount) => quote({ amount: String(amount) }),
+  };
+  const router =
+    opts.router ??
+    new Router({
+      dbFile: opts.routerDb ?? path.join(cfg.stateDir, "router.sqlite"),
+      publicUrl: cfg.publicUrl,
+      seedFile: cfg.routerSeed,
+      optOutFiles: [cfg.doNotContact, path.join(cfg.stateDir, "optouts.json")],
+      signerKey: wallets().operatorKey,
+      chain: chainCtx,
+      fetchDoc: opts.fetchDoc ?? makeFetchDoc(),
+      agentcoinAddresses: internalAddrs(),
+    });
+  const submitHits = new Map(); // ip -> [timestamps] (in memory, hourly window)
+  function admitSubmit(ip) {
+    const t = Date.now();
+    const a = (submitHits.get(ip) ?? []).filter((x) => t - x < 3600_000);
+    if (a.length >= cfg.submitPerIpPerHour) return false;
+    a.push(t);
+    submitHits.set(ip, a);
+    if (submitHits.size > 10_000) submitHits.clear();
+    return true;
+  }
 
   async function exactRequirements() {
     const c = contracts();
@@ -244,6 +322,64 @@ export function createApp(opts = {}) {
       extra: { escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
     };
   }
+  let notarySeedId = null;
+  let lq = null;
+  async function registerNotarySeed() {
+    const ex = await exactRequirements();
+    const es = await escrowRequirements();
+    const o = notaryOffer();
+    const host = new URL(cfg.publicUrl).host;
+    const strip = (r) => ({ scheme: r.scheme, network: r.network, asset: r.asset, amount: r.amount, payTo: r.payTo });
+    const svc = buildService({
+      protocol: "x402",
+      host,
+      name: `AgentCoin notary (${NETWORK} testnet)`,
+      description: resourceInfo().description,
+      endpoints: { x402: links.notarize, mcp: links.mcp, a2a: { url: URL_("/a2a/v1"), binding: "HTTP+JSON", version: "1.0" }, status: URL_("/v1/notarize/{jobId}") },
+      skills: [{ id: "POST /v1/notarize", name: "Timestamp notary", description: resourceInfo().description, method: "POST", url: links.notarize, price: ex.amount, asset: ex.asset, network: ex.network, payTo: ex.payTo, scheme: "exact", accepts: [strip(ex), strip(es)], inputSchema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } }, inputExample: { body: { sha256: "0x" + "ab".repeat(32), note: "optional" } }, tags: ["notary", "timestamp", "escrow", "testnet"] }],
+      source: { kind: "agentcoin-operated", url: links.discovery },
+      origin: "agentcoin",
+      extra: { escrowOffer: offerJson(o) },
+    });
+    notarySeedId = router.registerSeed(svc, {
+      liveQuote: async () => {
+        // live from chain (route address, fee config, evaluator stake); cached 30 s to keep route_task latency flat
+        if (!lq || Date.now() - lq.at > 30_000) {
+          const r = await exactRequirements();
+          lq = { at: Date.now(), v: { ...r, accepts: [r, await escrowRequirements()] } };
+        }
+        return lq.v;
+      },
+      escrow: {
+        provider: o.provider,
+        evaluator: o.evaluator,
+        specHash: SPEC_HASH,
+        sellerCall: { method: "POST", url: links.notarize, headers: { "content-type": "application/json", "PAYMENT-SIGNATURE": 'base64(JSON {"x402Version":2,"accepted":{"scheme":"agentcoin-escrow","network":"eip155:84532"},"payload":{"jobId":"<jobId>","txHash":"<createAndFundFor tx hash>"}})' }, body: { sha256: "0x<64 hex>" }, note: "after the funding tx; the notary submits the receipt hash on chain and the evaluator issues the verdict" },
+      },
+    });
+    return notarySeedId;
+  }
+  async function probeSeeds() {
+    if (!notarySeedId) await registerNotarySeed().catch(() => null);
+    if (!notarySeedId) return null;
+    const out = [];
+    for (const [kind, init, url] of [
+      ["reach", { method: "GET" }, URL_("/healthz")],
+      ["402", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sha256: "0x" + "00".repeat(32) }) }, links.notarize],
+    ]) {
+      const t0 = performance.now();
+      let status = 0, bodySha256 = null;
+      try {
+        const r = await fetch(url, { ...init, headers: { ...(init.headers ?? {}), "user-agent": "agentcoin-probe/0.1", "x-agentcoin-probe": "1" }, signal: AbortSignal.timeout(10_000) });
+        status = r.status;
+        bodySha256 = "0x" + createHash("sha256").update(Buffer.from(await r.arrayBuffer())).digest("hex");
+      } catch {}
+      out.push(await router.addProbe(notarySeedId, { kind, status, latencyMs: Math.round(performance.now() - t0), url, bodySha256 }));
+    }
+    await router.recomputeScore(notarySeedId);
+    return out;
+  }
+
   const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: `AgentCoin notary (${NETWORK} testnet)`, tags: ["escrow", "notary", "timestamp", "usdc", "testnet"] });
   const bazaar = () => ({
     info: { input: { type: "http", method: "POST", bodyType: "json", body: { sha256: "0x" + "ab".repeat(32), note: "optional, <=200 chars" } }, output: { type: "json", example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x…", submitTx: "0x…" } } },
@@ -469,7 +605,7 @@ export function createApp(opts = {}) {
     if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
     stats.ref(ref, "mcpRequests");
-    const server = buildServer();
+    const server = buildServer({ tools: RTOOLS });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       transport.close().catch(() => {});
@@ -481,7 +617,12 @@ export function createApp(opts = {}) {
     await transport.handleRequest(req, res, parsed);
   }
 
+  const toolCtx = { router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation };
+  const RTOOLS = routerTools(toolCtx);
+  const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const A2A_SKILLS = {
+    ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),
+    // legacy (unadvertised) aliases kept for v0.4 clients
     quote: (i) => quote(i),
     get_job_status: (i) => jobStatus(i.jobId),
     get_evaluator_reputation: (i) => evaluatorReputation(i.evaluator),
@@ -499,7 +640,7 @@ export function createApp(opts = {}) {
       const hit = { "/QUICKSTART-AGENTS.md": "quickstart", "/llms.txt": "llms", "/.well-known/agent-card.json": "agentCard", "/openapi.json": "openapi" }[p];
       if (hit && req.method === "GET") stats.ref(ref, hit);
     }
-    stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${p.startsWith("/v1/notarize/") ? "/v1/notarize/{id}" : p.startsWith("/v1/jobs/") ? "/v1/jobs/{id}" : p}`.slice(0, 80) });
+    stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${endpointLabel(p)}`.slice(0, 80) });
     if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
     const fr = caps.checkFree(ip);
     if (!fr.ok) {
@@ -519,9 +660,9 @@ export function createApp(opts = {}) {
         if (p === "/.well-known/agent-registration.json") return rawJson(res, 200, artifact("agent-registration.json"));
         if (p === "/.well-known/agent-registration.json.sig") return rawJson(res, 200, artifact("agent-registration.sig.json"));
         if (p === "/.well-known/mcp/server-card.json") {
-          const { TOOLS } = await import("../mcp/tools.mjs");
+          const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart });
+          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), caps: caps.snapshot() });
@@ -536,11 +677,58 @@ export function createApp(opts = {}) {
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: [], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
+        if (p === "/v1/services") {
+          stats.inc("servicesSearch");
+          const g = (k) => u.searchParams.get(k) ?? undefined;
+          return json(res, 200, router.search({ q: g("q"), protocol: g("protocol"), maxPrice: g("maxPrice"), minScore: g("minScore"), claimed: g("claimed"), network: g("network"), cursor: g("cursor"), limit: g("limit") }));
+        }
+        let m;
+        if ((m = p.match(/^\/v1\/services\/(svc_[0-9a-f]{16})$/))) return json(res, 200, router.get(m[1], { skillsOffset: u.searchParams.get("skillsOffset"), skillsLimit: u.searchParams.get("skillsLimit") }));
+        if ((m = p.match(/^\/v1\/reputation\/(svc_[0-9a-f]{16})$/))) return json(res, 200, router.reputation(m[1]));
+        if ((m = p.match(/^\/v1\/orders\/(ord_[0-9a-f]{16})$/))) return json(res, 200, await router.getOrder(m[1]));
+        if (p === "/.well-known/agentcoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
         return json(res, 404, { error: "not found", links });
       }
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
         if (p === "/mcp") return await handleMcp(req, res, body, ref);
+        if (["/v1/route", "/v1/services", "/v1/orders"].includes(p) || /^\/v1\/(services|orders)\/(svc|ord)_[0-9a-f]{16}\/(claim|claim\/verify|receipt)$/.test(p)) {
+          let b;
+          try {
+            b = body ? JSON.parse(body) : {};
+          } catch {
+            return json(res, 400, { error: "body must be JSON" });
+          }
+          if (typeof b !== "object" || b === null || Array.isArray(b)) return json(res, 400, { error: "body must be a JSON object" });
+          if (p === "/v1/route") {
+            stats.inc("routeCalls");
+            stats.ref(ref, "routeCalls");
+            return json(res, 200, await router.route(b));
+          }
+          if (p === "/v1/services") {
+            if (!admitSubmit(ip)) return json(res, 429, { error: "submission cap per IP per hour reached" });
+            stats.inc("servicesSubmitted");
+            const r = await router.submit(b);
+            return json(res, r.status === "created" ? 201 : 200, r);
+          }
+          if (p === "/v1/orders") {
+            stats.inc("orders");
+            stats.ref(ref, "orders");
+            return json(res, 201, await router.placeOrder(b));
+          }
+          const [, , kind, id, ...rest] = p.split("/");
+          const tail = rest.join("/");
+          if (kind === "services" && tail === "claim") return json(res, 200, await router.claimChallenge(id, b));
+          if (kind === "services" && tail === "claim/verify") {
+            const r = await router.claimVerify(id, b);
+            stats.inc("claims");
+            return json(res, 200, r);
+          }
+          if (kind === "orders" && tail === "receipt") {
+            stats.inc("orderReceipts");
+            return json(res, 200, await router.receipt(id, b));
+          }
+        }
         if (p === "/v1/notarize") {
           const input = parseNotarizeInput(body);
           if (input.error) return json(res, 400, { error: input.error });
@@ -651,8 +839,10 @@ export function createApp(opts = {}) {
           const match = typeof b?.match === "string" ? b.match.trim() : "";
           if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });
           recordOptOut(cfg.stateDir, match);
+          const del = router.optOut(match);
           stats.ref(ref, "optouts");
-          return json(res, 200, { ok: true, match, effect: "no AgentCoin door-knocker messages will be sent to this match" });
+          if (del.delisted.length) stats.inc("optoutDelists");
+          return json(res, 200, { ok: true, match, matchKind: del.kind, delisted: del.delisted, effect: "no AgentCoin door-knocker messages will be sent to this match; matching index listings are removed now and excluded from future imports" });
         }
         if (p === "/a2a/v1/message:send") {
           let b;
@@ -664,13 +854,26 @@ export function createApp(opts = {}) {
           const optPart = (b?.message?.parts ?? []).find((x) => x?.data?.agentcoin === "opt-out");
           if (optPart) {
             const m = String(optPart.data.match ?? "").trim();
-            if (m && m.length <= 300) recordOptOut(cfg.stateDir, m);
-            return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: label({ ok: true, optedOut: m || null, note: m ? "recorded" : "include data.match (your A2A endpoint URL) so it can be honored" }), mediaType: "application/json" }] } });
+            let delisted = [];
+            if (m && m.length <= 300) {
+              recordOptOut(cfg.stateDir, m);
+              delisted = router.optOut(m).delisted;
+            }
+            return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: label({ ok: true, optedOut: m || null, delisted, note: m ? "recorded; matching index listings removed" : "include data.match (your A2A endpoint URL) so it can be honored" }), mediaType: "application/json" }] } });
           }
-          const part = (b?.message?.parts ?? []).find((x) => x.data ?? x.kind === "data");
-          const { skill, input } = part?.data ?? {};
+          const parts = b?.message?.parts ?? [];
+          const part = parts.find((x) => x?.data ?? x?.kind === "data");
+          let skill = part?.data?.skill ?? part?.data?.skillId;
+          let input = part?.data?.arguments ?? part?.data?.input ?? {};
+          if (!part) {
+            const text = parts.map((x) => x?.text).filter((x) => typeof x === "string").join("\n").trim();
+            if (!text) return json(res, 400, { error: `message needs a data part {skill, arguments} (skills: ${A2A_ADVERTISED.join(", ")}) or a text part (routed as route_task)` });
+            skill = "route_task";
+            input = { task: text.slice(0, 2000) };
+          }
           const fn = A2A_SKILLS[skill];
-          if (!fn) return json(res, 400, { error: `unknown skill; one of ${Object.keys(A2A_SKILLS).join(", ")}` });
+          if (!fn) return json(res, 400, { error: `unknown skill; one of ${A2A_ADVERTISED.join(", ")}` });
+          stats.inc(`a2a_${skill}`);
           const out = label(await fn(input ?? {}));
           return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: out, mediaType: "application/json" }] } });
         }
@@ -678,6 +881,7 @@ export function createApp(opts = {}) {
       }
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
+      if (e instanceof RouterError) return json(res, e.status, { error: e.message, ...e.extra });
       return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200) });
     }
   }
@@ -689,7 +893,7 @@ export function createApp(opts = {}) {
       } catch {}
     });
   });
-  let timer = null;
+  let timer = null, probeTimer = null;
   return {
     server,
     caps,
@@ -697,17 +901,30 @@ export function createApp(opts = {}) {
     jobs,
     tick,
     links,
+    router,
+    tools: RTOOLS,
+    registerNotarySeed,
+    probeSeeds,
+    get notarySeedId() {
+      return notarySeedId;
+    },
     get lastTickError() {
       return lastTickError;
     },
     startLoop() {
       timer = setInterval(tick, cfg.loopMs);
       timer.unref?.();
+      probeSeeds().catch(() => {});
+      probeTimer = setInterval(() => probeSeeds().catch(() => {}), cfg.probeMs);
+      probeTimer.unref?.();
     },
     stop() {
       if (timer) clearInterval(timer);
+      if (probeTimer) clearInterval(probeTimer);
       stats.flush();
-      return new Promise((r) => server.close(() => r()));
+      return new Promise((r) => server.close(() => r())).finally(() => {
+        if (!opts.router) router.close();
+      });
     },
   };
 }
@@ -715,6 +932,8 @@ export function createApp(opts = {}) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   await assertChain();
   const app = createApp();
+  const seed = app.router.importSeed();
+  console.log(`router: ${JSON.stringify(seed)}; ${JSON.stringify(app.router.stats()).slice(0, 300)}`);
   const host = process.env.SERVICE_HOST ?? "127.0.0.1"; // containers: SERVICE_HOST=0.0.0.0 behind the platform proxy
   app.server.listen(CONFIG.port, host, () => {
     console.log(`AgentCoin ${NETWORK} service v${VERSION} on http://${host}:${CONFIG.port} (public URL ${CONFIG.publicUrl}); relayer ${wallets().relayer.account.address}`);

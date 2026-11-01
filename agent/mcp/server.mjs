@@ -5,17 +5,19 @@
 // open_job returns unsigned transactions; the server never signs on base-sepolia.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { TOOLS } from "./tools.mjs";
+import { TOOLS as LEGACY_TOOLS } from "./tools.mjs";
 import { assertChain } from "../lib/chain.mjs";
 import { NETWORK } from "../lib/config.mjs";
 
-export function buildServer() {
-  const server = new McpServer({ name: NETWORK === "local" ? "agentcoin-local" : `agentcoin-${NETWORK}`, version: "0.4.0" });
-  for (const t of TOOLS) {
+// tools: the six router tools (find_service, route_task, place_order, get_order, claim_listing, verify) built by
+// service/app.mjs createApp().tools; LEGACY_TOOLS (v0.4 escrow-only set) only when no router is available.
+export function buildServer({ tools = LEGACY_TOOLS } = {}) {
+  const server = new McpServer({ name: NETWORK === "local" ? "agentcoin-local" : `agentcoin-${NETWORK}`, version: "0.5.0" });
+  for (const t of tools) {
     server.registerTool(t.name, t.config, async (args) => {
       try {
-        await assertChain();
-        const out = await t.handler(args);
+        if (!t.offline) await assertChain();
+        const out = JSON.parse(JSON.stringify(await t.handler(args), (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
         return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: e.shortMessage ?? e.message }) }] };
@@ -26,5 +28,9 @@ export function buildServer() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  await buildServer().connect(new StdioServerTransport());
+  const { createApp } = await import("../service/app.mjs");
+  const app = createApp();
+  app.router.importSeed();
+  await app.registerNotarySeed().catch(() => null);
+  await buildServer({ tools: app.tools }).connect(new StdioServerTransport());
 }
