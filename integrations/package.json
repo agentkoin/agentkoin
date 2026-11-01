@@ -9,14 +9,15 @@
     "x402-fetch",
     "langchain-js",
     "openai-agents-js",
-    "vercel-ai"
+    "vercel-ai",
+    "mcp"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -b core-ts agentkit x402-fetch langchain-js openai-agents-js vercel-ai",
-    "test": "node --test core-ts/test/*.test.ts agentkit/test/*.test.ts x402-fetch/test/*.test.ts langchain-js/test/*.test.ts openai-agents-js/test/*.test.ts vercel-ai/test/*.test.ts"
+    "build": "tsc -b core-ts agentkit x402-fetch langchain-js openai-agents-js vercel-ai mcp",
+    "test": "node --test core-ts/test/*.test.ts agentkit/test/*.test.ts x402-fetch/test/*.test.ts langchain-js/test/*.test.ts openai-agents-js/test/*.test.ts vercel-ai/test/*.test.ts mcp/test/*.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
