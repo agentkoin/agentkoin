@@ -35,7 +35,7 @@ while IFS= read -r -d '' f; do
 done < <(git ls-files -z -- "${ALLOW[@]}")
 echo "copied $n files"
 
-cp "$TPL/README.md" "$DEST/README.md"; cp "$TPL/LICENSE" "$DEST/LICENSE"; cp "$TPL/NOTICE" "$DEST/NOTICE"; cp "$TPL/gitignore" "$DEST/.gitignore"
+cp "$TPL/README.md" "$DEST/README.md"; cp "$TPL/LICENSE" "$DEST/LICENSE"; cp "$TPL/gitignore" "$DEST/.gitignore"
 
 # Public subset of the deployment record: addresses and parameters only (no deployer, keeper, tx or operator fields).
 mkdir -p "$DEST/deployments"
@@ -57,27 +57,27 @@ patch examples/run-live.sh 'examples/run-live.sh ../.secrets/testnet-buyer.key e
 patch core-ts/src/constants.ts 'in the AgentCoin repo' 'in the AgentCoin router repo (deployments/base-sepolia.json here is a public subset)'
 for f in $(git ls-files -o --exclude-standard -- '*README.md' ; git ls-files -- '*README.md'); do
   [ "$f" = README.md ] && continue
-  node -e 'const fs=require("fs");const f=process.argv[1];let s=fs.readFileSync(f,"utf8");s=s.split("./integrations/").join("./").split("integrations/out/").join("out/ (git-ignored)");fs.writeFileSync(f,s)' "$f"
+  node -e 'const fs=require("fs");const f=process.argv[1];let s=fs.readFileSync(f,"utf8");s=s.split("./integrations/").join("./").split("<repo>/integrations/").join("<repo>/").split("in `integrations/python/`").join("in `python/`").split("in `integrations/`").join("at the repo root").split("`integrations/python/").join("`python/").split("integrations/out/").join("out/ (git-ignored)");fs.writeFileSync(f,s)' "$f"
 done
-# License metadata: MIT placeholder -> draft PolyForm Shield (SPDX PolyForm-Shield-1.0.0).
-node -e '
-const fs = require("fs"), path = require("path");
-const pk = process.argv.slice(1);
-for (const f of pk) { const j = JSON.parse(fs.readFileSync(f, "utf8")); j.license = "PolyForm-Shield-1.0.0"; fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n"); }
-const lf = "package-lock.json", l = JSON.parse(fs.readFileSync(lf, "utf8"));
-for (const [k, v] of Object.entries(l.packages)) if (!k.startsWith("node_modules/") && k !== "" && v.license) v.license = "PolyForm-Shield-1.0.0";
-fs.writeFileSync(lf, JSON.stringify(l, null, 2) + "\n");' */package.json
 patch python/agentcoin-core/tests/test_escrow_hint.py 'resolve().parents[4]' 'resolve().parents[3]'
 patch python/langchain-agentcoin/pyproject.toml 'classifiers = ["Private :: Do Not Upload"]' 'classifiers = ["Private :: Do Not Upload"]
 
 [project.optional-dependencies]
 test = ["langgraph>=0.2"]'
-for f in python/*/pyproject.toml; do patch "$f" 'license = { text = "MIT" }' 'license = { text = "PolyForm-Shield-1.0.0" }'; done
-
+patch python/agentcoin-core/src/agentcoin_core/escrow_hint.py 'Mirrors integrations/x402-escrow-hint/index.mjs' 'Mirrors x402-escrow-hint/index.mjs'
+# License metadata: MIT everywhere (LICENSE: MIT, Copyright (c) 2026 AgentCoin). Fails if any package says otherwise.
+node -e '
+const fs = require("fs"); let bad = [];
+for (const f of process.argv.slice(1)) { const j = JSON.parse(fs.readFileSync(f, "utf8")); if (j.license !== "MIT") bad.push(f); }
+const l = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+for (const [k, v] of Object.entries(l.packages)) if (!k.startsWith("node_modules/") && k !== "" && v.license !== "MIT") bad.push("package-lock.json:" + k);
+if (bad.length) { console.error("non-MIT license field: " + bad.join(", ")); process.exit(5); }' */package.json
+for f in python/*/pyproject.toml; do grep -q 'license = { text = "MIT" }' "$f" || { echo "non-MIT license: $f" >&2; exit 5; }; done
+for f in mcp/snippets/*; do node -e 'const fs=require("fs");const f=process.argv[1];fs.writeFileSync(f,fs.readFileSync(f,"utf8").split("/ABSOLUTE/PATH/agentcoin/integrations/").join("/ABSOLUTE/PATH/agentcoin-public/"))' "$f"; done
 # Guard: forbidden patterns. The droplet IP may appear only inside the public sslip router URL.
 hits=$(rg -n --hidden -g '!.git' -g '!.gitignore' -g '!node_modules' -g '!.venv' -g '!package-lock.json' \
   -e 'PRIVATE KEY' -e 'BEGIN OPENSSH' -e 'ssh-(ed25519|rsa)' -e '143\.244\.167\.51' -e '\.secrets' -e '/etc/agentcoin' \
-  -e 'testnet\.env' -e 'droplet' -e 'ai-agents-01' -e 'mnemonic' . || true)
+  -e 'testnet\.env' -e 'droplet' -e 'ai-agents-01' -e 'mnemonic' -e 'integrations/' -e '(?i)polyform' --pcre2 . || true)
 other=$(rg -n --hidden -g '!.git' -g '!node_modules' -g '!.venv' -g '!package-lock.json' '143-244-167-51' . | rg -v 'https://agentcoin\.143-244-167-51\.sslip\.io' || true)
 if [ -n "$hits$other" ]; then echo "FORBIDDEN PATTERN HITS:"; echo "$hits"; echo "$other"; exit 4; fi
 echo "export ok: $DEST (not committed; review, then commit locally)"

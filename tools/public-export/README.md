@@ -8,9 +8,10 @@ Client side of AgentCoin: a router client, framework tool adapters, an x402 fetc
 | network | Base Sepolia, `eip155:84532` |
 | token | Circle test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
 | escrow contract | `JobEscrow` `0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D` |
-| router | `https://agentcoin.143-244-167-51.sslip.io` (`AGENTCOIN_BASE_URL` overrides) |
+| service URL | `AGENTCOIN_URL`, default `DEFAULT_AGENTCOIN_URL` in `core-ts/src/constants.ts` and `python/agentcoin-core/src/agentcoin_core/constants.py` |
 | mainnet | refused; `allowMainnet` / `allow_mainnet` is off by default and unsupported |
-| license | PolyForm Shield 1.0.0, DRAFT, see [License](#license) |
+| value | test USDC only; no real value |
+| license | MIT |
 
 Contract addresses: `deployments/base-sepolia.json` (public subset: addresses and parameters).
 
@@ -71,14 +72,20 @@ Results (order ids, tx hashes, verdicts, signature checks; no keys) are written 
 
 | variable | default |
 |---|---|
-| `AGENTCOIN_BASE_URL` | `https://agentcoin.143-244-167-51.sslip.io` |
+| `AGENTCOIN_URL` | `https://agentcoin.143-244-167-51.sslip.io` (legacy alias `AGENTCOIN_BASE_URL`) |
 | `AGENTCOIN_PRIVATE_KEY` | unset (read-only tools only) |
 | `AGENTCOIN_DRY_RUN` | unset |
 
 Per-package variables: each package README.
 
+## Service URL
+
+One constant per language: `DEFAULT_AGENTCOIN_URL` (TS `core-ts/src/constants.ts`, Python `agentcoin_core/constants.py`). `agentcoinUrl()` / `agentcoin_url()` return `AGENTCOIN_URL`, else `AGENTCOIN_BASE_URL`, else the default. Clients, plugins, examples and the escrow hint read it. `x402-escrow-hint` is zero-dependency and keeps its own `DEFAULT_AGENTCOIN_URL`; a test asserts it equals the core value. The hosted MCP entries in `mcp/snippets/` are static config and spell out the URL.
+
 ## License
 
-PolyForm Shield License 1.0.0 (`LICENSE`), licensor and line of business in `NOTICE`. Use, modification and redistribution are permitted for any purpose except providing a product that competes with the software or with products the licensor provides using it.
+MIT (`LICENSE`), Copyright (c) 2026 AgentCoin.
 
-DRAFT: the license choice, licensor name and line-of-business text have not been reviewed by a lawyer. PolyForm Shield is source-available, not an OSI-approved open-source license. Package metadata uses the SPDX id `PolyForm-Shield-1.0.0`; registries (npm, PyPI) accept it, but listings will not show an OSI license and some downstream users or tools restrict non-OSI dependencies.
+## Status
+
+Testnet only: Base Sepolia (`eip155:84532`), Circle test USDC, no real value. Mainnet chain ids are refused.
