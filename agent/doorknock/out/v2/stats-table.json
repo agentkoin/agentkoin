@@ -1,0 +1,197 @@
+{
+  "generatedAt": "2026-11-01T04:10:13.906Z",
+  "source": {
+    "log": "/workspace/agentcoin/agent/doorknock/out/v2/knock-log.jsonl",
+    "stats": "https://agentcoin.143-244-167-51.sslip.io/v1/stats",
+    "statsNote": "live /v1/stats doorknock section; attribution window: first send 2026-10-31T03:52:31.703Z to now (service stats since 2026-10-31T01:47:24.523Z)"
+  },
+  "firstSend": "2026-10-31T03:52:31.703Z",
+  "statsSince": "2026-10-31T01:47:24.523Z",
+  "attribution": {
+    "refsWithHits": 0,
+    "quickstart": 0,
+    "mcpSessions": 0,
+    "paidCalls": 0,
+    "jobsOpened": 0,
+    "optouts": 0
+  },
+  "sendsLogged": 47,
+  "columns": [
+    "targets",
+    "sends",
+    "delivered",
+    "replies",
+    "quickstart",
+    "mcpSessions",
+    "paidCalls",
+    "jobsOpened",
+    "optouts"
+  ],
+  "rows": {
+    "a1a": {
+      "targets": 3,
+      "sends": 3,
+      "delivered": 3,
+      "replies": 1,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a1b": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 4,
+      "replies": 3,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a1c": {
+      "targets": 2,
+      "sends": 2,
+      "delivered": 2,
+      "replies": 2,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a1d": {
+      "targets": 5,
+      "sends": 5,
+      "delivered": 5,
+      "replies": 4,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a3a": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 4,
+      "replies": 4,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a3b": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 3,
+      "replies": 2,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a3c": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 2,
+      "replies": 2,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "a3d": {
+      "targets": 5,
+      "sends": 5,
+      "delivered": 4,
+      "replies": 3,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "mca": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 4,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "mcb": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 4,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "mcd": {
+      "targets": 4,
+      "sends": 4,
+      "delivered": 4,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "xta": {
+      "targets": 1,
+      "sends": 1,
+      "delivered": 1,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "xtb": {
+      "targets": 2,
+      "sends": 2,
+      "delivered": 2,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    },
+    "xtd": {
+      "targets": 1,
+      "sends": 1,
+      "delivered": 0,
+      "replies": 0,
+      "quickstart": 0,
+      "mcpSessions": 0,
+      "paidCalls": 0,
+      "jobsOpened": 0,
+      "optouts": 0
+    }
+  },
+  "total": {
+    "targets": 47,
+    "sends": 47,
+    "delivered": 42,
+    "replies": 21,
+    "quickstart": 0,
+    "mcpSessions": 0,
+    "paidCalls": 0,
+    "jobsOpened": 0,
+    "optouts": 0
+  }
+}

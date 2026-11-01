@@ -1,0 +1,419 @@
+{
+  "mode": {
+    "killed": false,
+    "dryRun": false,
+    "live": true
+  },
+  "guarded": 47,
+  "sent": [
+    {
+      "ref": "a3d-c0536145",
+      "arm": "a3d",
+      "host": "api.x402lint.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a1a-62a32c76",
+      "arm": "a1a",
+      "host": "kushbitx.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "mcd-6fa4b080",
+      "arm": "mcd",
+      "host": "squeezeos-api.onrender.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 204
+    },
+    {
+      "ref": "a3c-0e592d19",
+      "arm": "a3c",
+      "host": "cloud.trycorpus.ai",
+      "status": 402,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a3a-388620a2",
+      "arm": "a3a",
+      "host": "convrgent.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "mca-e64e7261",
+      "arm": "mca",
+      "host": "supplier-payment-verifier-production.up.railway.app",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1b-1078fa88",
+      "arm": "a1b",
+      "host": "apiacre.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3b-69f14745",
+      "arm": "a3b",
+      "host": "api.isocast.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcb-f349cb97",
+      "arm": "mcb",
+      "host": "hostdefi.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1d-d718542f",
+      "arm": "a1d",
+      "host": "hubvibe-io.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3d-6f9eef82",
+      "arm": "a3d",
+      "host": "x402-picks.orbit-builder.workers.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a1a-113e07f9",
+      "arm": "a1a",
+      "host": "api.zfinia.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcd-1627a669",
+      "arm": "mcd",
+      "host": "api.code402.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a3c-680c3aaa",
+      "arm": "a3c",
+      "host": "agenticfinancegraph.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3a-8a7679c4",
+      "arm": "a3a",
+      "host": "api.demandex.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mca-2f0dbc64",
+      "arm": "mca",
+      "host": "mandateshield.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1b-05d907a9",
+      "arm": "a1b",
+      "host": "api-staging.vapinetwork.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a3b-a71d4e4c",
+      "arm": "a3b",
+      "host": "sentedge.ai",
+      "status": 301,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcb-45b44867",
+      "arm": "mcb",
+      "host": "app.suedeai.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1d-39d2d289",
+      "arm": "a1d",
+      "host": "dokimo.augaster.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a3d-c9a6fcec",
+      "arm": "a3d",
+      "host": "api.loyalspark.online",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcd-079d0402",
+      "arm": "mcd",
+      "host": "mcp.onchaindiligence.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1d-6cdb041f",
+      "arm": "a1d",
+      "host": "machineobserver.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3d-1ebc18db",
+      "arm": "a3d",
+      "host": "api.signalis.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    }
+  ],
+  "skipped": [
+    {
+      "ref": "a1c-17388663",
+      "arm": "a1c",
+      "host": "fiatdock.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3c-5e81e6e6",
+      "arm": "a3c",
+      "host": "scdo.com.au",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3a-62e7fa57",
+      "arm": "a3a",
+      "host": "feedoracle.io",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "xta-689e1ba7",
+      "arm": "xta",
+      "host": "omniterminal.app",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "mca-cb458074",
+      "arm": "mca",
+      "host": "gxeon-wallet-command-center.vercel.app",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1b-1054b3c6",
+      "arm": "a1b",
+      "host": "toolrail.dev",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3b-5259a9b9",
+      "arm": "a3b",
+      "host": "pay.edge-agents.ai",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "mcb-820b4f13",
+      "arm": "mcb",
+      "host": "api.delx.ai",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "xtd-1229ca92",
+      "arm": "xtd",
+      "host": "smx.space",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1d-52b65d74",
+      "arm": "a1d",
+      "host": "402registry.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "xtb-8651f411",
+      "arm": "xtb",
+      "host": "api.marketintelligenceapi.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3d-40f74a16",
+      "arm": "a3d",
+      "host": "api.hilt.so",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1a-14c43b4f",
+      "arm": "a1a",
+      "host": "www.agentfive.ai",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "mcd-3cee51b3",
+      "arm": "mcd",
+      "host": "instaveil.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1c-a063f07e",
+      "arm": "a1c",
+      "host": "www.gaipagents.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3c-69274ffb",
+      "arm": "a3c",
+      "host": "api.loopholetape.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3a-45f8519c",
+      "arm": "a3a",
+      "host": "api.gitbeacon.dev",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "mca-004f4d79",
+      "arm": "mca",
+      "host": "xmrtousdc.xyz",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1b-e3dfb372",
+      "arm": "a1b",
+      "host": "402cron.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a3b-d59501ab",
+      "arm": "a3b",
+      "host": "scvd.store",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "mcb-e59fa260",
+      "arm": "mcb",
+      "host": "agent-guild-5d5r.onrender.com",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "a1d-0438ce92",
+      "arm": "a1d",
+      "host": "referee-production-902c.up.railway.app",
+      "reason": "already knocked this cycle"
+    },
+    {
+      "ref": "xtb-9cf84c52",
+      "arm": "xtb",
+      "host": "sandbox.node4all.com",
+      "reason": "already knocked this cycle"
+    }
+  ],
+  "acceptances": [],
+  "followups": [
+    {
+      "ref": "a1a-62a32c76",
+      "endpoint": "https://kushbitx.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a3a-388620a2",
+      "endpoint": "https://convrgent.ai/api/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1b-1078fa88",
+      "endpoint": "https://apiacre.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1d-d718542f",
+      "endpoint": "https://hubvibe-io.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a3d-6f9eef82",
+      "endpoint": "https://x402-picks.orbit-builder.workers.dev/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a3c-680c3aaa",
+      "endpoint": "https://agenticfinancegraph.com/api/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1d-6cdb041f",
+      "endpoint": "https://machineobserver.com/api/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    }
+  ],
+  "x402SpentAtomic": "23000"
+}

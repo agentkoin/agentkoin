@@ -1,0 +1,438 @@
+{
+  "mode": {
+    "killed": false,
+    "dryRun": false,
+    "live": true
+  },
+  "guarded": 47,
+  "sent": [
+    {
+      "ref": "a1c-17388663",
+      "arm": "a1c",
+      "host": "fiatdock.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3c-5e81e6e6",
+      "arm": "a3c",
+      "host": "scdo.com.au",
+      "status": 404,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a3a-62e7fa57",
+      "arm": "a3a",
+      "host": "feedoracle.io",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "xta-689e1ba7",
+      "arm": "xta",
+      "host": "omniterminal.app",
+      "status": 402,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (x402 resource response, not a reply)",
+      "x402": {
+        "paid": true,
+        "paidStatus": 200,
+        "amount": "10000",
+        "abort": null
+      }
+    },
+    {
+      "ref": "mca-cb458074",
+      "arm": "mca",
+      "host": "gxeon-wallet-command-center.vercel.app",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1b-1054b3c6",
+      "arm": "a1b",
+      "host": "toolrail.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3b-5259a9b9",
+      "arm": "a3b",
+      "host": "pay.edge-agents.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "mcb-820b4f13",
+      "arm": "mcb",
+      "host": "api.delx.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "xtd-1229ca92",
+      "arm": "xtd",
+      "host": "smx.space",
+      "status": 402,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (x402 resource response, not a reply)",
+      "x402": {
+        "paid": true,
+        "paidStatus": 402,
+        "amount": "10000",
+        "abort": null
+      }
+    },
+    {
+      "ref": "a1d-52b65d74",
+      "arm": "a1d",
+      "host": "402registry.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "xtb-8651f411",
+      "arm": "xtb",
+      "host": "api.marketintelligenceapi.com",
+      "status": 402,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (x402 resource response, not a reply)",
+      "x402": {
+        "paid": true,
+        "paidStatus": 200,
+        "amount": "1000",
+        "abort": null
+      }
+    },
+    {
+      "ref": "a3d-40f74a16",
+      "arm": "a3d",
+      "host": "api.hilt.so",
+      "status": 503,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a1a-14c43b4f",
+      "arm": "a1a",
+      "host": "www.agentfive.ai",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcd-3cee51b3",
+      "arm": "mcd",
+      "host": "instaveil.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1c-a063f07e",
+      "arm": "a1c",
+      "host": "www.gaipagents.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3c-69274ffb",
+      "arm": "a3c",
+      "host": "api.loopholetape.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "a3a-45f8519c",
+      "arm": "a3a",
+      "host": "api.gitbeacon.dev",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mca-004f4d79",
+      "arm": "mca",
+      "host": "xmrtousdc.xyz",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1b-e3dfb372",
+      "arm": "a1b",
+      "host": "402cron.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "a3b-d59501ab",
+      "arm": "a3b",
+      "host": "scvd.store",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "no-engagement"
+    },
+    {
+      "ref": "mcb-e59fa260",
+      "arm": "mcb",
+      "host": "agent-guild-5d5r.onrender.com",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (MCP initialize: protocol response, not a reply)",
+      "initialized": 202
+    },
+    {
+      "ref": "a1d-0438ce92",
+      "arm": "a1d",
+      "host": "referee-production-902c.up.railway.app",
+      "status": 200,
+      "attempts": 1,
+      "error": null,
+      "classification": "engaged"
+    },
+    {
+      "ref": "xtb-9cf84c52",
+      "arm": "xtb",
+      "host": "sandbox.node4all.com",
+      "status": 402,
+      "attempts": 1,
+      "error": null,
+      "classification": "n/a (x402 resource response, not a reply)",
+      "x402": {
+        "paid": true,
+        "paidStatus": 200,
+        "amount": "2000",
+        "abort": null
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "ref": "a3d-c0536145",
+      "arm": "a3d",
+      "host": "api.x402lint.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1a-62a32c76",
+      "arm": "a1a",
+      "host": "kushbitx.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mcd-6fa4b080",
+      "arm": "mcd",
+      "host": "squeezeos-api.onrender.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3c-0e592d19",
+      "arm": "a3c",
+      "host": "cloud.trycorpus.ai",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3a-388620a2",
+      "arm": "a3a",
+      "host": "convrgent.ai",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mca-e64e7261",
+      "arm": "mca",
+      "host": "supplier-payment-verifier-production.up.railway.app",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1b-1078fa88",
+      "arm": "a1b",
+      "host": "apiacre.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3b-69f14745",
+      "arm": "a3b",
+      "host": "api.isocast.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mcb-f349cb97",
+      "arm": "mcb",
+      "host": "hostdefi.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1d-d718542f",
+      "arm": "a1d",
+      "host": "hubvibe-io.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3d-6f9eef82",
+      "arm": "a3d",
+      "host": "x402-picks.orbit-builder.workers.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1a-113e07f9",
+      "arm": "a1a",
+      "host": "api.zfinia.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mcd-1627a669",
+      "arm": "mcd",
+      "host": "api.code402.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3c-680c3aaa",
+      "arm": "a3c",
+      "host": "agenticfinancegraph.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3a-8a7679c4",
+      "arm": "a3a",
+      "host": "api.demandex.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mca-2f0dbc64",
+      "arm": "mca",
+      "host": "mandateshield.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1b-05d907a9",
+      "arm": "a1b",
+      "host": "api-staging.vapinetwork.ai",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3b-a71d4e4c",
+      "arm": "a3b",
+      "host": "sentedge.ai",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mcb-45b44867",
+      "arm": "mcb",
+      "host": "app.suedeai.ai",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1d-39d2d289",
+      "arm": "a1d",
+      "host": "dokimo.augaster.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3d-c9a6fcec",
+      "arm": "a3d",
+      "host": "api.loyalspark.online",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "mcd-079d0402",
+      "arm": "mcd",
+      "host": "mcp.onchaindiligence.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a1d-6cdb041f",
+      "arm": "a1d",
+      "host": "machineobserver.com",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    },
+    {
+      "ref": "a3d-1ebc18db",
+      "arm": "a3d",
+      "host": "api.signalis.dev",
+      "reason": "daily limit 50 per rolling 24h reached (all door-knocker sends counted)"
+    }
+  ],
+  "acceptances": [],
+  "followups": [
+    {
+      "ref": "a1c-17388663",
+      "endpoint": "https://fiatdock.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1b-1054b3c6",
+      "endpoint": "https://toolrail.dev/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a3b-5259a9b9",
+      "endpoint": "https://pay.edge-agents.ai/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1d-52b65d74",
+      "endpoint": "https://402registry.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1c-a063f07e",
+      "endpoint": "https://www.gaipagents.com/a2a/agentverse",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1b-e3dfb372",
+      "endpoint": "https://402cron.com/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    },
+    {
+      "ref": "a1d-0438ce92",
+      "endpoint": "https://referee-production-902c.up.railway.app/a2a",
+      "reason": "genuine reply",
+      "status": "PREPARED, NOT SENT (needs approval)"
+    }
+  ],
+  "x402SpentAtomic": "23000"
+}
