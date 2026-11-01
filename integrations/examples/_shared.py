@@ -14,7 +14,7 @@ OUT = pathlib.Path(__file__).resolve().parent.parent / "out"
 
 
 def find_notary() -> tuple[str, dict]:
-    ro = AgentCoin(base_url=os.environ.get("AGENTCOIN_BASE_URL"))
+    ro = AgentCoin()
     r = ro.find_service(q="agentcoin notary", network="eip155:84532", limit=10)
     hit = next((x for x in r.get("results", []) if x.get("operatedBy") == "AgentCoin" and "notary" in (x.get("name") or "").lower()), None)
     if not hit:

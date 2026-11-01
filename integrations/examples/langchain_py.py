@@ -8,7 +8,7 @@ from langchain_agentcoin import agentcoin_tools
 
 NAME = "langchain-py"
 sid, _ = find_notary()
-ro = {t.name: t for t in agentcoin_tools(AgentCoin(base_url=os.environ.get("AGENTCOIN_BASE_URL")), read_only=True)}
+ro = {t.name: t for t in agentcoin_tools(AgentCoin(), read_only=True)}
 found = json.loads(ro["find_service"].invoke({"id": sid}))
 if DRY_RUN:
     record(NAME, {"dryRun": True, "serviceId": sid, "name": found["name"]}); sys.exit(0)

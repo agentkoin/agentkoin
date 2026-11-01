@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { escrowHint, withEscrowHint, escrowHintMiddleware, EXTENSION_KEY, BASE_SEPOLIA_ESCROW } from "../index.mjs";
+import { escrowHint, withEscrowHint, escrowHintMiddleware, EXTENSION_KEY, BASE_SEPOLIA_ESCROW, DEFAULT_AGENTCOIN_URL } from "../index.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, "../../..");
@@ -51,6 +51,11 @@ test("middleware: only 402 PaymentRequired bodies are extended", () => {
   assert.deepEqual(b.sent[0], { ok: 1 });
   const c = mk(402); c.res.json({ error: "x" });
   assert.deepEqual(c.sent[0], { error: "x" });
+});
+
+test("default service URL equals @agentcoin/core DEFAULT_AGENTCOIN_URL", async () => {
+  const core = await import("../../core-ts/src/constants.ts");
+  assert.equal(DEFAULT_AGENTCOIN_URL, core.DEFAULT_AGENTCOIN_URL);
 });
 
 test("constants match deployments/base-sepolia.json; Python helper emits identical JSON", () => {

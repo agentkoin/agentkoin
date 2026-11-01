@@ -1,12 +1,20 @@
 // Deployment constants for the AgentCoin v0.5 router on Base Sepolia (chainId 84532).
 // Source: docs/QUICKSTART-AGENTS.md and deployments/base-sepolia.json in the AgentCoin repo.
+/** Default AgentCoin service URL (Base Sepolia testnet router). The only place the URL is defined in TS; override with AGENTCOIN_URL. */
+export const DEFAULT_AGENTCOIN_URL = "https://agentcoin.143-244-167-51.sslip.io";
+
+/** Service URL: AGENTCOIN_URL, else legacy AGENTCOIN_BASE_URL, else DEFAULT_AGENTCOIN_URL. Trailing slashes removed. */
+export function agentcoinUrl(env: Record<string, string | undefined> | undefined = (globalThis as any).process?.env): string {
+  return (env?.AGENTCOIN_URL || env?.AGENTCOIN_BASE_URL || DEFAULT_AGENTCOIN_URL).replace(/\/+$/, "");
+}
+
 export const BASE_SEPOLIA = {
   chainId: 84532,
   caip2: "eip155:84532",
   x402NetworkV1: "base-sepolia",
   rpcUrl: "https://sepolia.base.org",
   explorer: "https://sepolia.basescan.org",
-  routerUrl: "https://agentcoin.143-244-167-51.sslip.io",
+  routerUrl: DEFAULT_AGENTCOIN_URL,
   usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
   usdcEip712: { name: "USDC", version: "2" },
   escrow: "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",

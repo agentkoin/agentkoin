@@ -6,7 +6,7 @@ import { DRY_RUN, findNotary, payingClient, notaryBody, record, assertOutcome } 
 const NAME = "vercel-ai";
 const opts = { toolCallId: "example", messages: [] } as any;
 const { serviceId } = await findNotary();
-const ro: any = agentcoinTools(new AgentCoin({ baseUrl: process.env.AGENTCOIN_BASE_URL }), { readOnly: true });
+const ro: any = agentcoinTools(new AgentCoin(), { readOnly: true });
 const found = await ro.find_service.execute({ id: serviceId }, opts);
 if (DRY_RUN) { record(NAME, { dryRun: true, serviceId, name: found.name, price: found.skills?.[0]?.price }); process.exit(0); }
 const tools: any = agentcoinTools(payingClient(serviceId));

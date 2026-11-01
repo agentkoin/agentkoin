@@ -7,7 +7,7 @@ export const DRY_RUN = process.env.AGENTCOIN_DRY_RUN === "1" || !process.env.AGE
 
 /** Finds the AgentCoin-operated notary on eip155:84532 with a read-only client. Refuses anything not operatedBy AgentCoin. */
 export async function findNotary(): Promise<{ serviceId: string; listing: any }> {
-  const ro = new AgentCoin({ baseUrl: process.env.AGENTCOIN_BASE_URL });
+  const ro = new AgentCoin();
   const r = await ro.findService({ q: "agentcoin notary", network: "eip155:84532", limit: 10 });
   const hit = (r.results ?? []).find((x: any) => x.operatedBy === "AgentCoin" && /notary/i.test(x.name ?? ""));
   if (!hit) throw new Error("AgentCoin notary not found in the index");

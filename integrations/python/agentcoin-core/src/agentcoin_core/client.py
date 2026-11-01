@@ -15,7 +15,7 @@ from eth_utils import keccak, to_checksum_address
 
 from .canonical import keccak_jcs, verify_eip191_document
 from .chain import Chain, Web3Chain
-from .constants import BASE_SEPOLIA, DEFAULT_MAX_PAYMENT, ESCROW_STATES, GET_JOB_FIELDS, GET_JOB_OUTPUT, MAINNET_CHAIN_IDS
+from .constants import agentcoin_url, BASE_SEPOLIA, DEFAULT_MAX_PAYMENT, ESCROW_STATES, GET_JOB_FIELDS, GET_JOB_OUTPUT, MAINNET_CHAIN_IDS
 from .errors import AgentCoinError
 from .x402 import escrow_payment_header, parse402, read_payment_response, sign_exact_payment
 
@@ -79,7 +79,7 @@ class AgentCoin:
             raise AgentCoinError("bad_chain", f"no USDC address known for chainId {chain_id}; pass usdc")
         self.chain_id = chain_id
         self.caip2 = f"eip155:{chain_id}"
-        self.base_url = (base_url or BASE_SEPOLIA["router_url"]).rstrip("/")
+        self.base_url = (base_url or agentcoin_url()).rstrip("/")
         self.account = account or (Account.from_key(private_key) if private_key else None)
         self.max_payment = int(max_payment)
         self.allowed_service_ids = set(allowed_service_ids) if allowed_service_ids else None

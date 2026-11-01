@@ -162,3 +162,13 @@ test("waitForVerdict keeps polling after a failed order read", async () => {
   assert.equal(o.verdict, "complete");
   assert.equal(n, 2);
 });
+
+test("service URL: DEFAULT_AGENTCOIN_URL, AGENTCOIN_URL override, legacy AGENTCOIN_BASE_URL", async () => {
+  const { DEFAULT_AGENTCOIN_URL, agentcoinUrl } = await import("../src/index.ts");
+  assert.equal(BASE_SEPOLIA.routerUrl, DEFAULT_AGENTCOIN_URL);
+  assert.equal(agentcoinUrl({}), DEFAULT_AGENTCOIN_URL);
+  assert.equal(agentcoinUrl({ AGENTCOIN_URL: "https://svc.example/", AGENTCOIN_BASE_URL: "https://old.example" }), "https://svc.example");
+  assert.equal(agentcoinUrl({ AGENTCOIN_BASE_URL: "https://old.example" }), "https://old.example");
+  assert.equal(fromEnv({}, { AGENTCOIN_URL: "https://svc.example" }).baseUrl, "https://svc.example");
+  assert.equal(fromEnv({}, {}).baseUrl, DEFAULT_AGENTCOIN_URL);
+});

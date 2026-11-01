@@ -5,7 +5,7 @@ import { DRY_RUN, findNotary, payingClient, notaryBody, record, assertOutcome, p
 
 const NAME = "langchain-js";
 const { serviceId } = await findNotary();
-const ro = Object.fromEntries(agentcoinTools(new AgentCoin({ baseUrl: process.env.AGENTCOIN_BASE_URL }), { readOnly: true }).map((t) => [t.name, t]));
+const ro = Object.fromEntries(agentcoinTools(new AgentCoin(), { readOnly: true }).map((t) => [t.name, t]));
 const found = parse(await ro.find_service.invoke({ id: serviceId }));
 if (DRY_RUN) { record(NAME, { dryRun: true, serviceId, name: found.name }); process.exit(0); }
 const t = Object.fromEntries(agentcoinTools(payingClient(serviceId)).map((x) => [x.name, x]));

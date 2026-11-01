@@ -6,7 +6,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import { BASE_SEPOLIA, MAINNET_CHAIN_IDS, DEFAULT_MAX_PAYMENT, ESCROW_ABI, ESCROW_STATES, type EscrowState } from "./constants.ts";
+import { agentcoinUrl, BASE_SEPOLIA, MAINNET_CHAIN_IDS, DEFAULT_MAX_PAYMENT, ESCROW_ABI, ESCROW_STATES, type EscrowState } from "./constants.ts";
 import { AgentCoinError } from "./errors.ts";
 import { keccakJcs, verifyEip191Document } from "./canonical.ts";
 import { parse402, signExactPayment, readPaymentResponse, escrowPaymentHeader, type PaymentRequirement } from "./x402.ts";
@@ -93,7 +93,7 @@ export class AgentCoin {
     assertChainAllowed(this.chainId, o.allowMainnet ?? false);
     if (this.chainId !== BASE_SEPOLIA.chainId && !o.usdc) throw new AgentCoinError("bad_chain", `no USDC address known for chainId ${this.chainId}; pass usdc`);
     this.caip2 = `eip155:${this.chainId}`;
-    this.baseUrl = (o.baseUrl ?? BASE_SEPOLIA.routerUrl).replace(/\/+$/, "");
+    this.baseUrl = (o.baseUrl ?? agentcoinUrl()).replace(/\/+$/, "");
     this.account = typeof o.account === "string" ? privateKeyToAccount(o.account) : (o.account ?? null);
     this.maxPayment = big(o.maxPayment ?? DEFAULT_MAX_PAYMENT);
     this.allowedServiceIds = o.allowedServiceIds ? new Set(o.allowedServiceIds) : null;

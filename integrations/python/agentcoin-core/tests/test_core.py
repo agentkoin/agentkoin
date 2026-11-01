@@ -151,3 +151,12 @@ def test_wait_for_verdict_survives_a_timed_out_poll():
     c.get_order = flaky
     assert c.wait_for_verdict("ord_x", timeout=5, interval=0)["verdict"] == "complete"
     assert calls["n"] == 2
+
+
+def test_service_url_default_and_env_override():
+    from agentcoin_core import BASE_SEPOLIA, DEFAULT_AGENTCOIN_URL, agentcoin_url, from_env
+    assert BASE_SEPOLIA["router_url"] == DEFAULT_AGENTCOIN_URL == agentcoin_url({})
+    assert agentcoin_url({"AGENTCOIN_URL": "https://svc.example/", "AGENTCOIN_BASE_URL": "https://old.example"}) == "https://svc.example"
+    assert agentcoin_url({"AGENTCOIN_BASE_URL": "https://old.example"}) == "https://old.example"
+    assert from_env({"AGENTCOIN_URL": "https://svc.example"}).base_url == "https://svc.example"
+    assert from_env({}).base_url == DEFAULT_AGENTCOIN_URL

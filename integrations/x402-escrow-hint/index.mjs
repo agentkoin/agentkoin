@@ -6,10 +6,14 @@
 export const EXTENSION_KEY = "agentcoin-escrow";
 export const HINT_VERSION = "agentcoin-escrow-hint/v1";
 
+/** Default service URL; must equal DEFAULT_AGENTCOIN_URL in @agentcoin/core (kept local: zero dependencies). Override with AGENTCOIN_URL. */
+export const DEFAULT_AGENTCOIN_URL = "https://agentcoin.143-244-167-51.sslip.io";
+const env = globalThis.process?.env ?? {};
+
 export const BASE_SEPOLIA_ESCROW = Object.freeze({
   network: "eip155:84532",
   chainId: 84532,
-  routerUrl: "https://agentcoin.143-244-167-51.sslip.io",
+  routerUrl: (env.AGENTCOIN_URL || env.AGENTCOIN_BASE_URL || DEFAULT_AGENTCOIN_URL).replace(/\/+$/, ""),
   escrowContract: "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
   evaluatorRegistry: "0x30576DE005df028D1947C56dEcc85a2a5612036a",
   token: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",

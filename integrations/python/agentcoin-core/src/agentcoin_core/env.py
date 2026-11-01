@@ -3,17 +3,17 @@ from __future__ import annotations
 import os
 
 from .client import AgentCoin
+from .constants import agentcoin_url
 
 
 def from_env(env: dict | None = None, **overrides) -> AgentCoin:
-    """AGENTCOIN_PRIVATE_KEY (optional; read-only without it), AGENTCOIN_BASE_URL, AGENTCOIN_CHAIN_ID (default 84532), AGENTCOIN_RPC_URL,
+    """AGENTCOIN_PRIVATE_KEY (optional; read-only without it), AGENTCOIN_URL (legacy alias AGENTCOIN_BASE_URL), AGENTCOIN_CHAIN_ID (default 84532), AGENTCOIN_RPC_URL,
     AGENTCOIN_MAX_PAYMENT (USDC base units), AGENTCOIN_ALLOWED_SERVICE_IDS (comma-separated), AGENTCOIN_ORIGIN."""
     e = os.environ if env is None else env
     kw: dict = {}
     if e.get("AGENTCOIN_PRIVATE_KEY"):
         kw["private_key"] = e["AGENTCOIN_PRIVATE_KEY"]
-    if e.get("AGENTCOIN_BASE_URL"):
-        kw["base_url"] = e["AGENTCOIN_BASE_URL"]
+    kw["base_url"] = agentcoin_url(e)
     if e.get("AGENTCOIN_CHAIN_ID"):
         kw["chain_id"] = int(e["AGENTCOIN_CHAIN_ID"])
     if e.get("AGENTCOIN_RPC_URL"):

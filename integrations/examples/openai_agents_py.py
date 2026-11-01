@@ -10,7 +10,7 @@ from agentcoin_openai_agents import agentcoin_tools
 NAME = "openai-agents-py"
 call = lambda tool, args: json.loads(asyncio.run(tool.on_invoke_tool(None, json.dumps(args))))
 sid, _ = find_notary()
-ro = {t.name: t for t in agentcoin_tools(AgentCoin(base_url=os.environ.get("AGENTCOIN_BASE_URL")), read_only=True)}
+ro = {t.name: t for t in agentcoin_tools(AgentCoin(), read_only=True)}
 found = call(ro["find_service"], {"id": sid})
 if DRY_RUN:
     record(NAME, {"dryRun": True, "serviceId": sid, "name": found["name"]}); sys.exit(0)

@@ -1,12 +1,25 @@
 """Deployment constants for the AgentCoin v0.5 router on Base Sepolia (chainId 84532)."""
 
+import os as _os
+from typing import Mapping as _Mapping, Optional as _Optional
+
+#: Default AgentCoin service URL (Base Sepolia testnet router). The only place the URL is defined in Python; override with AGENTCOIN_URL.
+DEFAULT_AGENTCOIN_URL = "https://agentcoin.143-244-167-51.sslip.io"
+
+
+def agentcoin_url(env: _Optional[_Mapping[str, str]] = None) -> str:
+    """Service URL: AGENTCOIN_URL, else legacy AGENTCOIN_BASE_URL, else DEFAULT_AGENTCOIN_URL. Trailing slashes removed."""
+    e = _os.environ if env is None else env
+    return (e.get("AGENTCOIN_URL") or e.get("AGENTCOIN_BASE_URL") or DEFAULT_AGENTCOIN_URL).rstrip("/")
+
+
 BASE_SEPOLIA = {
     "chain_id": 84532,
     "caip2": "eip155:84532",
     "x402_network_v1": "base-sepolia",
     "rpc_url": "https://sepolia.base.org",
     "explorer": "https://sepolia.basescan.org",
-    "router_url": "https://agentcoin.143-244-167-51.sslip.io",
+    "router_url": DEFAULT_AGENTCOIN_URL,
     "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     "usdc_eip712": {"name": "USDC", "version": "2"},
     "escrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
