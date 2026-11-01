@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { contracts, wallet, send, read, publicClient, assertChain } from "../lib/chain.mjs";
+import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain } from "../lib/chain.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
@@ -32,7 +32,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.2";
+export const VERSION = "0.5.3";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -61,6 +61,15 @@ export const CONFIG = {
   doNotContact: env.DO_NOT_CONTACT_FILE ?? path.join(AGENT_DIR, "doorknock", "do-not-contact.json"),
   submitPerIpPerHour: num("ROUTER_SUBMIT_PER_IP_PER_HOUR", 20),
   maxBody: 16_384,
+  // idempotent retry of the notary's job writes (submit, verdict): lib/txretry.mjs
+  txRetry: {
+    maxAttempts: num("TX_RETRY_MAX_ATTEMPTS", 5),
+    baseDelayMs: num("TX_RETRY_BASE_MS", 1000),
+    maxDelayMs: num("TX_RETRY_MAX_DELAY_MS", 15_000),
+    maxTotalMs: num("TX_RETRY_MAX_TOTAL_MS", 90_000),
+    receiptTimeoutMs: num("TX_RETRY_RECEIPT_TIMEOUT_MS", 30_000),
+    deadlineMarginS: num("TX_RETRY_DEADLINE_MARGIN_S", 30),
+  },
 };
 
 const SPEC_TEXT = "agentcoin-notary/v1: JSON receipt {v, digest, note, jobId, client, settleTx, notarizedAt, chainId}; deliverableHash = keccak256(RFC8785(receipt))";
@@ -83,6 +92,8 @@ function wallets() {
   }
   return W;
 }
+// job-lifecycle writes (submit, verdict) go through the idempotent retry in lib/txretry.mjs
+const txWrite = (w, c, fn, args, opts) => sendIdempotent(w, c, fn, args, { ...opts, policy: CONFIG.txRetry });
 const queues = new Map();
 function serial(name, fn) {
   const prev = queues.get(name) ?? Promise.resolve();
@@ -108,7 +119,8 @@ class JobStore {
     this.flush();
   }
   pending() {
-    return Object.entries(this.jobs).filter(([, j]) => !["settled", "failed"].includes(j.status));
+    // a failed job whose submit tx was broadcast but unconfirmed stays watched: tick() re-adopts it if it landed
+    return Object.entries(this.jobs).filter(([, j]) => !["settled", "failed"].includes(j.status) || (j.status === "failed" && j.submitTxInFlight));
   }
   flush() {
     mkdirSync(path.dirname(this.file), { recursive: true });
@@ -452,7 +464,7 @@ export function createApp(opts = {}) {
     if (j.amount < cfg.price) return { isValid: false, invalidReason: "job amount < price" };
     if (j.specHash !== SPEC_HASH) return { isValid: false, invalidReason: "specHash mismatch" };
     if (jobs.get(jobId)) return { isValid: false, invalidReason: "job already redeemed" };
-    return { isValid: true, payer: getAddress(j.client), jobId: BigInt(jobId), blockNumber: rcpt.blockNumber, transaction: txHash };
+    return { isValid: true, payer: getAddress(j.client), jobId: BigInt(jobId), blockNumber: rcpt.blockNumber, transaction: txHash, deadline: Number(j.deadline) };
   }
 
   async function deliver(input, s, reservation) {
@@ -462,7 +474,25 @@ export function createApp(opts = {}) {
     const deliverableHash = receiptHash(receipt);
     const sig = wallets().operatorKey ? (await signEip191(receipt, wallets().operatorKey)).signature : null;
     jobs.put(s.jobId, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now() });
-    const sub = await serial("provider", () => send(wallets().provider, c.escrow, "submit", [s.jobId, deliverableHash]));
+    const deadline = s.deadline ?? Number(blk.timestamp) + CONFIG.deadlineSeconds;
+    let sub;
+    try {
+      sub = await serial("provider", () =>
+        txWrite(wallets().provider, c.escrow, "submit", [s.jobId, deliverableHash], {
+          label: `submit job ${s.jobId}`,
+          deadline,
+          isDone: async () => {
+            const j = await read(c.escrow, "getJob", [s.jobId]);
+            const st = STATES[j.state];
+            return { done: st !== "Funded", state: st, ours: st !== "Funded" && j.deliverableHash === deliverableHash };
+          },
+        }),
+      );
+    } catch (e) {
+      if (e?.hash) e.submitTxInFlight = e.hash;
+      throw e;
+    }
+    if (sub.skipped && !sub.ours) throw new Error(`submit skipped: job is ${sub.state} on chain with a different deliverable`);
     caps.spend(sub.costWei, reservation);
     stats.inc("jobsSubmitted");
     if (reservation) reservations.set(s.jobId.toString(), reservation);
@@ -501,6 +531,13 @@ export function createApp(opts = {}) {
           }
           continue;
         }
+        if (j.status === "failed") {
+          if (st === "Submitted" && onchain.deliverableHash === j.deliverableHash) {
+            console.log(JSON.stringify({ t: new Date().toISOString(), evt: "submit-landed-after-failure", jobId: String(id), submitTx: j.submitTxInFlight }));
+            jobs.put(id, { status: "submitted", submitTx: j.submitTxInFlight, submitTxInFlight: null, error: null });
+          } else if (st !== "Funded" || now >= Number(onchain.deadline)) jobs.put(id, { submitTxInFlight: null });
+          continue;
+        }
         if (st === "Submitted" && j.status === "submitted") {
           if (onchain.deliverableHash !== j.deliverableHash) {
             jobs.put(id, { status: "failed", error: "on-chain deliverableHash differs from stored receipt hash" });
@@ -510,9 +547,19 @@ export function createApp(opts = {}) {
             lastTickError = "background gas budget (2x daily cap) exhausted; verdict deferred";
             continue;
           }
-          const v = await serial("evaluator", () => send(wallets().evaluator, c.escrow, "verdict", [BigInt(id), 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))]));
+          const ecfgV = await read(c.escrow, "config", [onchain.configVersion]).catch(() => null);
+          const v = await serial("evaluator", () =>
+            txWrite(wallets().evaluator, c.escrow, "verdict", [BigInt(id), 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))], {
+              label: `verdict job ${id}`,
+              deadline: ecfgV ? Number(onchain.submittedAt) + Number(ecfgV.evalWindow) : undefined,
+              isDone: async () => {
+                const st = STATES[(await read(c.escrow, "getJob", [BigInt(id)])).state];
+                return { done: st !== "Submitted", state: st, ours: ["Completed", "Rejected", "Partial", "Settled", "Disputed"].includes(st) };
+              },
+            }),
+          );
           caps.spend(v.costWei, reservations.get(String(id)));
-          stats.inc("verdicts");
+          if (!v.skipped) stats.inc("verdicts");
           jobs.put(id, { status: "verdict", verdictTx: v.hash });
           continue;
         }
@@ -851,7 +898,7 @@ export function createApp(opts = {}) {
             const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
             return json(res, 200, { ...out, agentcoin: await notaryFooter(out.jobId, out.receipt, out.receiptSignature) }, { "PAYMENT-RESPONSE": b64(pr) });
           } catch (e) {
-            jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200) });
+            jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200), ...(e?.submitTxInFlight ? { submitTxInFlight: e.submitTxInFlight } : {}) });
             return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });
           } finally {
             stats.flush();

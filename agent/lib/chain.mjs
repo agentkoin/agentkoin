@@ -1,4 +1,5 @@
-import { createPublicClient, createWalletClient, http, defineChain, parseEventLogs } from "viem";
+import { createPublicClient, createWalletClient, http, defineChain, parseEventLogs, encodeFunctionData, keccak256 } from "viem";
+import { retryTx } from "./txretry.mjs";
 import { baseSepolia } from "viem/chains";
 import { privateKeyToAccount, nonceManager } from "viem/accounts";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -72,6 +73,63 @@ export async function send(w, c, functionName, args = []) {
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`${functionName} reverted: ${hash}`);
   return { hash, receipt, costWei: txCostWei(receipt) };
+}
+
+/**
+ * Idempotent variant of send() for job-lifecycle writes (see lib/txretry.mjs): signs once, retries only transient
+ * errors, re-reads the job via opts.isDone() before every retry, never re-signs a tx that was broadcast (a dropped
+ * one is rebroadcast byte-identical: same nonce, same hash). Returns {hash, receipt, costWei, skipped, ours, attempts}.
+ */
+export async function sendIdempotent(w, c, functionName, args = [], opts = {}) {
+  const ops = {
+    isDone: opts.isDone ?? (async () => ({ done: false })),
+    async prepare() {
+      let request;
+      for (let i = 0; ; i++) {
+        try {
+          ({ request } = await publicClient.simulateContract({ ...c, functionName, args, account: w.account, ...(await feeOverrides()) }));
+          break;
+        } catch (e) {
+          if (isLoopback(RPC_URL) || i >= 3) throw e;
+          await new Promise((r) => setTimeout(r, 2500));
+        }
+      }
+      const data = encodeFunctionData({ abi: c.abi, functionName, args });
+      const { maxFeePerGas, maxPriorityFeePerGas, gas } = request;
+      const prepared = await w.prepareTransactionRequest({ account: w.account, chain: w.chain, to: c.address, data, value: 0n, ...(gas ? { gas } : {}), ...(maxFeePerGas ? { maxFeePerGas, maxPriorityFeePerGas } : {}) });
+      const raw = await w.signTransaction(prepared);
+      return { raw, hash: keccak256(raw), nonce: prepared.nonce };
+    },
+    broadcast: (raw) => w.sendRawTransaction({ serializedTransaction: raw }),
+    async receipt(hash, timeoutMs) {
+      if (!timeoutMs) {
+        try {
+          return await publicClient.getTransactionReceipt({ hash });
+        } catch (e) {
+          if (e?.name === "TransactionReceiptNotFoundError") return null;
+          throw e;
+        }
+      }
+      try {
+        return await publicClient.waitForTransactionReceipt({ hash, timeout: timeoutMs });
+      } catch (e) {
+        if (e?.name === "WaitForTransactionReceiptTimeoutError") return null;
+        throw e;
+      }
+    },
+    async known(hash) {
+      try {
+        return !!(await publicClient.getTransaction({ hash }));
+      } catch (e) {
+        if (e?.name === "TransactionNotFoundError") return false;
+        throw e;
+      }
+    },
+    resetNonce: () => w.account.nonceManager?.reset({ address: w.account.address, chainId: CHAIN_ID }),
+  };
+  const log = opts.log ?? ((ev) => console.log(JSON.stringify({ t: new Date().toISOString(), evt: "tx-attempt", fn: functionName, ...ev })));
+  const out = await retryTx(ops, { label: opts.label ?? functionName, deadline: opts.deadline, policy: opts.policy, log });
+  return { ...out, costWei: out.receipt ? txCostWei(out.receipt) : 0n };
 }
 
 /** Total fee paid by a tx: L2 execution (gasUsed * effectiveGasPrice) plus the OP-stack L1 data fee when reported. */
