@@ -120,3 +120,25 @@ test("v2 offers echoed back are not opt-outs and are stripped", () => {
   assert.equal(optOutSignal(200, echo), null);
   assert.equal(replyOwnText(echo), "");
 });
+
+test("v2 stats table: paid x402 200 counts as delivered; status.message / artifact replies count as replies", async () => {
+  const { buildTable: bt, isReply, isDelivered } = await import("../doorknock/v2/stats-table.mjs");
+  const sm = JSON.stringify({ jsonrpc: "2.0", id: "1", result: { kind: "task", status: { state: "completed", message: { kind: "message", role: "agent", parts: [{ kind: "text", text: "hi" }] } } } });
+  const art = JSON.stringify({ jsonrpc: "2.0", id: "1", result: { kind: "task", status: { state: "completed" }, artifacts: [{ parts: [{ kind: "text", text: "x" }] }] } });
+  const err = JSON.stringify({ jsonrpc: "2.0", id: "1", error: { code: -32602, message: "bad" } });
+  const log = [
+    { sent: true, ref: "xta-00000001", arm: "xta", status: 402, x402: { signed: true, paidStatus: 200 } },
+    { sent: true, ref: "xtb-00000002", arm: "xtb", status: 402, x402: { signed: true, paidStatus: 402 } },
+    { sent: true, ref: "a3a-00000003", arm: "a3a", status: 200, classification: "no-engagement", response: { text: sm } },
+    { sent: true, ref: "a3a-00000004", arm: "a3a", status: 200, classification: "no-engagement", response: { text: sm.slice(0, sm.length - 5) } },
+    { sent: true, ref: "a3b-00000005", arm: "a3b", status: 200, classification: "no-engagement", response: { text: art } },
+    { sent: true, ref: "a3b-00000006", arm: "a3b", status: 200, classification: "no-engagement", response: { text: err } },
+    { sent: true, ref: "mca-00000007", arm: "mca", status: 200, classification: "n/a", response: { text: sm } },
+    { sent: false, ref: "a3a-00000008", arm: "a3a" },
+  ];
+  assert.equal(isDelivered(log[0]), true); assert.equal(isDelivered(log[1]), false);
+  assert.deepEqual(log.map(isReply), [false, false, true, true, true, false, false, false]);
+  const t = bt({ targets: [], log });
+  assert.equal(t.total.sends, 7); assert.equal(t.total.delivered, 6); assert.equal(t.total.replies, 3);
+  assert.equal(t.rows.xta.delivered, 1); assert.equal(t.rows.xtb.delivered, 0); assert.equal(t.rows.a3a.replies, 2);
+});

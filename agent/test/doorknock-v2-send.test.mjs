@@ -108,3 +108,15 @@ test("v2 send order interleaves arms (a daily-limit cut is a balanced sample)", 
   assert.deepEqual(new Set(o.slice(0, 3).map((r) => r.arm)).size, 3);
   assert.deepEqual(S.sendOrder(rows, SEED).map((r) => r.ref), o.map((r) => r.ref));
 });
+
+test("v2 x402 cap carries across runs: priorX402Spent sums signed authorizations only", async () => {
+  const { priorX402Spent } = await import("../doorknock/v2/send.mjs");
+  const log = [
+    { kind: "knock", x402: { signed: true, accept: { amount: "10000" } } },
+    { kind: "knock", x402: { paid: false, reason: "first GET returned 200, not 402" } },
+    { kind: "knock", x402: { signed: true, accept: { amount: "3000" } } },
+    { kind: "knock" },
+  ];
+  assert.equal(priorX402Spent(log), 13000n);
+  assert.equal(priorX402Spent([]), 0n);
+});

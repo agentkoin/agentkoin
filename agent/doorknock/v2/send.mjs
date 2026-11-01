@@ -211,6 +211,8 @@ export async function runV2({ targets, jobs = [], logFile = path.join(OUT, "knoc
   return out;
 }
 
+/** Sum of x402 amounts already SIGNED in a log (signed counts as spent, settled or not). */
+export const priorX402Spent = (log) => log.reduce((a, e) => (e?.x402?.signed && /^\d+$/.test(String(e.x402.accept?.amount ?? "")) ? a + BigInt(e.x402.accept.amount) : a), 0n);
 export const sha256File = (f) => createHash("sha256").update(readFileSync(f)).digest("hex");
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -225,8 +227,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let payerKey = null;
   if (m.live) { process.env.AGENTCOIN_NETWORK ??= "base-sepolia"; const { roleKey } = await import("../../lib/config.mjs"); payerKey = roleKey("deployer"); }
   const logFile = path.join(OUT, m.live ? "knock-log.jsonl" : "knock-log.dry-run.jsonl");
-  const res = await runV2({ targets, jobs, logFile, priorLogs: [path.join(HERE, "..", "out", "knock-log.jsonl")], privateKey: operatorKey().privateKey, payerKey, base: process.env.AGENTCOIN_BASE_URL, seedHex: got });
+  // x402 total cap is per cycle across runs: carry forward every authorization already signed in the live log
+  const x402Spent = priorX402Spent(readLog(path.join(OUT, "knock-log.jsonl")));
+  const res = await runV2({ targets, jobs, logFile, priorLogs: [path.join(HERE, "..", "out", "knock-log.jsonl")], privateKey: operatorKey().privateKey, payerKey, base: process.env.AGENTCOIN_BASE_URL, seedHex: got, x402Spent });
   const brief = res.sent.map((e) => ({ ref: e.ref, arm: e.arm, host: e.host, status: e.status, attempts: e.attempts, error: e.error ?? null, classification: e.classification, ...(e.initialized ? { initialized: e.initialized.status } : {}), ...(e.x402 ? { x402: { paid: e.x402.signed ?? false, paidStatus: e.x402.paidStatus ?? null, amount: e.x402.accept?.amount ?? null, abort: e.x402.aborted ?? e.x402.reason ?? null } } : {}), ...(e.acceptance ? { acceptance: e.acceptance } : {}) }));
-  writeFileSync(path.join(OUT, m.live ? "send-result.json" : "send-result.dry-run.json"), JSON.stringify({ mode: res.mode, guarded: res.guarded, sent: brief, skipped: res.skipped, acceptances: res.acceptances.map((a) => ({ ref: a.ref, provider: a.provider })), followups: res.followups, x402SpentAtomic: res.x402Spent.toString() }, null, 2) + "\n");
+  writeFileSync(path.join(OUT, m.live ? (process.env.DOORKNOCK_RESULT_NAME ?? "send-result.json") : "send-result.dry-run.json"), JSON.stringify({ mode: res.mode, guarded: res.guarded, sent: brief, skipped: res.skipped, acceptances: res.acceptances.map((a) => ({ ref: a.ref, provider: a.provider })), followups: res.followups, x402SpentAtomic: res.x402Spent.toString() }, null, 2) + "\n");
   console.log(JSON.stringify({ mode: res.mode, guarded: res.guarded, sent: res.sent.length, skipped: res.skipped.length, skippedReasons: res.skipped.reduce((m, s) => ((m[s.reason] = (m[s.reason] ?? 0) + 1), m), {}), acceptances: res.acceptances.length, x402SpentAtomic: res.x402Spent.toString() }, null, 2));
 }
