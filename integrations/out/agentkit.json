@@ -1,0 +1,35 @@
+{
+  "example": "agentkit",
+  "at": "2026-11-01T14:26:22.366Z",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "mode": "escrow",
+  "orderId": "ord_f06171f16b1402f1",
+  "jobId": "15",
+  "amount": "10000",
+  "transactions": [
+    {
+      "label": "USDC.approve(escrow, amount)",
+      "hash": "0xf5a10ad99af3967afe7b8697ec7315c57da465892c0ad21a604768a1f9a65c7c"
+    },
+    {
+      "label": "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)",
+      "hash": "0x711bfd37bfcc40a53f93582cbbb571e49a86d5848d2a0c4cda78ea79f1228d8e"
+    }
+  ],
+  "sellerStatus": 200,
+  "final": {
+    "status": "verdict",
+    "verdict": "complete",
+    "deliverableHash": "0xab3b6c1dcb9320657ec74e310e60ad1c4d9c5bba2e2bd1e41057f185652577ee",
+    "jobState": null
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  }
+}
