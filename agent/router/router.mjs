@@ -475,8 +475,10 @@ export class Router {
       await this._refreshEscrow(o).catch(() => {});
       o = this._order(id);
     }
-    const job = o.mode === "escrow" && o.job_id && this.o.chain?.jobStatus ? await this.o.chain.jobStatus(o.job_id).catch(() => null) : null;
-    return { ...this.orderView(o), job };
+    let fromBlock;
+    if (o.mode === "escrow" && o.job_id && o.payment_tx && this.o.chain?.getReceipt) fromBlock = (await this.o.chain.getReceipt(o.payment_tx).catch(() => null))?.blockNumber;
+    const job = o.mode === "escrow" && o.job_id && this.o.chain?.jobStatus ? await this.o.chain.jobStatus(o.job_id, { fromBlock }).catch(() => null) : null;
+    return { ...this.orderView(o), jobState: o.mode === "escrow" ? job?.state ?? o.receipt?.jobState ?? null : undefined, job };
   }
 
   /** POST /v1/orders/{id}/receipt {paymentTx, deliverable|deliverableSha256, latencyMs} (direct) or {jobId, paymentTx} (escrow). */

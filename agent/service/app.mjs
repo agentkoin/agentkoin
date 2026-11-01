@@ -250,7 +250,7 @@ export function createApp(opts = {}) {
       if (!j || STATES[j.state] === "None") return null;
       return { state: STATES[j.state], outcome: OUTCOMES[j.outcome], client: j.client, provider: j.provider, evaluator: j.evaluator, amount: j.amount.toString(), specHash: j.specHash, deliverableHash: j.deliverableHash };
     },
-    jobStatus: (id) => jobStatus(id),
+    jobStatus: (id, o) => jobStatus(id, o),
     getReceipt: (hash) => publicClient.getTransactionReceipt({ hash }),
     ownerOf: async (agentId) => read(contracts().identity, "ownerOf", [BigInt(agentId)]),
     quoteFees: (amount) => quote({ amount: String(amount) }),

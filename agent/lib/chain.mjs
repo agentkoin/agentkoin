@@ -87,7 +87,7 @@ const CACHE_DIR = path.join(AGENT_DIR, ".cache", String(CHAIN_ID));
 const ser = (l) => ({ address: l.address, topics: l.topics, data: l.data, blockNumber: String(l.blockNumber), transactionHash: l.transactionHash, logIndex: Number(l.logIndex), blockHash: l.blockHash, transactionIndex: Number(l.transactionIndex) });
 const de = (l) => ({ ...l, blockNumber: BigInt(l.blockNumber), removed: false });
 
-async function rawLogsChunked(address, fromBlock, toBlock) {
+export async function rawLogsChunked(address, fromBlock, toBlock) {
   const step = MAX_LOG_RANGE > 0 ? BigInt(MAX_LOG_RANGE) : null;
   if (!step) return publicClient.getLogs({ address, fromBlock, toBlock });
   const ranges = [];

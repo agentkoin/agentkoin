@@ -2,7 +2,12 @@
 // raw on-chain integers (USDC 6-decimal) serialized as decimal strings. Every response carries
 // chainId, block and contract addresses so the caller can re-check it against the chain.
 import { getAddress, keccak256 } from "viem";
-import { publicClient, contracts, read, contractEvents } from "./chain.mjs";
+import { publicClient, contracts, read, rawLogsChunked } from "./chain.mjs";
+import { parseEventLogs } from "viem";
+import Database from "better-sqlite3";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { AGENT_DIR } from "./config.mjs";
 import { STATES, OUTCOMES, CHAIN_ID, NETWORK, VALUE_LABEL } from "./config.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
@@ -104,7 +109,39 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
   return out;
 }
 
-export async function jobStatus(jobId) {
+// Per-job evidence cache (SQLite). A job in a terminal state is never rescanned; a live job is only
+// scanned from its last scanned block (or the caller's fromBlock hint, e.g. the funding tx block).
+export const TERMINAL_STATES = new Set(["Completed", "Rejected", "Partial", "Settled", "Expired", "Cancelled"]);
+let _jc = null;
+export function jobCache(file) {
+  if (file || !_jc) {
+    const f = file ?? process.env.AGENTCOIN_JOBCACHE_DB ?? path.join(process.env.SERVICE_STATE_DIR ?? path.join(AGENT_DIR, ".state", NETWORK), "jobcache.sqlite");
+    if (f !== ":memory:") mkdirSync(path.dirname(f), { recursive: true });
+    const db = new Database(f);
+    db.exec("CREATE TABLE IF NOT EXISTS job_cache (escrow TEXT NOT NULL, job_id TEXT NOT NULL, scanned_to TEXT NOT NULL, state TEXT, final INTEGER NOT NULL DEFAULT 0, evidence TEXT NOT NULL, PRIMARY KEY (escrow, job_id))");
+    _jc = db;
+  }
+  return _jc;
+}
+export async function jobEvidence(c, id, state, head, fromBlock, getLogs = rawLogsChunked) {
+  const db = jobCache();
+  const esc = c.escrow.address.toLowerCase();
+  const row = db.prepare("SELECT * FROM job_cache WHERE escrow = ? AND job_id = ?").get(esc, String(id));
+  const ev = row ? JSON.parse(row.evidence) : [];
+  if (row?.final) return ev;
+  const deploy = BigInt(c.d?.deployBlock ?? 0);
+  let from = row ? BigInt(row.scanned_to) + 1n : fromBlock != null ? BigInt(fromBlock) : deploy;
+  if (from < deploy) from = deploy;
+  if (from <= head) {
+    const logs = parseEventLogs({ abi: c.escrow.abi, logs: await getLogs(c.escrow.address, from, head), strict: false }).filter((l) => l.args?.jobId === id);
+    for (const l of logs) ev.push({ event: l.eventName, txHash: l.transactionHash, blockNumber: s(l.blockNumber), logIndex: l.logIndex });
+  }
+  const fin = TERMINAL_STATES.has(state) ? 1 : 0;
+  db.prepare("INSERT INTO job_cache (escrow, job_id, scanned_to, state, final, evidence) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(escrow, job_id) DO UPDATE SET scanned_to = excluded.scanned_to, state = excluded.state, final = excluded.final, evidence = excluded.evidence").run(esc, String(id), String(head > from - 1n ? head : from - 1n), state, fin, JSON.stringify(ev));
+  return ev;
+}
+
+export async function jobStatus(jobId, { fromBlock } = {}) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
   const id = BigInt(jobId);
@@ -112,7 +149,7 @@ export async function jobStatus(jobId) {
   if (id === 0n || id > count) return { ...envelope(c, blockNumber), jobId: s(id), exists: false };
   const [j, d] = await Promise.all([read(c.escrow, "getJob", [id]), read(c.escrow, "getDispute", [id])]);
   const cfg = await read(c.escrow, "config", [j.configVersion]);
-  const logs = await contractEvents(c.escrow, { fromBlock: BigInt(c.d.deployBlock ?? 0), toBlock: blockNumber, args: { jobId: id } });
+  const evidence = await jobEvidence(c, id, STATES[j.state], blockNumber, fromBlock);
   const job = {
     jobId: s(id),
     exists: true,
@@ -145,7 +182,7 @@ export async function jobStatus(jobId) {
   return {
     ...envelope(c, blockNumber),
     ...job,
-    evidence: logs.map((l) => ({ event: l.eventName, txHash: l.transactionHash, blockNumber: s(l.blockNumber), logIndex: l.logIndex })),
+    evidence,
   };
 }
 
