@@ -1,6 +1,8 @@
 """CrewAI tools: find -> order (escrow) -> verify on Base Sepolia. Tools invoked directly via BaseTool.run (no LLM key)."""
 import json
 import sys, os
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")  # CrewAI sends OpenTelemetry spans to telemetry.crewai.com unless disabled
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 sys.path.insert(0, os.path.dirname(__file__))
 from _shared import DRY_RUN, find_notary, notary_body, outcome, paying_client, record
 from agentcoin_core import AgentCoin
