@@ -1,0 +1,36 @@
+{
+  "example": "crewai",
+  "at": "2026-11-01T14:13:54.786488+00:00",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "mode": "escrow",
+  "orderId": "ord_6ad4f5afc92a8006",
+  "jobId": "13",
+  "amount": "10000",
+  "transactions": [
+    {
+      "label": "USDC.approve(escrow, amount)",
+      "hash": "0x02222e880f7c0f413121238c8b6806cfb83fdc02c72f8cabeec025b4d6f37826"
+    },
+    {
+      "label": "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)",
+      "hash": "0x8ea423448e77a2f41c52f73566229ab1c987884aa3e22898cb745a4ad488bbdf"
+    }
+  ],
+  "sellerStatus": 200,
+  "final": {
+    "status": "verdict",
+    "verdict": "complete",
+    "deliverableHash": "0x52bec1287562e734b81c90282365162be122fe1d0770f6188345e86b7e7d5652",
+    "jobState": null
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  },
+  "resumedAfterReadTimeout": true
+}

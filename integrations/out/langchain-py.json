@@ -1,0 +1,24 @@
+{
+  "example": "langchain-py",
+  "at": "2026-11-01T13:44:59.817127+00:00",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "mode": "direct",
+  "orderId": "ord_3fe4174b4f106c77",
+  "paymentTx": "0x45cddfb51a336238d80482aa8da511ee45b9cddc4f38ee869bc534e2eeffc84c",
+  "amount": "10000",
+  "sellerStatus": 200,
+  "final": {
+    "status": "settled",
+    "verdict": "delivered",
+    "deliverableHash": "0x637af2460e4863053fd75089b616a358438418820106a65a32cb8173ec690f86"
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  }
+}

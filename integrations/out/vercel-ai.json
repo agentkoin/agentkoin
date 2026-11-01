@@ -1,0 +1,35 @@
+{
+  "example": "vercel-ai",
+  "at": "2026-11-01T14:18:19.245Z",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "mode": "escrow",
+  "orderId": "ord_bb6bb4f69182e269",
+  "jobId": "14",
+  "amount": "10000",
+  "transactions": [
+    {
+      "label": "USDC.approve(escrow, amount)",
+      "hash": "0x0b6d4a5893471bdc9b51b9e66772aff7b39e48bcdf0e1fac3fc36e7c87d57531"
+    },
+    {
+      "label": "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)",
+      "hash": "0xa9aa984defc9a8d851feee4f375732228920837ae3dcda424399582fd2b0061d"
+    }
+  ],
+  "sellerStatus": 200,
+  "final": {
+    "status": "verdict",
+    "verdict": "complete",
+    "deliverableHash": "0x52a84bcdb259948bfc797a9fb6cd9f4609d8c87ddda22b1294218a835667278c",
+    "jobState": null
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  }
+}

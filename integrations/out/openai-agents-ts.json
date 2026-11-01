@@ -1,0 +1,24 @@
+{
+  "example": "openai-agents-ts",
+  "at": "2026-11-01T13:45:19.579Z",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "mode": "direct",
+  "orderId": "ord_8f3fab15d642b910",
+  "paymentTx": "0xf0da1a3b1ff4b68bfdb9c0919bc3f4887b46041dc6d70e80646c218174d9560d",
+  "amount": "10000",
+  "sellerStatus": 200,
+  "final": {
+    "status": "settled",
+    "verdict": "delivered",
+    "deliverableHash": "0x4cb71b0eb67131614e4b9555b5a5ddca18f63dda76579546dcbc0bedd242818b"
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  }
+}
