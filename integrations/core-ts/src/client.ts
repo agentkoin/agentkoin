@@ -319,8 +319,12 @@ export class AgentCoin {
   /** Polls an order until it has a verdict (escrow) or a terminal status. */
   async waitForVerdict(orderId: string, { timeoutMs = this.verdictTimeoutMs, intervalMs = this.pollIntervalMs } = {}): Promise<Json> {
     const end = Date.now() + timeoutMs;
-    let o = await this.getOrder(orderId);
-    while (!o.verdict && Date.now() < end) { await sleep(intervalMs); o = await this.getOrder(orderId); }
+    // a slow or failed read of the order (escrow order reads can take ~60 s) does not end the wait; the last error is rethrown at the deadline
+    const poll = async (): Promise<Json> => {
+      try { return await this.getOrder(orderId); } catch (e) { if (Date.now() >= end) throw e; return {}; }
+    };
+    let o = await poll();
+    while (!o.verdict && Date.now() < end) { await sleep(intervalMs); o = await poll(); }
     return o;
   }
 

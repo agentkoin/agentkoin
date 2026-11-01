@@ -135,3 +135,19 @@ def test_claim_sign_eip712():
     r = c.claim_listing(SERVICE_ID, sign=True)
     rec = r["received"]
     assert rec["claimant"] == c.address and rec["signature"].startswith("0x") and len(rec["signature"]) == 132
+
+
+def test_wait_for_verdict_survives_a_timed_out_poll():
+    import httpx
+    from agentcoin_core.testing import mock_client
+    m, c = mock_client()
+    calls = {"n": 0}
+    real = c.get_order
+    def flaky(oid):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("slow")
+        return {"orderId": oid, "verdict": "complete"}
+    c.get_order = flaky
+    assert c.wait_for_verdict("ord_x", timeout=5, interval=0)["verdict"] == "complete"
+    assert calls["n"] == 2

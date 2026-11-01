@@ -86,7 +86,7 @@ class AgentCoin:
         self.origin = origin
         self.usdc = _cs(usdc or BASE_SEPOLIA["usdc"])
         self.escrow = _cs(escrow or BASE_SEPOLIA["escrow"])
-        self.http = http or httpx.Client(timeout=60, follow_redirects=False)
+        self.http = http or httpx.Client(timeout=httpx.Timeout(300, connect=15), follow_redirects=False)
         self._rpc_url = rpc_url or BASE_SEPOLIA["rpc_url"]
         self._chain = chain
         self.poll_interval = poll_interval
@@ -354,10 +354,17 @@ class AgentCoin:
 
     def wait_for_verdict(self, order_id: str, timeout: float | None = None, interval: float | None = None) -> dict:
         end = time.time() + (self.verdict_timeout if timeout is None else timeout)
-        o = self.get_order(order_id)
+        def poll():
+            try:
+                return self.get_order(order_id)
+            except httpx.TransportError:  # slow/failed read of the order: keep polling until the deadline
+                if time.time() >= end:
+                    raise
+                return {}
+        o = poll()
         while not o.get("verdict") and time.time() < end:
             time.sleep(self.poll_interval if interval is None else interval)
-            o = self.get_order(order_id)
+            o = poll()
         return o
 
     def get_job(self, job_id) -> dict:

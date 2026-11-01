@@ -4,6 +4,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { decodeFunctionData } from "viem";
 import { AgentCoin, assertChainAllowed, toolSpecs, runTool, fromEnv, BASE_SEPOLIA, ESCROW_ABI } from "../src/index.ts";
 import { makeMock, BASE, SERVICE_ID, PAY_TO } from "./mock.ts";
+import { mockClient } from "./setup.ts";
 
 const pk = generatePrivateKey();
 const acct = privateKeyToAccount(pk);
@@ -151,4 +152,13 @@ test("fromEnv", () => {
   const c = fromEnv({}, { AGENTCOIN_PRIVATE_KEY: pk, AGENTCOIN_MAX_PAYMENT: "20000", AGENTCOIN_ALLOWED_SERVICE_IDS: "a, b", AGENTCOIN_ORIGIN: "agentcoin" });
   assert.equal(c.address, acct.address); assert.equal(c.maxPayment, 20000n); assert.deepEqual([...c.allowedServiceIds!], ["a", "b"]); assert.equal(c.origin, "agentcoin");
   assert.throws(() => fromEnv({}, { AGENTCOIN_CHAIN_ID: "8453" }), /mainnet/);
+});
+
+test("waitForVerdict keeps polling after a failed order read", async () => {
+  const { client } = mockClient();
+  let n = 0;
+  (client as any).getOrder = async (id: string) => { n++; if (n === 1) throw new TypeError("fetch failed"); return { orderId: id, verdict: "complete" }; };
+  const o = await client.waitForVerdict("ord_x", { timeoutMs: 5000, intervalMs: 0 });
+  assert.equal(o.verdict, "complete");
+  assert.equal(n, 2);
 });
