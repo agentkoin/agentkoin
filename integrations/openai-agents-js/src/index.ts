@@ -11,3 +11,4 @@ export function agentcoinTools(client?: AgentCoin | AgentCoinOptions, o: OpenAIA
     .filter((t) => (!o.include || o.include.includes(t.name)) && (!o.readOnly || t.readOnly))
     .map((t) => tool({ name: t.name, description: t.description, parameters: t.parameters as any, strict: false, execute: async (args: any) => runToolJson(c, t.name, args) }) as FunctionTool<any, any, string>);
 }
+export { RunContext } from "@openai/agents";
