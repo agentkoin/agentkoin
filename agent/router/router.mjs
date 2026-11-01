@@ -10,6 +10,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, parseEventLogs, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
 import { signEip191, verifyEip191 } from "../lib/sign.mjs";
+import { makeFooter } from "../lib/footer.mjs";
+import { privateKeyToAccount } from "viem/accounts";
 import { buildService, serviceFromDocument, UNTRUSTED_FIELDS, operatorId, hostOf } from "./parse.mjs";
 import { normalizeMatch, matchesService, loadOptOutMatches } from "./optout.mjs";
 
@@ -102,6 +104,8 @@ export class Router {
     this.publicUrl = (o.publicUrl ?? "").replace(/\/$/, "");
     this.agentcoin = new Set((o.agentcoinAddresses ?? []).filter(Boolean).map((a) => a.toLowerCase()));
     this.seeded = new Map(); // serviceId -> { liveQuote(), escrow: {provider, evaluator, specHash, sellerCall} }
+    this.footer = makeFooter(this.publicUrl);
+    this.signer = o.signerKey ? privateKeyToAccount(o.signerKey).address : null;
     this._prep();
   }
   _prep() {
@@ -432,7 +436,7 @@ export class Router {
         req = { ...a, accepts: [a] };
       }
       this.db.prepare("INSERT INTO orders (id, buyer, service_id, skill_id, mode, price, asset, network, pay_to, origin, status, created_at, request) VALUES (?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, 'awaiting-payment', ?, ?)").run(id, buyer ? getAddress(buyer) : null, svc.id, skill.id, String(req.amount), req.asset, req.network, req.payTo, org, t, J({ skill: skill.id }));
-      return { orderId: id, mode, origin: org, countedInScore: org === "external", serviceId: svc.id, skill: { id: skill.id, name: skill.name }, custody: "none: the buyer pays the seller directly with the seller's own x402 requirements", paymentRequirements: req.accepts ?? [req], request: this.requestFor(svc, skill), receipt: { method: "POST", url: `${this.publicUrl}/v1/orders/${id}/receipt`, body: { paymentTx: "0x<settlement tx hash on eip155:84532>", deliverable: "<response body as received>", latencyMs: "<optional integer>" } }, status: `${this.publicUrl}/v1/orders/${id}` };
+      return { orderId: id, mode, origin: org, countedInScore: org === "external", serviceId: svc.id, skill: { id: skill.id, name: skill.name }, custody: "none: the buyer pays the seller directly with the seller's own x402 requirements", paymentRequirements: req.accepts ?? [req], request: this.requestFor(svc, skill), receipt: { method: "POST", url: `${this.publicUrl}/v1/orders/${id}/receipt`, body: { paymentTx: "0x<settlement tx hash on eip155:84532>", deliverable: "<response body as received>", latencyMs: "<optional integer>" } }, status: `${this.publicUrl}/v1/orders/${id}`, agentcoin: this.footer({ serviceId: svc.id, verified: false, checks: { paymentRecorded: false } }) };
     }
     // escrow
     let provider, evaluator, specHash, sellerCall = null;
@@ -457,6 +461,7 @@ export class Router {
       escrow: { chainId: CHAIN_ID, contract: ch.escrow, token: ch.usdc, client: getAddress(buyer), provider: getAddress(provider), evaluator: getAddress(evaluator), amount, deadline: deadline.toString(), specHash },
       transactions: [{ step: 1, label: "USDC.approve(escrow, amount)", chainId: CHAIN_ID, from: getAddress(buyer), to: ch.usdc, data: approveData, value: "0" }, { step: 2, label: "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)", chainId: CHAIN_ID, from: getAddress(buyer), to: ch.escrow, data: createData, value: "0" }],
       sellerCall, receipt: { method: "POST", url: `${this.publicUrl}/v1/orders/${id}/receipt`, body: { jobId: "<id from the JobCreated event>", paymentTx: "0x<createAndFundFor tx hash>" } }, status: `${this.publicUrl}/v1/orders/${id}`,
+      agentcoin: this.footer({ serviceId: svc.id, verified: false, checks: { paymentRecorded: false } }),
     };
   }
 
@@ -478,7 +483,8 @@ export class Router {
     let fromBlock;
     if (o.mode === "escrow" && o.job_id && o.payment_tx && this.o.chain?.getReceipt) fromBlock = (await this.o.chain.getReceipt(o.payment_tx).catch(() => null))?.blockNumber;
     const job = o.mode === "escrow" && o.job_id && this.o.chain?.jobStatus ? await this.o.chain.jobStatus(o.job_id, { fromBlock }).catch(() => null) : null;
-    return { ...this.orderView(o), jobState: o.mode === "escrow" ? job?.state ?? o.receipt?.jobState ?? null : undefined, job };
+    const view = { ...this.orderView(o), jobState: o.mode === "escrow" ? job?.state ?? o.receipt?.jobState ?? null : undefined, job };
+    return { ...view, agentcoin: await this._orderFooter(view, { job, payment: o.receipt?.payment }) };
   }
 
   /** POST /v1/orders/{id}/receipt {paymentTx, deliverable|deliverableSha256, latencyMs} (direct) or {jobId, paymentTx} (escrow). */
@@ -500,7 +506,8 @@ export class Router {
       const record = await this._deliveryRecord({ orderId: id, serviceId: o.service_id, mode: "direct", buyer: pay.from ?? o.buyer, paymentTx: b.paymentTx, payment: pay, deliverableHash, deliverableHashKind: b.deliverableSha256 != null ? "sha256 (buyer-supplied)" : "sha256(utf8 body or RFC8785 JSON)", verdict, origin: o.origin });
       this.db.prepare("UPDATE orders SET payment_tx = ?, buyer = COALESCE(buyer, ?), deliverable_hash = ?, verdict = ?, status = ?, settled_at = ?, latency_ms = ?, receipt = ? WHERE id = ?").run(b.paymentTx, pay.from ?? null, deliverableHash, verdict, pay.ok ? "settled" : "payment-unverified", this.now(), lat, J({ payment: pay, deliveryRecord: record }), id);
       const score = await this.recomputeScore(o.service_id);
-      return { ...this.orderView(this._order(id)), payment: pay, score };
+      const view = { ...this.orderView(this._order(id)), payment: pay, score };
+      return { ...view, agentcoin: await this._orderFooter(view, { payment: pay }) };
     }
     // escrow
     if (!/^[0-9]{1,30}$/.test(String(b.jobId ?? ""))) throw new RouterError(400, "jobId (decimal) required for escrow orders");
@@ -521,7 +528,31 @@ export class Router {
     this.db.prepare("UPDATE orders SET job_id = ?, payment_tx = COALESCE(?, payment_tx), status = 'funded' WHERE id = ?").run(String(b.jobId), b.paymentTx ?? null, id);
     await this._refreshEscrow(this._order(id));
     const score = await this.recomputeScore(o.service_id);
-    return { ...this.orderView(this._order(id)), score };
+    const view = { ...this.orderView(this._order(id)), score };
+    return { ...view, agentcoin: await this._orderFooter(view, { job: await ch.readJob(String(b.jobId)).catch(() => null) }) };
+  }
+  /** Footer for an order view: verified = signed delivery record recovers to the operator signer AND
+   *  (escrow) the job read from chain in this call matches it, or (direct) the payment Transfer log was verified. */
+  async _orderFooter(view, { job = null, payment = null } = {}) {
+    const rec = view.deliveryRecord ?? null;
+    let sigOk = null;
+    if (rec) {
+      const v = rec.signature ? await verifyEip191(rec).catch(() => null) : null;
+      sigOk = !!v?.valid && (!this.signer || (v.signer && getAddress(v.signer) === this.signer));
+    }
+    const checks = { deliveryRecordSignatureValid: sigOk, operatorSigner: this.signer };
+    let chainOk;
+    if (view.mode === "escrow") {
+      const lc = (x) => String(x ?? "").toLowerCase();
+      chainOk = view.jobId ? !!job && !!job.state && (!rec?.deliverableHash || lc(job.deliverableHash) === lc(rec.deliverableHash)) && (!view.buyer || !job.client || lc(job.client) === lc(view.buyer)) : null;
+      checks.onchainJobMatches = chainOk;
+      checks.onchainSource = "JobEscrow.getJob read in this response";
+    } else {
+      chainOk = payment ? payment.ok === true : null;
+      checks.paymentTransferVerified = chainOk;
+      checks.onchainSource = "USDC Transfer log in the payment tx receipt, read when the receipt was recorded";
+    }
+    return this.footer({ serviceId: view.serviceId, verified: sigOk === true && chainOk === true, checks });
   }
   async _refreshEscrow(o) {
     const job = await this.o.chain.readJob(o.job_id);
@@ -599,6 +630,16 @@ export class Router {
     if (!s) return { serviceId, score: null, evidence: [], note: "no orders or probes recorded for this service" };
     const d = P(s.doc);
     return { serviceId, score: d.score, evidence: d.evidence, verify: "keccak256(RFC8785(evidence)) == score.evidenceRoot; score.signature is EIP-191 by score.signature.signer over keccak256(RFC8785(score without signature))", signer: d.score.signature?.signer ?? null };
+  }
+  /** GET /v1/reputation/{serviceId} with the footer (score and evidence unchanged; footer outside the signed score). */
+  async reputationWithFooter(serviceId) {
+    const rep = this.reputation(serviceId);
+    const v = rep.score ? await this.verifyScore(serviceId) : null;
+    return { ...rep, agentcoin: this._scoreFooter(serviceId, v) };
+  }
+  _scoreFooter(serviceId, v) {
+    const signerOk = !!v?.signer && (!this.signer || getAddress(v.signer) === this.signer);
+    return this.footer({ serviceId, verified: !!v?.valid && signerOk, checks: v ? { scoreSignatureValid: !!v.signatureValid, evidenceRootMatches: !!v.evidenceRootMatches, signerIsOperator: signerOk, operatorSigner: this.signer } : { score: null } });
   }
   async verifyScore(serviceId) {
     const rep = this.reputation(serviceId);

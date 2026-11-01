@@ -16,6 +16,7 @@ COPY agent/package.json agent/package-lock.json ./agent/
 RUN cd agent && npm ci --omit=dev
 COPY --from=contracts /src/out ./out
 COPY agent ./agent
+COPY integrations/x402-escrow-hint ./integrations/x402-escrow-hint
 COPY deployments/base-sepolia.json ./deployments/base-sepolia.json
 COPY docs ./docs
 COPY specs ./specs

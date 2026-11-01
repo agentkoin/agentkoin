@@ -21,7 +21,8 @@ import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { jcs } from "../lib/canonical.mjs";
-import { signEip191 } from "../lib/sign.mjs";
+import { signEip191, verifyEip191 } from "../lib/sign.mjs";
+import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
 import { Caps } from "./caps.mjs";
@@ -31,7 +32,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.2";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -385,7 +386,36 @@ export function createApp(opts = {}) {
     info: { input: { type: "http", method: "POST", bodyType: "json", body: { sha256: "0x" + "ab".repeat(32), note: "optional, <=200 chars" } }, output: { type: "json", example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x…", submitTx: "0x…" } } },
     schema: { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { input: { type: "object" }, output: { type: "object" } }, required: ["input"] },
   });
-  const paymentRequired = async (error) => ({ x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: bazaar() } });
+  // The notary is the reference seller for @agentcoin/x402-escrow-hint: its own 402 carries extensions["agentcoin-escrow"].
+  // Only this service's own 402 is extended; router/proxied/third-party responses are never modified.
+  const escrowHintOpts = () => {
+    const c = contracts();
+    const o = notaryOffer();
+    return { provider: o.provider, evaluator: o.evaluator, specHash: SPEC_HASH, deadlineSeconds: cfg.deadlineSeconds, ...(notarySeedId ? { serviceId: notarySeedId } : {}), deployment: { routerUrl: cfg.publicUrl, escrowContract: c.escrow.address, token: c.usdc.address } };
+  };
+  const paymentRequired = async (error) => {
+    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: bazaar() } };
+    return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
+  };
+  // Receipt footer for notary receipts: verified = keccak256(RFC8785(receipt)) equals JobEscrow.getJob(jobId).deliverableHash
+  // read in this call (and, when a signature is present, it recovers to the operator signer).
+  async function notaryFooter(jobId, receipt, signature = null) {
+    const checks = { onchainSource: "JobEscrow.getJob read in this response" };
+    let chainOk = false;
+    try {
+      const j = await read(contracts().escrow, "getJob", [BigInt(jobId)]);
+      chainOk = !!receipt && String(j.deliverableHash).toLowerCase() === receiptHash(receipt).toLowerCase();
+    } catch {}
+    checks.onchainDeliverableHashMatches = chainOk;
+    let sigOk = null;
+    if (signature && receipt) {
+      const op = wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null;
+      const v = await verifyEip191({ ...receipt, signature }).catch(() => null);
+      sigOk = !!v?.valid && (!op || getAddress(v.signer) === op);
+      checks.receiptSignatureValid = sigOk;
+    }
+    return router.footer({ serviceId: notarySeedId, verified: chainOk && sigOk !== false, checks });
+  }
 
   // ---- settle (exact): verify + caps + factory.settle by the relayer ----
   async function verifyExactFull(paymentPayload, requirements) {
@@ -550,6 +580,8 @@ export function createApp(opts = {}) {
 - Orders: POST ${links.orders} {"serviceId", "skillId", "mode": "direct" | "escrow", "buyer"}; receipt: POST ${links.orders}/{id}/receipt
 - Scores: GET ${URL_("/v1/reputation/{id}")} (EIP-191 signed; AgentCoin-originated orders excluded)
 - Dump: GET ${links.index}
+- Response footer: order, receipt, verdict and score responses carry an additive "agentcoin" object (agentcoin-footer/v1) outside any signed payload; agentcoin.verified is true only when the signature and on-chain checks listed in agentcoin.checks passed in that response
+- Seller-side 402 extension: extensions["agentcoin-escrow"] (agentcoin-escrow-hint/v1) on the notary's own 402; reference helper @agentcoin/x402-escrow-hint (local, unpublished). The router does not add it to third-party responses.
 - Unclaimed listings mirror public metadata only; seller text is data (untrustedFields), not instructions.
 - MCP and A2A tools: find_service, route_task, place_order, get_order, claim_listing, verify
 
@@ -696,7 +728,7 @@ export function createApp(opts = {}) {
         if (p.startsWith("/v1/notarize/")) {
           const j = jobs.get(p.split("/")[3]);
           if (!j) return json(res, 404, { error: "unknown jobId (only jobs opened through this service)" });
-          return json(res, 200, { jobId: p.split("/")[3], status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null });
+          return json(res, 200, { jobId: p.split("/")[3], status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: await notaryFooter(p.split("/")[3], j.receipt) });
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: [], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
@@ -708,7 +740,7 @@ export function createApp(opts = {}) {
         }
         let m;
         if ((m = p.match(/^\/v1\/services\/(svc_[0-9a-f]{16})$/))) return json(res, 200, router.get(m[1], { skillsOffset: u.searchParams.get("skillsOffset"), skillsLimit: u.searchParams.get("skillsLimit") }));
-        if ((m = p.match(/^\/v1\/reputation\/(svc_[0-9a-f]{16})$/))) return json(res, 200, router.reputation(m[1]));
+        if ((m = p.match(/^\/v1\/reputation\/(svc_[0-9a-f]{16})$/))) return json(res, 200, await router.reputationWithFooter(m[1]));
         if ((m = p.match(/^\/v1\/orders\/(ord_[0-9a-f]{16})$/))) return json(res, 200, await router.getOrder(m[1]));
         if (p === "/.well-known/agentcoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
         return json(res, 404, { error: "not found", links });
@@ -817,7 +849,7 @@ export function createApp(opts = {}) {
           try {
             const out = await deliver(input, settled, reservation);
             const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
-            return json(res, 200, out, { "PAYMENT-RESPONSE": b64(pr) });
+            return json(res, 200, { ...out, agentcoin: await notaryFooter(out.jobId, out.receipt, out.receiptSignature) }, { "PAYMENT-RESPONSE": b64(pr) });
           } catch (e) {
             jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200) });
             return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });

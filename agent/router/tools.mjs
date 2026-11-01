@@ -50,7 +50,7 @@ export function routerTools(ctx) {
         if (a.serviceId) return router.placeOrder({ serviceId: a.serviceId, skillId: a.skillId, mode: a.mode ?? "direct", buyer: a.buyer, deadlineSeconds: a.deadlineSeconds });
         if (!a.provider || !a.evaluator || !a.amount || !a.buyer) throw new Error("serviceId, or provider + evaluator + amount + buyer for a raw escrow job");
         const [q, txs] = await Promise.all([ctx.quote({ amount: a.amount, evaluator: a.evaluator }), ctx.openJob({ client: a.buyer, provider: a.provider, evaluator: a.evaluator, amount: a.amount, deadlineSeconds: a.deadlineSeconds ?? 3600, specHash: a.specHash, spec: a.spec })]);
-        return { mode: "raw-escrow-job", quote: q, ...txs };
+        return { mode: "raw-escrow-job", quote: q, ...txs, agentcoin: router.footer({ verified: false, checks: { paymentRecorded: false } }) };
       },
     },
     {
@@ -99,6 +99,12 @@ export function routerTools(ctx) {
         if (a.evaluator) res.evaluator = await ctx.evaluatorReputation(a.evaluator);
         if (a.serviceId) res.service = { ...(await router.verifyScore(a.serviceId)), reputation: router.reputation(a.serviceId) };
         if (!Object.keys(res).length) throw new Error("document, evaluator or serviceId required");
+        // footer: verified only if every requested signature/score check passed (evaluator counts are raw data, not a check)
+        const parts = [];
+        if (res.document) parts.push(res.document.valid === true);
+        if (res.service) parts.push(router._scoreFooter(a.serviceId, res.service).verified);
+        const checks = { ...(res.document ? { documentValid: res.document.valid === true } : {}), ...(res.service ? router._scoreFooter(a.serviceId, res.service).checks : {}) };
+        res.agentcoin = router.footer({ serviceId: a.serviceId ?? null, verified: parts.length > 0 && parts.every(Boolean), checks });
         return res;
       },
     },
