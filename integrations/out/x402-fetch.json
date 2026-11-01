@@ -1,0 +1,42 @@
+{
+  "example": "x402-fetch",
+  "at": "2026-11-01T14:34:26.520Z",
+  "network": "eip155:84532",
+  "testnet": true,
+  "serviceId": "svc_4c3c948ad42dc519",
+  "url": "https://agentcoin.143-244-167-51.sslip.io/v1/notarize",
+  "mode": "auto->escrow",
+  "sellerStatus": 200,
+  "orderId": "ord_8c0e09f1b6348989",
+  "jobId": "16",
+  "paymentTx": "0x190912e3eb4e8a854dc3c1200432bcdf475f88adbeaf38b41232bbec96961d5f",
+  "receipt": {
+    "v": "agentcoin-notary/v1",
+    "chainId": 84532,
+    "escrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+    "jobId": "16",
+    "client": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+    "digest": "0x01409576a76c431211fc6a13259a633a4b60bf48d8de0e4d8083d6c7cf6f2b98",
+    "digestKind": "sha256 (client-supplied)",
+    "note": "integrations e2e: x402-fetch",
+    "settleTx": "0x190912e3eb4e8a854dc3c1200432bcdf475f88adbeaf38b41232bbec96961d5f",
+    "settleBlock": "53106589",
+    "notarizedAt": 1793543186,
+    "notarizedAtIso": "2026-11-01T14:26:26.000Z",
+    "testnet": true,
+    "realValue": false
+  },
+  "final": {
+    "status": "verdict",
+    "verdict": "complete",
+    "deliverableHash": "0x856fb0ffb696ca05f724e7660fbfc9ec67ecd2a322d5d94c9c1f4e17410ba842",
+    "jobState": null
+  },
+  "checks": {
+    "verdictOk": true,
+    "deliveryRecordValid": true,
+    "deliveryRecordSignerIsOperator": true,
+    "scoreSignatureValid": true,
+    "scoreSignerIsOperator": true
+  }
+}
