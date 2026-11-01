@@ -8,8 +8,8 @@
   },
   "chainId": 84532,
   "network": "eip155:84532",
-  "issuedAt": "2026-10-31T02:36:41.976Z",
-  "snapshotBlock": "52461658",
+  "issuedAt": "2026-11-01T04:41:12.500Z",
+  "snapshotBlock": "52931011",
   "contracts": {
     "escrow": {
       "address": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
@@ -105,7 +105,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "1000000",
-      "snapshotBlock": "52461658"
+      "snapshotBlock": "52931011"
     }
   ],
   "sla": {
@@ -130,7 +130,7 @@
       "type": "evaluator-stake",
       "subject": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "stake": "3000000",
         "active": true,
@@ -141,8 +141,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x51bac401d209f6019014f732e0017d4a2e0cc1a7963ebf527b3a8feea628c5e4",
-        "value": "0x33ffcd574f98fbfdf09563dfde69cfbcc0f527885e1b1b45711c2c94f67a92397fe9bc4636d4f95e2681a0544c33d74083c5b7565339946eef4e4daeb6d3c7381c"
+        "signedDigest": "0x0eb6bd227650cfbc96c661fc7c3bfe56213849dc939faf6ad5ace046492794a2",
+        "value": "0xa6ba3f209b026e6f6562b943d6bfbfcc1e6049896ca04eda54ecfd65593f9ed222c64b4b1cd71b70e3a5d14294e6ea1f0fa678a73d75253b7d119f40c80552f21b"
       }
     },
     {
@@ -150,7 +150,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "escrow",
         "codeHash": "0x11bc5beacc8dca74745956ea8993ea5541cfe9533ae45ea0902fb755fe3641ee"
@@ -160,8 +160,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x155de19fad563ecc96431e204b5f71a3260afdda9d17b157e44f0fdfa6aae076",
-        "value": "0xc82f73afa9e4d9cc3a1c87b775616c0269d05e626285ff0b877959c8b13594c454c8f2d23a2eb5929fbcb265e6a5275db05b126be50904f74c3397893ecce4071b"
+        "signedDigest": "0xd15f24cf0a1a401120e12663da6fd6e608d2ca6d3bcfbc60cade99ac7069c506",
+        "value": "0xaa54e53bfb5f1b7306b55f6546714f8b5aead9a93b4564adc2b1ad860dd8311271d926e707e8cf50169302b4f5e21ef718894eadfe9e3e585383e319ca48bbd71b"
       }
     },
     {
@@ -169,7 +169,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0xc248c0e267e26f05aac6b885fd584c4813d7f55966fe9c3686809f212e565b8f"
@@ -179,8 +179,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xfb1b2db33aa869b61e5e6f58c11dab65993ca01a6419a263e701132c60147b0c",
-        "value": "0x9fe1320b6710a379d1980189d3cc113e36c7e4bfec60f2c6d7caa5378453a1065ebe6719db55d41009f95f454fa02e716906d2ceb6abf9470ec85ac50a0e69ea1b"
+        "signedDigest": "0xd81441d6bd5315cf353e54246d1359ef4bd582d852ec352e7f42bad41deeb3cb",
+        "value": "0xc01a059f952ace88e8879f60736ba92a3e9492aaa61ac17e5e4b181720e3ab18325cee7346dfb1980c8f57b1eb1ef631252df9e047f6b73492c6db45981fcea11c"
       }
     },
     {
@@ -188,7 +188,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "token",
         "codeHash": "0xedc5281a85c0efecd49999a1ef668390c59b88702f2d4a07029d7f5d63059d6c"
@@ -198,8 +198,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x6d0563d53b84f2e416c5dbc9b530cb96a052daf64c6f247b8401b4ab522b87ee",
-        "value": "0xf7ad8a53e6a137b4ea4b109a49284b2640f94258de89dbda433c18e5ea6a91212d33317fde09172b04d41c32d08237195a2862073922bc0b7b8bc65a81effb4e1c"
+        "signedDigest": "0xd64abe1687fee9661c0fa56205fd4287d9b20e66747b50b68205dc82aa331cf7",
+        "value": "0x74ea9fbdd015bd3168f57ca3aba92db193e4d4daa9d0fdfc44657045f226eb3931031bb892ec6e69fb04de1e7a05cd91d6bccd220853fe3c50771a1f4e6354cc1c"
       }
     },
     {
@@ -207,7 +207,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "arbitrator",
         "codeHash": "0x64d8fb9958a0f36a2716c5cf96f7f248b4b4a9d930fe02f56c587a22fe8b1328"
@@ -217,8 +217,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x18d1aea8938f075252b2e4d63e58fb136c1a987788f13e5849c4b57aa2437eac",
-        "value": "0x5e236ac2a460a8f23fa118c50f737c10b7a9d1ad564a9754b917f0145043e8563d71cd12ba7de7815dd29e4184902733952fecc47ce958ac97ec2253a15b22b01b"
+        "signedDigest": "0xaf40b151b418b981c7eb9b9258084c65eb52d3cf93af234654bd43dd40b64f54",
+        "value": "0xe9be0368be1035f66ece6f860b09cf745008dfb2da8892e8d5c797f6af3721627d7e9ec44db77b910e401ded58bb615147b78ed99a7331032ea53b9af34356621c"
       }
     },
     {
@@ -226,7 +226,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0xd0e45b1d89fa9b6cc7e97c1f155d64180e5c232aaccf9900ef9d4fd738c02b41"
@@ -236,8 +236,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x5da1163b995b1d6ffda31eb1123cee67df448857dfd5fa6070378022fb9a0822",
-        "value": "0x42f8c755ce6c33f3fdc4cdedc8e7e0bfdf8072eddcf07a7dfa50687bbb6003790f15c023afcd4d188cea3740ea6929cd7fd148c699c138fde2cd8567c82ba4bb1c"
+        "signedDigest": "0x511ff64c6b0ce799eff22364046f1ae6db4bd76bddd57766d4c95bcce3e4f046",
+        "value": "0x1c0484fb751f6981da6de0ec658f5471d4afccd9a191c793bd80f9b85618e64a1c2477cf2ac3dad20efbc58dec3be4a312e2db82b255a36f7813c1ee9e2aac131b"
       }
     },
     {
@@ -245,7 +245,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "evaluatorAdapter",
         "codeHash": "0x02e928f2c75a55986909c6b473412182e2ed7c7b77d0c0abdd8af1fcb5568e80"
@@ -255,8 +255,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xd38b9cf471fc9581c77907d1cef61c3d13efc495d18f12d79d01dfadba917045",
-        "value": "0x5bd9aceda3b8cf55b7b91678bd63c072bc15104688e86f4e1b78e0e4a9fd787a7e54b9b0f828608a5b4a4de00918a7bb14e3f111c5d4e7ec08b8f31ae670f74e1c"
+        "signedDigest": "0x16c22ee6e720698b537de42a6b1cbcc5e13878603b989d20546c5ba7f93d5efc",
+        "value": "0x206dd3f831f4e6f9d536770322a760af47c2734418d52f55a022c8d47fd3e0044d21760c7073aa8a7db0f27b475e62760570696080232a18bbe217f0a1ed38f71c"
       }
     },
     {
@@ -264,7 +264,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
-      "blockNumber": "52461658",
+      "blockNumber": "52931011",
       "claim": {
         "name": "depositRouteFactory",
         "codeHash": "0xe9f11acdd45c84aa23d6625d5892f0a4f0abf7155eb99c65adacc083f6d7f1d8"
@@ -274,8 +274,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x467e4b6cfe7abe85ed127f84a3f3e0c83f7175a103fb7b6353ceb39d76814c47",
-        "value": "0xb8944a5f5e49cbc0a2df550655a5d25665d608d89910b4fec9f5ba4111914a393ccaf45143b8c02e843b2215bfb47ba157051c41a0fefbfd9d89f69f625ea1781b"
+        "signedDigest": "0xf593732c2544717e1df53063455b0b030e0b95e35c4db8cfe412b6b3e1a3648d",
+        "value": "0x18570262a7f4a3d515e08bffe4afba4bea8475c448f6ab5d85e99e849465eb6335a3db21d93a730b2a6b59fdf433d5b7308f8ecee71ad60fa0498d056cb888921c"
       }
     }
   ],
@@ -305,7 +305,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x9c59dbb7d8ae33bb685bcb3fc92f3d85c7cc83e845b8fe141a02a5a892282bfe",
-    "value": "0xa611de1c1084587576e0d4f1d18422754a6b673d1c2b0c382ad5819e6845563c00128ef2a70f5b8eeb314b3f1503c38452a6486e0370c7b4ed3db157081774881c"
+    "signedDigest": "0x31d445b23e2208699396d886826dd333fe220988c261951eac7fe4ebd20fba41",
+    "value": "0x45b93f7adaeea35d72c88d5290a79589510722ac2ebd3bc6c5b0538256c0655f4dc725cea55b902501a75558eee5bf221668805a757643d71864995fd03e74b01b"
   }
 }

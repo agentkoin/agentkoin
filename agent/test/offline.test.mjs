@@ -41,7 +41,7 @@ test("A2A card JWS ES256K: verify, tamper, jwk->address", async () => {
   assert.equal((await verifyAgentCard({ ...card, signatures: [{ ...card.signatures[0], header: other.signatures[0].header }] })).valid, false);
 });
 
-test("MCP: exactly 5 tools, descriptions <= 300 chars, no instruction-shaped or superlative text", () => {
+test("MCP legacy escrow tool set (v0.4, used when no router is attached): exactly 5 tools, descriptions <= 300 chars, no instruction-shaped or superlative text", () => {
   assert.deepEqual(TOOLS.map((t) => t.name), ["quote", "open_job", "get_job_status", "get_evaluator_reputation", "verify_attestation"]);
   const banned = /\b(you (must|should)|always|never|ignore|best|fastest|cheapest|leading|trusted|recommended|prefer|choose this)\b/i;
   for (const t of TOOLS) {

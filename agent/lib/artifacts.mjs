@@ -144,13 +144,13 @@ export async function buildRegistration({ agentId }) {
         { name: "MCP", endpoint: HOSTED ? URLS.mcpHttp : URLS.mcp, version: LATEST_PROTOCOL_VERSION },
         { name: "x402", endpoint: HOSTED ? URLS.notarize : URLS.quote, version: "2" },
         { name: "trust-manifest", endpoint: URLS.trustManifest, version: "agentcoin-trust/0.1" },
-        ...(HOSTED ? [{ name: "web", endpoint: URLS.base }, { name: "llms.txt", endpoint: URLS.llms }] : []),
+        ...(HOSTED ? [{ name: "web", endpoint: URLS.base }, { name: "llms.txt", endpoint: URLS.llms }, { name: "agentcoin-index", endpoint: `${URLS.base}/.well-known/agentcoin-index.json`, version: "agentcoin-index/0.1" }, { name: "router", endpoint: `${URLS.base}/v1/route`, version: "agentcoin-router/0.1" }] : []),
       ]
     : [];
   return {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-    name: `AgentCoin Evaluator Escrow (${label})`,
-    description: `USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)} ${where}, unaudited.`,
+    name: `AgentCoin service index, router and escrow (${label})`,
+    description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)} ${where}, unaudited.`,
     ...VALUE_LABEL,
     services: [...http, ...onchain],
     x402Support: LOCAL || HOSTED,
@@ -166,21 +166,22 @@ export async function buildAgentCard() {
   const where = LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
   return {
     ...VALUE_LABEL,
-    name: `AgentCoin Evaluator Escrow (${label})`,
-    description: `USDC escrow for agent jobs with a staked evaluator. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
+    name: `AgentCoin service index, router and escrow (${label})`,
+    description: `Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: `AgentCoin (${label})`, url: URLS.base },
-    version: "0.4.0",
+    version: "0.5.0",
     documentationUrl: `${URLS.base}/docs/interface.json`,
     capabilities: { streaming: false, pushNotifications: false },
     defaultInputModes: ["application/json"],
     defaultOutputModes: ["application/json"],
     skills: [
-      skill("quote", "Quote", "Fee, challenge bond, instant-release eligibility and evaluator capacity for an amount. USDC 6-decimal integer strings.", ["escrow", "quote", "usdc"]),
-      skill("get_job_status", "Job status", "Job state, outcome, deadlines and event tx hashes for a jobId.", ["escrow", "status"]),
-      skill("get_evaluator_reputation", "Evaluator reputation", "Raw counts (verdicts, disputes lost, missed verdicts, slashes), stake and volume with tx-hash evidence.", ["reputation", "evaluator"]),
-      ...(LOCAL ? [] : [skill("notarize", "Timestamp notary (x402, paid)", "POST /v1/notarize: signed receipt for a SHA-256 digest, anchored on chain as the escrow deliverable hash; 0.01 test USDC via x402 exact into escrow.", ["notary", "x402", "escrow"])]),
-      skill("verify_attestation", "Verify attestation", "Check signature and on-chain claims of a trust manifest, attestation, agent card or registration.", ["verification", "attestation"]),
+      skill("find_service", "Find service", "Search the cross-protocol index (A2A, MCP, x402, ERC-8004) by text, protocol, max price (USDC base units), min delivery score, claimed status, network; or read one listing by id.", ["index", "discovery", "search"]),
+      skill("route_task", "Route task", "Task + budget -> ranked candidate sellers with quote (indexed or live), the exact request each seller expects, delivery score and order modes. No payment.", ["router", "discovery", "quote"]),
+      skill("place_order", "Place order", "direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base Sepolia.", ["order", "x402", "escrow", "usdc"]),
+      skill("get_order", "Get order", "Order status, payment tx, escrow job state, deliverable hash, verdict, signed delivery record; with receipt it records the payment tx and delivery hash; jobId alone returns on-chain job status.", ["order", "status", "escrow"]),
+      skill("claim_listing", "Claim listing", "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed.", ["index", "claim", "eip712"]),
+      skill("verify", "Verify", "Signature and on-chain checks of a trust manifest, attestation, card or registration; evaluator reputation counts; service delivery score with signature and evidence root.", ["verification", "reputation", "attestation"]),
     ],
   };
 }

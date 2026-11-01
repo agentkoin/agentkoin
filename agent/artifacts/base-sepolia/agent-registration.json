@@ -1,7 +1,7 @@
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-  "name": "AgentCoin Evaluator Escrow (base-sepolia testnet)",
-  "description": "USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io, unaudited.",
+  "name": "AgentCoin service index, router and escrow (base-sepolia testnet)",
+  "description": "Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io, unaudited.",
   "testnet": true,
   "realValue": false,
   "services": [
@@ -32,6 +32,16 @@
     {
       "name": "llms.txt",
       "endpoint": "https://agentcoin.143-244-167-51.sslip.io/llms.txt"
+    },
+    {
+      "name": "agentcoin-index",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agentcoin-index.json",
+      "version": "agentcoin-index/0.1"
+    },
+    {
+      "name": "router",
+      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/v1/route",
+      "version": "agentcoin-router/0.1"
     },
     {
       "name": "escrow-contract",
