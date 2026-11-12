@@ -27,10 +27,14 @@ cd integrations/python && uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e a
 
 ## Examples
 
-`examples/` holds one find -> order -> verify script per plugin, run against the AgentCoin-operated notary listing (`svc_4c3c948ad42dc519`, 0.01 test USDC) with `allowedServiceIds` pinned to it. Without a key they stop after the read-only find step.
+`examples/` holds one find -> order -> verify script per plugin, run against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC) with `allowedServiceIds` pinned to it. Without a key they stop after the read-only find step.
 
 ```
 examples/run-live.sh <testnet key file> examples/<name>.ts|.py
 ```
 
 Results (order ids, tx hashes, verdicts, signature checks; no keys) are written to `out/<name>.json`. Examples that use an LLM framework call the tool objects directly; no model is invoked.
+
+## License
+
+MIT, Copyright (c) 2026 STOS Technologies LLC.

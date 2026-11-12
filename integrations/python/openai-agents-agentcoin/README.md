@@ -60,4 +60,8 @@ Environment read by `fromEnv()` / `from_env()`:
 
 `Runner.run` exports traces to OpenAI by default; `OPENAI_AGENTS_DISABLE_TRACING=1` turns that off. The example and tests call the FunctionTools directly and do not start a run.
 
-Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_4c3c948ad42dc519`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+
+## License
+
+MIT, Copyright (c) 2026 STOS Technologies LLC.

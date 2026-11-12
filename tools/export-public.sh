@@ -36,6 +36,7 @@ done < <(git ls-files -z -- "${ALLOW[@]}")
 echo "copied $n files"
 
 cp "$TPL/README.md" "$DEST/README.md"; cp "$TPL/LICENSE" "$DEST/LICENSE"; cp "$TPL/gitignore" "$DEST/.gitignore"
+cp "$TPL/CONTRIBUTING.md" "$DEST/CONTRIBUTING.md"; cp "$TPL/SECURITY.md" "$DEST/SECURITY.md"; cp "$TPL/REPO-META.md" "$DEST/REPO-META.md"
 
 # Public subset of the deployment record: addresses and parameters only (no deployer, keeper, tx or operator fields).
 mkdir -p "$DEST/deployments"
@@ -65,7 +66,7 @@ patch python/langchain-agentcoin/pyproject.toml 'classifiers = ["Private :: Do N
 [project.optional-dependencies]
 test = ["langgraph>=0.2"]'
 patch python/agentcoin-core/src/agentcoin_core/escrow_hint.py 'Mirrors integrations/x402-escrow-hint/index.mjs' 'Mirrors x402-escrow-hint/index.mjs'
-# License metadata: MIT everywhere (LICENSE: MIT, Copyright (c) 2026 AgentCoin). Fails if any package says otherwise.
+# License metadata: MIT everywhere (LICENSE: MIT, Copyright (c) 2026 STOS Technologies LLC). Fails if any package says otherwise.
 node -e '
 const fs = require("fs"); let bad = [];
 for (const f of process.argv.slice(1)) { const j = JSON.parse(fs.readFileSync(f, "utf8")); if (j.license !== "MIT") bad.push(f); }
@@ -73,6 +74,16 @@ const l = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
 for (const [k, v] of Object.entries(l.packages)) if (!k.startsWith("node_modules/") && k !== "" && v.license !== "MIT") bad.push("package-lock.json:" + k);
 if (bad.length) { console.error("non-MIT license field: " + bad.join(", ")); process.exit(5); }' */package.json
 for f in python/*/pyproject.toml; do grep -q 'license = { text = "MIT" }' "$f" || { echo "non-MIT license: $f" >&2; exit 5; }; done
+grep -q 'Copyright (c) 2026 STOS Technologies LLC' LICENSE || { echo "LICENSE copyright is not STOS Technologies LLC" >&2; exit 5; }
+node -e '
+const fs = require("fs"); let bad = [];
+for (const f of process.argv.slice(1)) {
+  const j = JSON.parse(fs.readFileSync(f, "utf8"));
+  if (j.author !== "STOS Technologies LLC" || j.publisher !== "STOS Technologies LLC") bad.push(f);
+  if (j.private !== true) bad.push(f + ":private");
+}
+if (bad.length) { console.error("author/publisher/private mismatch: " + bad.join(", ")); process.exit(5); }' package.json */package.json
+for f in python/*/pyproject.toml; do grep -q 'authors = \[{ name = "STOS Technologies LLC" }\]' "$f" || { echo "missing STOS authors: $f" >&2; exit 5; }; done
 for f in mcp/snippets/*; do node -e 'const fs=require("fs");const f=process.argv[1];fs.writeFileSync(f,fs.readFileSync(f,"utf8").split("/ABSOLUTE/PATH/agentcoin/integrations/").join("/ABSOLUTE/PATH/agentcoin-public/"))' "$f"; done
 # Guard: forbidden patterns. Public export must not contain the droplet IP, sslip hostname, or private paths.
 hits=$(rg -n --hidden -g '!.git' -g '!.gitignore' -g '!node_modules' -g '!.venv' -g '!package-lock.json' \
