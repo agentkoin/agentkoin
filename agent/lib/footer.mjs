@@ -5,7 +5,8 @@
 
 export const FOOTER_VERSION = "agentcoin-footer/v1";
 
-// Local, unpublished integrations (no registry install commands exist for them).
+// Client libraries and framework plugins live in the public source repository.
+// They are not published to npm or PyPI yet (published: false; no install commands).
 export const PLUGINS = [
   ["@agentcoin/core", "npm", "integrations/core-ts"],
   ["@agentcoin/mcp", "npm", "integrations/mcp"],
@@ -19,7 +20,7 @@ export const PLUGINS = [
   ["langchain-agentcoin", "pypi", "integrations/python/langchain-agentcoin"],
   ["openai-agents-agentcoin", "pypi", "integrations/python/openai-agents-agentcoin"],
   ["crewai-agentcoin", "pypi", "integrations/python/crewai-agentcoin"],
-].map(([name, ecosystem, localPath]) => ({ name, ecosystem, published: false, localPath, localPathBase: "AgentCoin source repo (not publicly hosted)" }));
+].map(([name, ecosystem, localPath]) => ({ name, ecosystem, published: false, localPath, localPathBase: "https://github.com/stos-technologies/agentcoin" }));
 
 /** @param {string} publicUrl */
 export function makeFooter(publicUrl) {

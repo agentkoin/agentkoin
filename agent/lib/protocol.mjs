@@ -7,11 +7,24 @@ import { parseEventLogs } from "viem";
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { AGENT_DIR } from "./config.mjs";
+import { AGENT_DIR, MAX_LOG_RANGE } from "./config.mjs";
 import { STATES, OUTCOMES, CHAIN_ID, NETWORK, VALUE_LABEL } from "./config.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
 const BPS = 10000n;
+
+// Bound evidence log scans per call so GET /v1/orders/{id} and /v1/jobs/{id} stay on the
+// contract view (getJob) and never walk from deploy to head in one request. Progress is
+// stored in jobcache.sqlite (scanned_to) and the next call continues. State comes from
+// getJob / getDispute, which already distinguish Funded, Submitted, Completed, Rejected,
+// Expired and the other on-chain states (there is no separate Refunded state).
+const defaultEvidenceMaxBlocks = () => {
+  const env = process.env.AGENTCOIN_JOB_EVIDENCE_MAX_BLOCKS;
+  if (env != null && env !== "") return BigInt(env);
+  const step = Number(MAX_LOG_RANGE);
+  return BigInt(step > 0 ? step * 6 : 1200);
+};
+
 
 export function envelope(c, blockNumber) {
   return {
@@ -123,7 +136,7 @@ export function jobCache(file) {
   }
   return _jc;
 }
-export async function jobEvidence(c, id, state, head, fromBlock, getLogs = rawLogsChunked) {
+export async function jobEvidence(c, id, state, head, fromBlock, getLogs = rawLogsChunked, { maxBlocks } = {}) {
   const db = jobCache();
   const esc = c.escrow.address.toLowerCase();
   const row = db.prepare("SELECT * FROM job_cache WHERE escrow = ? AND job_id = ?").get(esc, String(id));
@@ -132,16 +145,21 @@ export async function jobEvidence(c, id, state, head, fromBlock, getLogs = rawLo
   const deploy = BigInt(c.d?.deployBlock ?? 0);
   let from = row ? BigInt(row.scanned_to) + 1n : fromBlock != null ? BigInt(fromBlock) : deploy;
   if (from < deploy) from = deploy;
-  if (from <= head) {
-    const logs = parseEventLogs({ abi: c.escrow.abi, logs: await getLogs(c.escrow.address, from, head), strict: false }).filter((l) => l.args?.jobId === id);
+  const cap = maxBlocks === undefined ? defaultEvidenceMaxBlocks() : maxBlocks == null ? null : BigInt(maxBlocks);
+  let scanTo = head;
+  if (cap != null && cap >= 0n && from <= head && scanTo - from + 1n > cap) scanTo = from + cap - 1n;
+  if (from <= scanTo && (cap == null || cap > 0n)) {
+    const logs = parseEventLogs({ abi: c.escrow.abi, logs: await getLogs(c.escrow.address, from, scanTo), strict: false }).filter((l) => l.args?.jobId === id);
     for (const l of logs) ev.push({ event: l.eventName, txHash: l.transactionHash, blockNumber: s(l.blockNumber), logIndex: l.logIndex });
   }
-  const fin = TERMINAL_STATES.has(state) ? 1 : 0;
-  db.prepare("INSERT INTO job_cache (escrow, job_id, scanned_to, state, final, evidence) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(escrow, job_id) DO UPDATE SET scanned_to = excluded.scanned_to, state = excluded.state, final = excluded.final, evidence = excluded.evidence").run(esc, String(id), String(head > from - 1n ? head : from - 1n), state, fin, JSON.stringify(ev));
+  const scannedTo = scanTo >= from && (cap == null || cap > 0n) ? scanTo : from - 1n;
+  const reachedHead = scannedTo >= head || from > head;
+  const fin = TERMINAL_STATES.has(state) && reachedHead ? 1 : 0;
+  db.prepare("INSERT INTO job_cache (escrow, job_id, scanned_to, state, final, evidence) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(escrow, job_id) DO UPDATE SET scanned_to = excluded.scanned_to, state = excluded.state, final = excluded.final, evidence = excluded.evidence").run(esc, String(id), String(scannedTo), state, fin, JSON.stringify(ev));
   return ev;
 }
 
-export async function jobStatus(jobId, { fromBlock } = {}) {
+export async function jobStatus(jobId, { fromBlock, maxEvidenceBlocks } = {}) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
   const id = BigInt(jobId);
@@ -149,7 +167,7 @@ export async function jobStatus(jobId, { fromBlock } = {}) {
   if (id === 0n || id > count) return { ...envelope(c, blockNumber), jobId: s(id), exists: false };
   const [j, d] = await Promise.all([read(c.escrow, "getJob", [id]), read(c.escrow, "getDispute", [id])]);
   const cfg = await read(c.escrow, "config", [j.configVersion]);
-  const evidence = await jobEvidence(c, id, STATES[j.state], blockNumber, fromBlock);
+  const evidence = await jobEvidence(c, id, STATES[j.state], blockNumber, fromBlock, rawLogsChunked, { maxBlocks: maxEvidenceBlocks });
   const job = {
     jobId: s(id),
     exists: true,

@@ -32,7 +32,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.6";
+export const VERSION = "0.5.7";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -785,10 +785,10 @@ export function createApp(opts = {}) {
         if (p === "/v1/services") {
           stats.inc("servicesSearch");
           const g = (k) => u.searchParams.get(k) ?? undefined;
-          return json(res, 200, router.search({ q: g("q"), protocol: g("protocol"), maxPrice: g("maxPrice"), minScore: g("minScore"), claimed: g("claimed"), network: g("network"), cursor: g("cursor"), limit: g("limit") }));
+          return json(res, 200, { ...router.search({ q: g("q"), protocol: g("protocol"), maxPrice: g("maxPrice"), minScore: g("minScore"), claimed: g("claimed"), network: g("network"), cursor: g("cursor"), limit: g("limit") }), agentcoin: router.footer({ verified: false, checks: {} }) });
         }
         let m;
-        if ((m = p.match(/^\/v1\/services\/(svc_[0-9a-f]{16})$/))) return json(res, 200, router.get(m[1], { skillsOffset: u.searchParams.get("skillsOffset"), skillsLimit: u.searchParams.get("skillsLimit") }));
+        if ((m = p.match(/^\/v1\/services\/(svc_[0-9a-f]{16})$/))) return json(res, 200, { ...router.get(m[1], { skillsOffset: u.searchParams.get("skillsOffset"), skillsLimit: u.searchParams.get("skillsLimit") }), agentcoin: router.footer({ serviceId: m[1], verified: false, checks: {} }) });
         if ((m = p.match(/^\/v1\/reputation\/(svc_[0-9a-f]{16})$/))) return json(res, 200, await router.reputationWithFooter(m[1]));
         if ((m = p.match(/^\/v1\/orders\/(ord_[0-9a-f]{16})$/))) return json(res, 200, await router.getOrder(m[1]));
         if (p === "/.well-known/agentcoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
