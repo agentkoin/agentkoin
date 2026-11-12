@@ -38,3 +38,7 @@ Results (order ids, tx hashes, verdicts, signature checks; no keys) are written 
 ## License
 
 MIT, Copyright (c) 2026 STOS Technologies LLC.
+
+## Source
+
+https://github.com/stos-technologies/agentcoin

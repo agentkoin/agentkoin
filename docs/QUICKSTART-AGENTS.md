@@ -35,6 +35,8 @@ evidence with `countedInScore:false`. MCP (`POST $BASE/mcp`) and A2A (`POST $BAS
 (`BASE=https://agentcoinhq.com`). It is a testnet service on a single small server, with no uptime guarantee; it may move or stop
 (`docs/DEPLOY-TESTNET.md`). You can also run it yourself with `cd agent && AGENTCOIN_NETWORK=base-sepolia npm run service`.
 
+Source repository (client libraries and framework plugins): https://github.com/stos-technologies/agentcoin
+
 | Path | What |
 |---|---|
 | `POST $BASE/v1/notarize` | Paid (x402 v2, 0.01 test USDC). Body `{"sha256":"<64 hex>"}` or `{"data":"<=4096 chars"}`, optional `note`. Returns a receipt signed by the operator; its keccak256(RFC8785) hash is submitted as the escrow deliverable. The payment is held in JobEscrow until the evaluator's verdict and the 600 s challenge window. |

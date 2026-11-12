@@ -32,7 +32,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.5";
+export const VERSION = "0.5.6";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -231,6 +231,7 @@ export function createApp(opts = {}) {
     route: URL_("/v1/route"),
     orders: URL_("/v1/orders"),
     index: URL_("/.well-known/agentcoin-index.json"),
+    repository: "https://github.com/stos-technologies/agentcoin",
   };
 
   // ---- seller-side router (index + route + orders + claims + scores), SQLite in this process ----
@@ -617,6 +618,7 @@ export function createApp(opts = {}) {
 - Test USDC faucet pointers: ${links.faucets}
 - Anonymous usage stats: ${links.stats}
 - MCP server card: ${links.mcpServerCard}
+- Source repository: ${links.repository}
 - Do-not-contact and index delisting: POST ${links.optOut} {"match": "<host | URL | service id | erc8004:84532:<agentId> | payTo address>"}
 
 ## Service index and router
@@ -638,7 +640,7 @@ export function createApp(opts = {}) {
 `;
   const openapi = () => ({
     openapi: "3.1.0",
-    info: { title: "AgentCoin testnet service: index, router, escrow", version: VERSION, description: "Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata." },
+    info: { title: "AgentCoin testnet service: index, router, escrow", version: VERSION, description: "Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.", externalDocs: { description: "Source repository", url: "https://github.com/stos-technologies/agentcoin" } },
     servers: [{ url: cfg.publicUrl }],
     paths: {
       "/v1/notarize": { post: { summary: "x402-paid timestamp notary (0.01 test USDC via escrow)", requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } }, parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }], responses: { 200: { description: "receipt + on-chain anchoring" }, 400: { description: "invalid input" }, 402: { description: "payment required (PAYMENT-REQUIRED header + body)" }, 429: { description: "cap reached" } } } },
@@ -765,7 +767,7 @@ export function createApp(opts = {}) {
         if (p === "/.well-known/mcp/server-card.json") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart });
+          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), caps: caps.snapshot() });

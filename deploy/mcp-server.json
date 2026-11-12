@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.REPLACE_WITH_GITHUB_USER/agentcoin-testnet",
+  "name": "io.github.stos-technologies/agentcoin-testnet",
   "title": "AgentCoin escrow (Base Sepolia testnet)",
   "description": "Testnet-only USDC escrow with staked evaluators: quotes, unsigned job txs, job status, evaluator reputation, attestation verification.",
   "version": "0.4.0",
-  "repository": { "url": "https://github.com/REPLACE_WITH_GITHUB_USER/agentcoin", "source": "github" },
+  "repository": { "url": "https://github.com/stos-technologies/agentcoin", "source": "github" },
   "remotes": [{ "type": "streamable-http", "url": "https://agentcoinhq.com/mcp" }]
 }
