@@ -2,7 +2,11 @@
 
 The service runs on Base Sepolia only, uses test USDC, and costs $0.
 
-## Status: hosted at https://agentcoin.143-244-167-51.sslip.io
+## Status: hosted at https://agentcoinhq.com
+
+As of 2026-11-11 20:10 ET the public URL is `https://agentcoinhq.com` (also `https://api.agentcoinhq.com`). The previous sslip URL `https://agentcoin.143-244-167-51.sslip.io` still reaches the same container. Caddy has a site block for both new names in addition to the original sslip block. `AGENTCOIN_BASE_URL` in `/etc/agentcoin/testnet.env` is `https://agentcoinhq.com`. llms.txt, OpenAPI, the MCP server card, and the 402 resource URL are built from that value; the signed agent card, ERC-8004 registration, and trust manifest were re-signed in the running `agentcoin-testnet:0.5.3` container. ERC-8004 agent #10494's on-chain `agentURI` is unchanged and still `https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json`. Rollback container: `agentcoin-testnet-0.5.3-sslip`. Backups: `/var/lib/agentcoin/{router.sqlite,jobs.json,stats.json}.bak-pre-domain` and `/etc/agentcoin/testnet.env.bak-pre-domain`.
+
+### Original droplet deploy (2026-10-31)
 
 Since 2026-10-31 02:23 UTC the service runs on Carter's own DigitalOcean droplet `ai-agents-01` (Ubuntu 24.04, 2 vCPU,
 4 GB), which also runs other services. The change was additive only: nothing existing was stopped, restarted or
@@ -10,14 +14,14 @@ reconfigured.
 
 | Piece | Value |
 |---|---|
-| Public URL | `https://agentcoin.143-244-167-51.sslip.io` (sslip.io wildcard DNS resolves to the droplet IP) |
+| Public URL | `https://agentcoinhq.com` (also `https://api.agentcoinhq.com`); `https://agentcoin.143-244-167-51.sslip.io` still works |
 | TLS | Let's Encrypt via Caddy (tls-alpn-01 on :443) |
 | Container | `agentcoin-testnet`, image `agentcoin-testnet:0.4.0` built from `deploy/Dockerfile.prebuilt` (context from `deploy/make-context.sh`: git-tracked files plus contract ABIs, no `.secrets`, no keys), `--restart unless-stopped`, `--network host`, listening on `127.0.0.1:8402` only, `--memory 512m --cpus 1`, log rotation 3x10 MB, runs as uid 1000 (`node`) |
 | Keys | `/etc/agentcoin/testnet.env` (root:root, 0600, dir 0700), passed with `--env-file`: `AGENTCOIN_{RELAYER,PROVIDER,EVALUATOR,OPERATOR}_KEY` (throwaway testnet keys) plus `AGENTCOIN_HOSTED=1`, `AGENTCOIN_BASE_URL`. Not in the image. The deployer key is not on the server. |
 | State | `/var/lib/agentcoin` (jobs, stats, opt-outs), mounted into the container |
 | Reverse proxy | one added site block in `/etc/caddy/Caddyfile` (backup `Caddyfile.bak-20261031T022244Z`), `bind 143.244.167.51`, `reverse_proxy 127.0.0.1:8402`. That Caddy runs with `admin off`, so `caddy reload` and `systemctl reload` cannot work; the config was applied with `SIGUSR1` to the running Caddy, which Caddy documents as a reload from the config file. The PID did not change. |
 | Firewall | unchanged (80/443 were already open) |
-| Artifacts | pre-signed in the repo for `https://agentcoin.143-244-167-51.sslip.io` (`AGENTCOIN_HOSTED=1`); the container serves them as built |
+| Artifacts | re-signed in the running 0.5.3 container for `https://agentcoinhq.com` (`AGENTCOIN_HOSTED=1`) on 2026-11-11; originally pre-signed in the image for the sslip URL |
 
 Only one instance may run the background verdict/finalize loop with these keys. Do not start another copy (for example
 `npm run service` on another machine with the same keys) while this one is up.
@@ -78,7 +82,7 @@ Done for the droplet host: tx `0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c3
 ## Verifying a deployment from outside
 
 ```bash
-B=https://agentcoin.143-244-167-51.sslip.io
+B=https://agentcoinhq.com
 curl -s $B/healthz
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $B/v1/notarize -H 'content-type: application/json' -d '{"data":"x"}'   # expect 402
 curl -s -X POST $B/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
