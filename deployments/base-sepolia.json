@@ -816,7 +816,7 @@
     "owner": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
     "agentRegistry": "eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e",
     "registerTx": "0x45e5c1484c2606fa6ad4aa2a06fede61ff6bf58933359971afba9c6908bda602",
-    "setAgentURITx": "0xad7c150d095570514fc0175a8d77c1ba961382daacfe2c33aae6fcd2bddaf848",
-    "agentURI": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json"
+    "setAgentURITx": "0xe6959d5d70c7dcf165b3124a8ae6bf4bdee414b89f64c8e3ff09ced2be9a27df",
+    "agentURI": "https://agentcoinhq.com/.well-known/agent-registration.json"
   }
 }

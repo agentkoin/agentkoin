@@ -31,8 +31,8 @@ evidence with `countedInScore:false`. MCP (`POST $BASE/mcp`) and A2A (`POST $BAS
 
 ## 0. Public service (v0.4)
 
-`agent/service/app.mjs` is one HTTP app that serves everything below. **Hosted at `https://agentcoin.143-244-167-51.sslip.io`**
-(`BASE=https://agentcoin.143-244-167-51.sslip.io`). It is a testnet service on a single small server, with no uptime guarantee; it may move or stop
+`agent/service/app.mjs` is one HTTP app that serves everything below. **Hosted at `https://agentcoinhq.com`**
+(`BASE=https://agentcoinhq.com`). It is a testnet service on a single small server, with no uptime guarantee; it may move or stop
 (`docs/DEPLOY-TESTNET.md`). You can also run it yourself with `cd agent && AGENTCOIN_NETWORK=base-sepolia npm run service`.
 
 | Path | What |
@@ -311,6 +311,6 @@ evaluator was slashed 0.5 and reimbursed 0.5 from stake; the treasury received 0
 - Testnet only (84532). Contracts are unaudited.
 - MockArbitrator decides disputes by its owner's hand; 0.5 USDC from the v0.3 smoke dispute is held in it and has no withdraw path.
 - Keeper threshold k = 1 (the deployer). Funds that reach a route other than through `settle` are credited only by that keeper.
-- Hosting: one container on a single small server at `https://agentcoin.143-244-167-51.sslip.io`, behind Caddy (Let's Encrypt TLS). No uptime guarantee; see `docs/DEPLOY-TESTNET.md`. Listings: ERC-8004 identity (#10494) only, its agentURI points at `https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json`. The service is not in the x402 Bazaar, the MCP Registry, or any MCP directory yet.
+- Hosting: one container on a single small server at `https://agentcoinhq.com`, behind Caddy (Let's Encrypt TLS). No uptime guarantee; see `docs/DEPLOY-TESTNET.md`. Listings: ERC-8004 identity (#10494) only, its agentURI points at `https://agentcoinhq.com/.well-known/agent-registration.json`. The service is not in the x402 Bazaar, the MCP Registry, or any MCP directory yet.
 - The relayer is funded with about 0.00015 ETH (Base Sepolia). That covers roughly 48 relayed settle+finalize pairs; after that, paid calls fail with a cap/gas reason until it is refilled.
 - Kleros and UMA arbitrator adapters exist in `src/arbitration/` as interface stubs tested against mocks only; they are not deployed.
