@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Caps, utcDay } from "../service/caps.mjs";
-import { Stats, uaBucket, refBucket } from "../service/stats.mjs";
+import { Stats, uaBucket, refBucket, classifyPayers, parseDemoBuyers } from "../service/stats.mjs";
 import { createApp, parseNotarizeInput, clientIp, receiptHash } from "../service/app.mjs";
 
 const A = "0x1111111111111111111111111111111111111111";
@@ -195,6 +195,54 @@ test("HTTP: door-knocker v2 ref attribution (query or header, validated, per var
     app.stats.flush();
     assert.ok(!readFileSync(path.join(dir, "stats.json"), "utf8").includes("6.6.6.6"));
   } finally {
+    await app.stop();
+  }
+});
+
+test("stats: classifyPayers and parseDemoBuyers", () => {
+  const internal = [A, "0x3333333333333333333333333333333333333333"];
+  assert.deepEqual(classifyPayers([A, B, A], internal), { uniqueInternalPayerAddresses: 1, uniqueOutsidePayerAddresses: 1 });
+  assert.deepEqual(classifyPayers([], internal), { uniqueInternalPayerAddresses: 0, uniqueOutsidePayerAddresses: 0 });
+  assert.deepEqual(classifyPayers([B], []), { uniqueInternalPayerAddresses: 0, uniqueOutsidePayerAddresses: 1 });
+  assert.deepEqual(classifyPayers(["not-an-address", A], [A]), { uniqueInternalPayerAddresses: 1, uniqueOutsidePayerAddresses: 0 });
+  const demos = parseDemoBuyers(`stos-demo-buyer-1:${A}, stos-demo-buyer-2:${B}, bad, x:0xzz, stos-demo-buyer-1:${A}`);
+  assert.equal(demos.length, 2);
+  assert.equal(demos[0].label, "stos-demo-buyer-1");
+  assert.equal(demos[0].address, A);
+  assert.equal(demos[0].operatedBy, "STOS Technologies LLC");
+  assert.equal(demos[0].kind, "internal-demo");
+  assert.equal(demos[1].label, "stos-demo-buyer-2");
+  assert.deepEqual(parseDemoBuyers(""), []);
+});
+
+test("HTTP: /v1/stats splits internal vs outside payers and lists labeled demo buyers", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "acpayers-"));
+  const prevI = process.env.AGENTCOIN_INTERNAL_ADDRESSES;
+  const prevD = process.env.AGENTCOIN_DEMO_BUYERS;
+  process.env.AGENTCOIN_INTERNAL_ADDRESSES = A;
+  process.env.AGENTCOIN_DEMO_BUYERS = `stos-demo-buyer-1:${A}`;
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    app.stats.payer(A);
+    app.stats.payer(B);
+    const st = await (await fetch(base + "/v1/stats")).json();
+    assert.equal(st.uniquePayerAddresses, 2);
+    assert.equal(st.uniqueInternalPayerAddresses, 1);
+    assert.equal(st.uniqueOutsidePayerAddresses, 1);
+    assert.equal(st.demoBuyers.length, 1);
+    assert.equal(st.demoBuyers[0].label, "stos-demo-buyer-1");
+    assert.equal(st.demoBuyers[0].operatedBy, "STOS Technologies LLC");
+    assert.equal(st.demoBuyers[0].kind, "internal-demo");
+    assert.equal(st.demoBuyers[0].hasPaid, true);
+    assert.equal(st.demoBuyers[0].address.toLowerCase(), A);
+    assert.equal(st.realValue, false);
+  } finally {
+    if (prevI === undefined) delete process.env.AGENTCOIN_INTERNAL_ADDRESSES;
+    else process.env.AGENTCOIN_INTERNAL_ADDRESSES = prevI;
+    if (prevD === undefined) delete process.env.AGENTCOIN_DEMO_BUYERS;
+    else process.env.AGENTCOIN_DEMO_BUYERS = prevD;
     await app.stop();
   }
 });

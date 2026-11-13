@@ -26,13 +26,13 @@ import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
 import { Caps } from "./caps.mjs";
-import { Stats, parseRef } from "./stats.mjs";
+import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.7";
+export const VERSION = "0.5.8";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -243,8 +243,14 @@ export function createApp(opts = {}) {
       a.push(privateKeyToAccount(keyFor("deployer")).address);
     } catch {}
     for (const x of String(env.AGENTCOIN_INTERNAL_ADDRESSES ?? "").split(",")) if (/^0x[0-9a-fA-F]{40}$/.test(x.trim())) a.push(x.trim());
+    for (const d of parseDemoBuyers(env.AGENTCOIN_DEMO_BUYERS)) a.push(d.address);
     return a;
   };
+  const demoBuyers = () =>
+    parseDemoBuyers(env.AGENTCOIN_DEMO_BUYERS).map((d) => {
+      const address = getAddress(d.address);
+      return { ...d, address, hasPaid: stats.payers.has(address.toLowerCase()) };
+    });
   const chainCtx = {
     get usdc() {
       return contracts().usdc.address;
@@ -770,7 +776,7 @@ export function createApp(opts = {}) {
           return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
-        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), caps: caps.snapshot() });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
         if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));

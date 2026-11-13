@@ -122,3 +122,45 @@ export class Stats {
     this.dirty = false;
   }
 }
+
+/** Split recorded payer addresses into internal (AgentCoin / STOS-operated) vs outside. */
+export function classifyPayers(payers, internalAddresses = []) {
+  const internal = new Set(
+    [...internalAddresses]
+      .map((a) => String(a).toLowerCase())
+      .filter((a) => /^0x[0-9a-f]{40}$/.test(a)),
+  );
+  const seen = new Set();
+  let uniqueInternalPayerAddresses = 0;
+  let uniqueOutsidePayerAddresses = 0;
+  for (const p of payers ?? []) {
+    const a = String(p).toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(a) || seen.has(a)) continue;
+    seen.add(a);
+    if (internal.has(a)) uniqueInternalPayerAddresses++;
+    else uniqueOutsidePayerAddresses++;
+  }
+  return { uniqueInternalPayerAddresses, uniqueOutsidePayerAddresses };
+}
+
+/** Parse AGENTCOIN_DEMO_BUYERS="label:0xabc...,label2:0xdef...". Labels are public; keys are never accepted. */
+export function parseDemoBuyers(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const part of String(raw ?? "").split(",")) {
+    const s = part.trim();
+    if (!s) continue;
+    const i = s.lastIndexOf(":");
+    if (i <= 0) continue;
+    const label = s.slice(0, i).trim();
+    const address = s.slice(i + 1).trim();
+    if (!/^[A-Za-z0-9._-]{1,40}$/.test(label)) continue;
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) continue;
+    const k = address.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ label, address, operatedBy: "STOS Technologies LLC", kind: "internal-demo" });
+  }
+  return out;
+}
+
