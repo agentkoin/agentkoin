@@ -147,8 +147,8 @@ test("HTTP: stats endpoint counts requests, value label on every JSON, free-rate
     assert.equal(blocked.status, 429);
     assert.equal((await blocked.json()).error, "free_rate_limit");
     assert.equal((await get("/healthz", "8.8.8.8")).status, 200); // other IP unaffected
-    const bad = await fetch(base + "/v1/notarize", { method: "POST", headers: { "x-forwarded-for": "9.9.9.9" }, body: "{}" });
-    assert.equal(bad.status, 400);
+    const unpaid = await fetch(base + "/v1/notarize", { method: "POST", headers: { "x-forwarded-for": "9.9.9.9" }, body: "{}" });
+    assert.equal(unpaid.status, 402);
     assert.equal((await fetch(base + "/mcp", { headers: { "x-forwarded-for": "9.9.9.9" } })).status, 405);
     app.stats.flush();
     const raw = readFileSync(path.join(dir, "stats.json"), "utf8");
@@ -374,5 +374,155 @@ test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a 
     assert.equal(buf.subarray(0, 8).toString("binary"), "\x89PNG\r\n\x1a\n");
   } finally {
     await app.stop();
+  }
+});
+
+test("HTTP: POST /v1/notarize with {} or an empty body returns 402 with the bazaar declaration", async () => {
+  const { validateDiscoveryExtension } = await import("@x402/extensions/bazaar");
+  const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    for (const body of ["{}", ""]) {
+      const r = await fetch(base + "/v1/notarize", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "5.5.5.5" },
+        body,
+      });
+      assert.equal(r.status, 402, `expected 402 for body=${JSON.stringify(body)}, got ${r.status}`);
+      const pr = await r.json();
+      assert.equal(pr.resource.serviceName, "AgentCoin");
+      assert.ok(pr.extensions?.bazaar);
+      assert.equal(validateDiscoveryExtension(pr.extensions.bazaar).valid, true);
+      const schemes = pr.accepts.map((a) => a.scheme);
+      assert.ok(schemes.includes("exact") && schemes.includes("agentcoin-escrow"));
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test("HTTP: openapi.json documents x402 pricing, a 402 response, contact, and icon", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const [spec, challenge] = await Promise.all([
+      fetch(base + "/openapi.json", { headers: { "x-forwarded-for": "5.5.5.6" } }).then((r) => r.json()),
+      fetch(base + "/v1/notarize", { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "5.5.5.6" }, body: "{}" }).then((r) => r.json()),
+    ]);
+    const ex = challenge.accepts.find((a) => a.scheme === "exact");
+    const pay = spec.paths["/v1/notarize"].post["x-payment"];
+    assert.equal(pay.scheme, "exact");
+    assert.equal(pay.network, ex.network);
+    assert.equal(String(pay.amount), String(ex.amount));
+    assert.equal(pay.payTo, ex.payTo);
+    assert.equal(pay.asset, ex.asset);
+    assert.equal(pay.price, "0.01");
+    assert.equal(spec.info.contact.url, "https://github.com/stos-technologies/agentcoin");
+    assert.equal(spec.info.contact.email, undefined);
+    assert.equal(spec.info["x-icon"], "https://agentcoinhq.com/icon.png");
+    assert.equal(spec.info["x-logo"].url, "https://agentcoinhq.com/icon.png");
+    const r402 = spec.paths["/v1/notarize"].post.responses["402"];
+    assert.ok(r402);
+    assert.ok(r402.headers["PAYMENT-REQUIRED"]);
+    assert.ok(r402.content["application/json"]);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("HTTP: GET /.well-known/x402 is the well-known file byte-for-byte", async () => {
+  const { readFileSync } = await import("node:fs");
+  const expected = readFileSync(new URL("../static/well-known-x402.json", import.meta.url));
+  const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const r = await fetch(base + "/.well-known/x402", { headers: { "x-forwarded-for": "5.5.5.7" } });
+    assert.equal(r.status, 200);
+    assert.ok(r.headers.get("content-type").startsWith("application/json"));
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.deepEqual(buf, expected);
+    const doc = JSON.parse(buf.toString("utf8"));
+    const ex = doc.resources[0].accepts.find((a) => a.scheme === "exact");
+    assert.equal(ex.payTo, "0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f");
+    assert.equal(ex.amount, "10000");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("findUsdcTransferToRoute matches from, to, value and ignores other logs", async () => {
+  const { encodeEventTopics, encodeAbiParameters, parseAbiItem } = await import("viem");
+  const { findUsdcTransferToRoute, attachedTxHashes, jobCreatedFromReceipt } = await import("../x402/route-deposit.mjs");
+  const token = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+  const route = "0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f";
+  const from = "0x0b47dc4d735d37f38Cb74b74A52927DafdeDF388";
+  const other = "0x745528C4E0CBdA5759175A660da06d0aaA72db7F";
+  const event = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+  const topics = encodeEventTopics({ abi: [event], eventName: "Transfer", args: { from, to: route } });
+  const data = encodeAbiParameters([{ type: "uint256" }], [10000n]);
+  const receipt = {
+    status: "success",
+    transactionHash: "0x" + "11".repeat(32),
+    blockNumber: 1n,
+    logs: [
+      { address: token, logIndex: 0, topics: encodeEventTopics({ abi: [event], eventName: "Transfer", args: { from: other, to: route } }), data: encodeAbiParameters([{ type: "uint256" }], [10000n]) },
+      { address: token, logIndex: 1, topics, data },
+    ],
+  };
+  const hit = findUsdcTransferToRoute(receipt, { token, route, from, value: 10000n });
+  assert.equal(hit.logIndex, 1);
+  assert.equal(hit.from.toLowerCase(), from.toLowerCase());
+  assert.equal(hit.value, 10000n);
+  assert.equal(findUsdcTransferToRoute(receipt, { token, route, from, value: 1n }), null);
+  assert.equal(jobCreatedFromReceipt({ status: "success", logs: [] }, []), null);
+  assert.deepEqual(attachedTxHashes({ payload: { txHash: "0xabc", settleTx: "0xabc", attestTx: "0xdef" } }), ["0xabc", "0xdef"]);
+});
+
+test("dexterVerifyExact falls back to v1 base-sepolia when v2 exact requires permit2", async () => {
+  const http = await import("node:http");
+  const { dexterVerifyExact, v1ExactPayload } = await import("../x402/dexter.mjs");
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      seen.push({ url: req.url, body });
+      if (body.paymentPayload?.x402Version === 2) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "exact on this network requires permit2" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ isValid: true, invalidReason: "" }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const resource = { url: "https://agentcoinhq.com/v1/notarize", description: "Timestamp notary", mimeType: "application/json" };
+    const paymentRequirements = { scheme: "exact", network: "eip155:84532", amount: "10000", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", payTo: "0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f", maxTimeoutSeconds: 300, extra: { name: "USDC", version: "2" }, resource, description: resource.description };
+    const paymentPayload = { x402Version: 2, resource, accepted: { scheme: "exact", network: "eip155:84532" }, payload: { signature: "0xsig", authorization: { from: "0x0b47dc4d735d37f38Cb74b74A52927DafdeDF388", to: paymentRequirements.payTo, value: "10000" } } };
+    const out = await dexterVerifyExact(
+      { paymentPayload, paymentRequirements },
+      { env: { DEXTER_FACILITATOR_URL: `http://127.0.0.1:${server.address().port}` } },
+    );
+    assert.equal(out.ok, true);
+    assert.equal(out.fallback, true);
+    assert.equal(out.versionUsed, 1);
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1].body.paymentPayload.x402Version, 1);
+    assert.equal(seen[1].body.paymentPayload.network, "base-sepolia");
+    assert.equal(seen[1].body.paymentPayload.resource, "https://agentcoinhq.com/v1/notarize");
+    assert.equal(seen[1].body.paymentRequirements.network, "base-sepolia");
+    const v1 = v1ExactPayload({ authorization: paymentPayload.payload.authorization, signature: "0xsig", resource });
+    assert.equal(v1.resource, resource.url);
+  } finally {
+    server.close();
   }
 });

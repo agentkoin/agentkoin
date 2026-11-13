@@ -26,6 +26,7 @@ import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
 import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
+import { findUsdcTransferToRoute, jobCreatedFromReceipt, depositAttestedFromReceipt, attachedTxHashes } from "../x402/route-deposit.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
@@ -34,7 +35,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.9";
+export const VERSION = "0.5.10";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -431,6 +432,12 @@ export function createApp(opts = {}) {
       return {};
     }
   }
+  function sendWellKnownX402(res) {
+    // Byte-for-byte: do not run the body through json()/label().
+    const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
+    res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
+    res.end(buf);
+  }
   function sendIcon(res) {
     const buf = readFileSync(path.join(AGENT_DIR, "static", "icon.png"));
     res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
@@ -475,6 +482,41 @@ export function createApp(opts = {}) {
     if (!created) throw new Error(`settle produced no escrow job (${hash})`);
     stats.inc("jobsOpened");
     return { transaction: hash, jobId: created.args.jobId, blockNumber: receipt.blockNumber, payer: getAddress(au.from) };
+  }
+
+  // After a third-party facilitator (e.g. Dexter) has already submitted the EIP-3009
+  // transfer to the EscrowDepositRoute, factory.settle cannot consume the nonce again.
+  // Recover the escrow job from Transfer / JobCreated / DepositAttested logs on the
+  // attached tx hashes (settle and/or keeper attest). Does not change the unused-nonce path.
+  async function findJobFromExactTransfer(paymentPayload, requirements) {
+    const c = contracts();
+    const au = paymentPayload?.payload?.authorization;
+    if (!au?.from || !au?.value || !requirements?.payTo) return null;
+    const hashes = attachedTxHashes(paymentPayload);
+    if (!hashes.length) return null;
+    for (const hash of hashes) {
+      const receipt = await publicClient.getTransactionReceipt({ hash }).catch(() => null);
+      if (!receipt || receipt.status !== "success") continue;
+      const transfer = findUsdcTransferToRoute(receipt, { token: c.usdc.address, route: requirements.payTo, from: au.from, value: au.value });
+      const created = jobCreatedFromReceipt(receipt, ABI.escrow);
+      const attested = depositAttestedFromReceipt(receipt, ABI.routeFactory);
+      let jobId = created?.args?.jobId ?? attested?.args?.jobId;
+      if (jobId == null) continue;
+      const j = await read(c.escrow, "getJob", [BigInt(jobId)]).catch(() => null);
+      if (!j) continue;
+      if (getAddress(j.client) !== getAddress(au.from)) continue;
+      if (BigInt(j.amount) < BigInt(au.value)) continue;
+      return { transaction: hash, jobId: BigInt(jobId), blockNumber: receipt.blockNumber, payer: getAddress(au.from), recoveredFromRoute: true, transfer: transfer ? { txHash: transfer.txHash, logIndex: transfer.logIndex } : null };
+    }
+    // A Dexter settle tx may only contain the USDC Transfer; the job is in a later attest tx.
+    // If we saw a matching Transfer but no job, report that so the caller can wait/attest.
+    for (const hash of hashes) {
+      const receipt = await publicClient.getTransactionReceipt({ hash }).catch(() => null);
+      if (!receipt) continue;
+      const transfer = findUsdcTransferToRoute(receipt, { token: c.usdc.address, route: requirements.payTo, from: au.from, value: au.value });
+      if (transfer) return { pendingAttestation: true, transaction: hash, payer: getAddress(au.from), transfer };
+    }
+    return null;
   }
 
   async function verifyEscrowJob(paymentPayload) {
@@ -664,12 +706,55 @@ export function createApp(opts = {}) {
 - Daily caps per IP, per payer address, and a global gas budget; see ${URL_("/v1/caps")}
 - This host is a testnet deployment; endpoints may move or stop.
 `;
-  const openapi = () => ({
+  const openapi = async () => {
+    const ex = await exactRequirements();
+    const priceUsdc = (Number(ex.amount) / 1e6).toString();
+    const xPayment = {
+      x402Version: 2,
+      scheme: "exact",
+      network: ex.network,
+      amount: String(ex.amount),
+      price: priceUsdc,
+      asset: ex.asset,
+      assetName: ex.extra?.name ?? "USDC",
+      payTo: ex.payTo,
+      description: `Fixed ${priceUsdc} USDC on Base Sepolia (test USDC, 6 decimals).`,
+    };
+    return {
     openapi: "3.1.0",
-    info: { title: "AgentCoin testnet service: index, router, escrow", version: VERSION, description: "Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.", externalDocs: { description: "Source repository", url: "https://github.com/stos-technologies/agentcoin" } },
+    info: {
+      title: "AgentCoin testnet service: index, router, escrow",
+      version: VERSION,
+      description: "Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
+      contact: { url: "https://github.com/stos-technologies/agentcoin" },
+      "x-logo": { url: "https://agentcoinhq.com/icon.png", altText: "AgentCoin" },
+      "x-icon": "https://agentcoinhq.com/icon.png",
+      externalDocs: { description: "Source repository", url: "https://github.com/stos-technologies/agentcoin" },
+    },
     servers: [{ url: cfg.publicUrl }],
     paths: {
-      "/v1/notarize": { post: { summary: "x402-paid timestamp notary (0.01 test USDC via escrow)", requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } }, parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }], responses: { 200: { description: "receipt + on-chain anchoring" }, 400: { description: "invalid input" }, 402: { description: "payment required (PAYMENT-REQUIRED header + body)" }, 429: { description: "cap reached" } } } },
+      "/v1/notarize": { post: {
+        summary: "x402-paid timestamp notary (0.01 test USDC via escrow)",
+        "x-payment": xPayment,
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } },
+        parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }],
+        responses: {
+          200: { description: "receipt + on-chain anchoring" },
+          400: { description: "invalid input" },
+          402: {
+            description: "Payment required. The JSON body and the PAYMENT-REQUIRED header carry the same x402 v2 challenge (exact 0.01 USDC on Base Sepolia plus agentcoin-escrow).",
+            headers: { "PAYMENT-REQUIRED": { schema: { type: "string" }, description: "base64-encoded x402 v2 PaymentRequired JSON" } },
+            content: { "application/json": { schema: { type: "object", required: ["x402Version", "resource", "accepts"], properties: {
+              x402Version: { type: "integer", const: 2 },
+              error: { type: "string" },
+              resource: { type: "object", properties: { url: { type: "string", format: "uri" }, serviceName: { type: "string" }, iconUrl: { type: "string", format: "uri" } } },
+              accepts: { type: "array", items: { type: "object", properties: { scheme: { type: "string" }, network: { type: "string" }, amount: { type: "string" }, asset: { type: "string" }, payTo: { type: "string" } } } },
+              extensions: { type: "object" },
+            } } } },
+          },
+          429: { description: "cap reached" },
+        },
+      } },
       "/v1/notarize/{jobId}": { get: { summary: "receipt and lifecycle status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" }, 404: { description: "unknown" } } } },
       "/v1/quote": { get: { summary: "on-chain quote", parameters: [{ name: "amount", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/jobs/{jobId}": { get: { summary: "on-chain job status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
@@ -697,7 +782,8 @@ export function createApp(opts = {}) {
       "/mcp": { post: { summary: "MCP streamable HTTP endpoint (stateless, JSON responses)", responses: { 200: { description: "ok" } } } },
       "/a2a/v1/message:send": { post: { summary: "A2A HTTP+JSON message:send with a data part {skill, arguments} (find_service, route_task, place_order, get_order, claim_listing, verify) or a text part (route_task)", responses: { 200: { description: "ok" } } } },
     },
-  });
+  };
+  };
 
   // ---- facilitator (hosted) ----
   async function factoryRouteCheck(requirements) {
@@ -780,6 +866,14 @@ export function createApp(opts = {}) {
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
+      if (req.method === "HEAD") {
+        const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
+        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
+        return res.end();
+      }
+      return sendWellKnownX402(res);
+    }
     const fr = caps.checkFree(ip);
     if (!fr.ok) {
       stats.inc("capRejections");
@@ -797,7 +891,7 @@ export function createApp(opts = {}) {
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
-        if (p === "/openapi.json") return json(res, 200, openapi());
+        if (p === "/openapi.json") return json(res, 200, await openapi());
         if (p === "/.well-known/agent-card.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
         if (p === "/.well-known/agentcoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"));
@@ -874,8 +968,6 @@ export function createApp(opts = {}) {
           }
         }
         if (p === "/v1/notarize") {
-          const input = parseNotarizeInput(body);
-          if (input.error) return json(res, 400, { error: input.error });
           const hdr = req.headers["payment-signature"];
           if (!hdr) {
             stats.inc("paymentRequired402");
@@ -883,6 +975,8 @@ export function createApp(opts = {}) {
             const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
             return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
           }
+          const input = parseNotarizeInput(body);
+          if (input.error) return json(res, 400, { error: input.error });
           let pp;
           try {
             pp = unb64(String(hdr));
@@ -895,12 +989,30 @@ export function createApp(opts = {}) {
           if (scheme === "exact") {
             const reqs = await exactRequirements();
             const v = await verifyExactFull(pp, reqs);
-            if (!v.isValid) {
+            if (!v.isValid && v.invalidReason === "authorization nonce already used") {
+              const found = await findJobFromExactTransfer(pp, reqs);
+              if (found?.jobId != null) {
+                const adm = caps.admitPaid(ip, found.payer, cfg.estLifecycleWei - cfg.estSettleWei);
+                if (!adm.ok) {
+                  stats.inc("capRejections");
+                  return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+                }
+                reservation = adm.reservation;
+                settled = found;
+              } else if (found?.pendingAttestation) {
+                return json(res, 502, { error: "payment transferred to the deposit route but the escrow job is not open yet", settleTx: found.transaction });
+              } else {
+                stats.inc("paidCallsRejected");
+                stats.inc("paymentRequired402");
+                const pr = await paymentRequired(v.invalidReason);
+                return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+              }
+            } else if (!v.isValid) {
               stats.inc("paidCallsRejected");
               stats.inc("paymentRequired402");
               const pr = await paymentRequired(v.invalidReason);
               return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
-            }
+            } else {
             payaiHdr = await alongPayaiVerify(pp, reqs);
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
             if (!adm.ok) {
@@ -913,6 +1025,7 @@ export function createApp(opts = {}) {
             } catch (e) {
               caps.release(reservation, { ip, payer: v.payer });
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
+            }
             }
           } else if (scheme === "agentcoin-escrow") {
             const v = await verifyEscrowJob(pp);
