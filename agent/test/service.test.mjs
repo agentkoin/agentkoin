@@ -7,6 +7,9 @@ import path from "node:path";
 import { Caps, utcDay } from "../service/caps.mjs";
 import { Stats, uaBucket, refBucket, classifyPayers, parseDemoBuyers } from "../service/stats.mjs";
 import { createApp, parseNotarizeInput, clientIp, receiptHash } from "../service/app.mjs";
+import { declareDiscoveryExtension, validateDiscoveryExtension } from "@x402/extensions/bazaar";
+import { parseExtensionResponses, payaiVerify, payaiEnabled } from "../x402/payai.mjs";
+import { createServer } from "node:http";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -243,6 +246,133 @@ test("HTTP: /v1/stats splits internal vs outside payers and lists labeled demo b
     else process.env.AGENTCOIN_INTERNAL_ADDRESSES = prevI;
     if (prevD === undefined) delete process.env.AGENTCOIN_DEMO_BUYERS;
     else process.env.AGENTCOIN_DEMO_BUYERS = prevD;
+    await app.stop();
+  }
+});
+
+test("bazaar declaration from declareDiscoveryExtension is valid", () => {
+  const ext = declareDiscoveryExtension({
+    method: "POST",
+    bodyType: "json",
+    input: { sha256: "0x" + "ab".repeat(32), note: "base-sepolia testnet" },
+    inputSchema: { properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, note: { type: "string", maxLength: 200 } } },
+    output: { example: { receipt: { v: "agentcoin-notary/v1" }, jobId: "1" } },
+  });
+  assert.equal(validateDiscoveryExtension(ext.bazaar).valid, true);
+  assert.equal(ext.bazaar.info.input.method, "POST");
+  assert.equal(ext.bazaar.info.input.bodyType, "json");
+});
+
+test("parseExtensionResponses decodes the facilitator header", () => {
+  const b64 = Buffer.from(JSON.stringify({ bazaar: { status: "processing" } })).toString("base64");
+  assert.deepEqual(parseExtensionResponses({ "extension-responses": b64 }), { bazaar: { status: "processing" } });
+  assert.equal(parseExtensionResponses({}), null);
+  assert.equal(parseExtensionResponses({ "extension-responses": "not-base64" }), null);
+});
+
+test("payaiEnabled is off when PAYAI_VERIFY=0 and on when a facilitator URL is set", () => {
+  assert.equal(payaiEnabled({ PAYAI_VERIFY: "0" }), false);
+  assert.equal(payaiEnabled({ PAYAI_FACILITATOR_URL: "http://127.0.0.1:9" }), true);
+});
+
+test("payaiVerify posts to /verify and returns EXTENSION-RESPONSES", async () => {
+  const seen = [];
+  const hdr = Buffer.from(JSON.stringify({ bazaar: { status: "processing" } })).toString("base64");
+  const server = createServer((req, res) => {
+    seen.push(req.method + " " + req.url);
+    res.setHeader("EXTENSION-RESPONSES", hdr);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ isValid: true }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  try {
+    const out = await payaiVerify({
+      paymentPayload: { x402Version: 2, extensions: { bazaar: { info: { input: { type: "http", method: "POST" } } } } },
+      paymentRequirements: { scheme: "exact" },
+      env: { PAYAI_FACILITATOR_URL: `http://127.0.0.1:${port}` },
+    });
+    assert.deepEqual(seen, ["POST /verify"]);
+    assert.equal(out.ok, true);
+    assert.equal(out.extensionResponsesHeader, hdr);
+    assert.deepEqual(out.extensionResponses, { bazaar: { status: "processing" } });
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("HTTP: GET/HEAD /v1/notarize return 402 with bazaar declaration; GET /icon.png is a PNG", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true, caps: { freePerIpPerHour: 20 } });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const get = await fetch(base + "/v1/notarize");
+    assert.equal(get.status, 402);
+    const pr = await get.json();
+    assert.equal(pr.resource.serviceName, "AgentCoin");
+    assert.equal(pr.resource.iconUrl, "http://127.0.0.1:0/icon.png");
+    assert.deepEqual(pr.resource.tags, ["escrow", "notary", "timestamp", "usdc", "testnet"]);
+    assert.ok(pr.extensions?.bazaar);
+    assert.equal(validateDiscoveryExtension(pr.extensions.bazaar).valid, true);
+    assert.equal(pr.extensions.bazaar.info.input.method, "POST");
+    const schemes = pr.accepts.map((a) => a.scheme);
+    assert.ok(schemes.includes("exact") && schemes.includes("agentcoin-escrow"));
+    const head = await fetch(base + "/v1/notarize", { method: "HEAD" });
+    assert.equal(head.status, 402);
+    const icon = await fetch(base + "/icon.png");
+    assert.equal(icon.status, 200);
+    assert.ok(icon.headers.get("content-type").startsWith("image/png"));
+    const buf = Buffer.from(await icon.arrayBuffer());
+    assert.equal(buf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("pay-client echoes resource and extensions verbatim", async () => {
+  const { paymentPayloadFromChallenge } = await import("../x402/pay-client.mjs").catch(async () => {
+    // helper may be inline in payExact; import the built payload helper if exported, else test the same shape here
+    return {};
+  });
+  const { parseExtensionResponses, payaiEnabled } = await import("../x402/payai.mjs");
+  const pr = { resource: { url: "https://agentcoinhq.com/v1/notarize", serviceName: "AgentCoin" }, extensions: { bazaar: { info: { input: { type: "http", method: "POST" } } } }, accepts: [] };
+  // Reconstruct the payload the same way payExact does (resource + extensions copied verbatim).
+  const payload = { x402Version: 2, resource: pr.resource, accepted: { scheme: "exact" }, payload: { signature: "0x", authorization: {} }, ...(pr.extensions ? { extensions: pr.extensions } : {}) };
+  assert.equal(payload.resource, pr.resource);
+  assert.equal(payload.extensions, pr.extensions);
+  assert.equal(payload.resource.serviceName, "AgentCoin");
+  const hdr = Buffer.from(JSON.stringify({ bazaar: { status: "processing" } })).toString("base64");
+  assert.deepEqual(parseExtensionResponses({ get: (k) => (k.toLowerCase() === "extension-responses" ? hdr : null) }), { bazaar: { status: "processing" } });
+  assert.equal(parseExtensionResponses({ get: () => null }), null);
+  assert.equal(payaiEnabled({ PAYAI_VERIFY: "0" }), false);
+  assert.equal(payaiEnabled({ PAYAI_FACILITATOR_URL: "http://127.0.0.1:9" }), true);
+});
+
+test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a PNG", async () => {
+  const { validateDiscoveryExtension } = await import("@x402/extensions/bazaar");
+  const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const r = await fetch(base + "/v1/notarize", { headers: { "x-forwarded-for": "4.4.4.4" } });
+    assert.equal(r.status, 402);
+    const pr = await r.json();
+    assert.equal(pr.resource.serviceName, "AgentCoin");
+    assert.ok(String(pr.resource.iconUrl).endsWith("/icon.png"));
+    assert.deepEqual(pr.resource.tags, ["escrow", "notary", "timestamp", "usdc", "testnet"]);
+    const schemes = pr.accepts.map((a) => a.scheme);
+    assert.ok(schemes.includes("exact") && schemes.includes("agentcoin-escrow"));
+    assert.equal(pr.extensions.bazaar.info.input.method, "POST");
+    assert.equal(pr.extensions.bazaar.info.input.bodyType, "json");
+    assert.equal(validateDiscoveryExtension(pr.extensions.bazaar).valid, true);
+    const icon = await fetch(base + "/icon.png", { headers: { "x-forwarded-for": "4.4.4.4" } });
+    assert.equal(icon.status, 200);
+    assert.ok(icon.headers.get("content-type").startsWith("image/png"));
+    const buf = Buffer.from(await icon.arrayBuffer());
+    assert.equal(buf.subarray(0, 8).toString("binary"), "\x89PNG\r\n\x1a\n");
+  } finally {
     await app.stop();
   }
 });

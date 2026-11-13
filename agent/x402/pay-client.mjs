@@ -26,6 +26,10 @@ const AUTH_TYPES = {
 };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
+/** Build the x402 v2 payment payload, echoing resource and extensions verbatim from the 402 challenge. */
+export function echoPaymentPayload(pr, accepted, authorization, signature) {
+  return { x402Version: 2, resource: pr.resource, accepted, payload: { signature, authorization }, ...(pr.extensions ? { extensions: pr.extensions } : {}) };
+}
 
 export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "1000000"), log = () => {}, method = "GET", body = undefined, allowRemote = process.env.PAY_ALLOW_REMOTE === "1" } = {}) {
   if (!allowRemote && !isLoopback(url)) throw new Error(`refusing non-loopback resource URL ${url} (set PAY_ALLOW_REMOTE=1 to pay a remote testnet resource)`);
@@ -55,7 +59,8 @@ export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "10
     primaryType: "TransferWithAuthorization",
     message: { ...authorization, value: BigInt(authorization.value), validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore) },
   });
-  const payload = { x402Version: 2, resource: pr.resource, accepted: req, payload: { signature, authorization } };
+  // x402 v2: echo resource and extensions verbatim so facilitators (e.g. PayAI Bazaar) can catalog the declaration.
+  const payload = echoPaymentPayload(pr, req, authorization, signature);
   const r2 = await fetch(url, init({ "PAYMENT-SIGNATURE": b64(payload) }));
   const out = await r2.json();
   const resp = r2.headers.get("payment-response");

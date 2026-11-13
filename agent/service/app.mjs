@@ -25,6 +25,8 @@ import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
+import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
+import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
@@ -32,7 +34,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.8";
+export const VERSION = "0.5.9";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -137,7 +139,7 @@ const ser = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toStr
 const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": "false" };
 
 function send_(res, status, body, type, headers = {}) {
-  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
   res.end(body);
 }
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
@@ -400,11 +402,15 @@ export function createApp(opts = {}) {
     return out;
   }
 
-  const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: `AgentCoin notary (${NETWORK} testnet)`, tags: ["escrow", "notary", "timestamp", "usdc", "testnet"] });
-  const bazaar = () => ({
-    info: { input: { type: "http", method: "POST", bodyType: "json", body: { sha256: "0x" + "ab".repeat(32), note: "optional, <=200 chars" } }, output: { type: "json", example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x…", submitTx: "0x…" } } },
-    schema: { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { input: { type: "object" }, output: { type: "object" } }, required: ["input"] },
-  });
+  const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: "AgentCoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/icon.png") });
+  const bazaar = () =>
+    declareDiscoveryExtension({
+      method: "POST",
+      bodyType: "json",
+      input: { sha256: "0x" + "ab".repeat(32), note: "base-sepolia testnet" },
+      inputSchema: { properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, note: { type: "string", maxLength: 200 } } },
+      output: { example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x" + "00".repeat(32), submitTx: "0x" + "00".repeat(32), jobId: "1" } },
+    }).bazaar;
   // The notary is the reference seller for @agentcoin/x402-escrow-hint: its own 402 carries extensions["agentcoin-escrow"].
   // Only this service's own 402 is extended; router/proxied/third-party responses are never modified.
   const escrowHintOpts = () => {
@@ -416,6 +422,20 @@ export function createApp(opts = {}) {
     const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: bazaar() } };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
+  async function alongPayaiVerify(paymentPayload, paymentRequirements) {
+    if (!payaiEnabled() || paymentPayload?.accepted?.scheme !== "exact") return {};
+    try {
+      const pa = await payaiVerify({ paymentPayload, paymentRequirements });
+      return pa.extensionResponsesHeader ? { "EXTENSION-RESPONSES": pa.extensionResponsesHeader } : {};
+    } catch {
+      return {};
+    }
+  }
+  function sendIcon(res) {
+    const buf = readFileSync(path.join(AGENT_DIR, "static", "icon.png"));
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
+    res.end(buf);
+  }
   // Receipt footer for notary receipts: verified = keccak256(RFC8785(receipt)) equals JobEscrow.getJob(jobId).deliverableHash
   // read in this call (and, when a signature is present, it recovers to the operator signer).
   async function notaryFooter(jobId, receipt, signature = null) {
@@ -752,7 +772,14 @@ export function createApp(opts = {}) {
       if (hit && req.method === "GET") stats.ref(ref, hit);
     }
     stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${endpointLabel(p)}`.slice(0, 80) });
-    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
+    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
+    if (req.method === "HEAD" && p === "/v1/notarize") {
+      stats.inc("paymentRequired402");
+      stats.ref(ref, "paymentRequired402");
+      const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+      return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
     const fr = caps.checkFree(ip);
     if (!fr.ok) {
       stats.inc("capRejections");
@@ -762,6 +789,12 @@ export function createApp(opts = {}) {
       if (req.method === "GET") {
         if (p === "/") return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] });
         if (p === "/healthz") return json(res, 200, { ok: true });
+        if (p === "/v1/notarize") {
+          stats.inc("paymentRequired402");
+          stats.ref(ref, "paymentRequired402");
+          const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+          return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+        }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
         if (p === "/openapi.json") return json(res, 200, openapi());
@@ -786,7 +819,7 @@ export function createApp(opts = {}) {
           return json(res, 200, { jobId: p.split("/")[3], status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: await notaryFooter(p.split("/")[3], j.receipt) });
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: bazaar() } }] });
-        if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: [], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
+        if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
           stats.inc("servicesSearch");
@@ -858,6 +891,7 @@ export function createApp(opts = {}) {
           }
           const scheme = pp?.accepted?.scheme;
           let settled, reservation;
+          let payaiHdr = {};
           if (scheme === "exact") {
             const reqs = await exactRequirements();
             const v = await verifyExactFull(pp, reqs);
@@ -867,6 +901,7 @@ export function createApp(opts = {}) {
               const pr = await paymentRequired(v.invalidReason);
               return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
             }
+            payaiHdr = await alongPayaiVerify(pp, reqs);
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
             if (!adm.ok) {
               stats.inc("capRejections");
@@ -904,7 +939,7 @@ export function createApp(opts = {}) {
           try {
             const out = await deliver(input, settled, reservation);
             const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
-            return json(res, 200, { ...out, agentcoin: await notaryFooter(out.jobId, out.receipt, out.receiptSignature) }, { "PAYMENT-RESPONSE": b64(pr) });
+            return json(res, 200, { ...out, agentcoin: await notaryFooter(out.jobId, out.receipt, out.receiptSignature) }, { "PAYMENT-RESPONSE": b64(pr), ...payaiHdr });
           } catch (e) {
             jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200), ...(e?.submitTxInFlight ? { submitTxInFlight: e.submitTxInFlight } : {}) });
             return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });
@@ -924,7 +959,11 @@ export function createApp(opts = {}) {
           const rc = await factoryRouteCheck(paymentRequirements).catch((e) => ({ ok: false, reason: String(e.shortMessage ?? e.message).slice(0, 200) }));
           if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null });
           const v = await verifyExactFull(paymentPayload, paymentRequirements);
-          if (p.endsWith("verify") || !v.isValid) return json(res, 200, p.endsWith("verify") ? v : { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer });
+          if (p.endsWith("verify")) {
+            const hdr = v.isValid ? await alongPayaiVerify(paymentPayload, paymentRequirements) : {};
+            return json(res, 200, v, hdr);
+          }
+          if (!v.isValid) return json(res, 200, { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer });
           const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei);
           if (!adm.ok) {
             stats.inc("capRejections");
