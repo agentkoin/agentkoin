@@ -85,10 +85,17 @@ export function v1ExactPayload({ authorization, signature, resource }) {
  * Try Dexter /verify with a v2 EIP-3009 exact payload first. If Dexter requires permit2
  * or otherwise rejects v2 exact, retry with the v1 base-sepolia exact option.
  */
+function validVerify(r) {
+  if (!r.ok) return false;
+  if (r.body && r.body.isValid === false) return false;
+  if (r.body && r.body.success === false) return false;
+  return true;
+}
+
 export async function dexterVerifyExact(v2, { fetchImpl, env, timeoutMs } = {}) {
   const first = await dexterVerify({ ...v2, env, fetchImpl, timeoutMs });
-  if (first.ok) return { ...first, versionUsed: 2, fallback: false };
-  if (first.permit2Required || first.status >= 400) {
+  if (validVerify(first) && !first.permit2Required) return { ...first, versionUsed: 2, fallback: false };
+  if (first.permit2Required || !validVerify(first)) {
     const req = v2.paymentRequirements;
     const pp = v2.paymentPayload;
     const v1 = {
