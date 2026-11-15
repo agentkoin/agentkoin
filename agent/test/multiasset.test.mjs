@@ -142,14 +142,19 @@ test("402: exactRequirements/escrowRequirements source unchanged vs the v0.5.12 
   for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(body(cur, n), body(old, n), n);
 });
 
-test("402: PAYMENT-REQUIRED header with the slim swap entry stays under 6 KB", async () => {
+test("402: all response headers with the slim swap entry stay under 6 KB (measured on live v0.5.12 headers)", async () => {
   const { e } = await swapEntry();
-  const hdr = JSON.parse(Buffer.from(readFileSync(fx("v0.5.12-payment-required-header.b64"), "utf8"), "base64").toString("utf8"));
+  const raw = readFileSync(fx("v0.5.12-notarize-402.headers.txt"), "utf8");
+  const old = raw.match(/^payment-required: (.*?)\r?$/im)[1];
+  const hdr = JSON.parse(Buffer.from(old, "base64").toString("utf8"));
   hdr.accepts.push(slimSwapForHeader(e));
   hdr.bodyOnly.push("accepts[agentcoin-swap].extra (full)"); // as app.mjs headerPR()
   const b64 = Buffer.from(JSON.stringify(hdr)).toString("base64");
-  assert.ok(b64.length < 6144, `header ${b64.length} bytes`);
+  const total = Buffer.byteLength(raw) - old.length + b64.length;
+  assert.ok(total < 6144, `all headers ${total} bytes (PAYMENT-REQUIRED ${b64.length})`);
   assert.equal(JSON.stringify(hdr.accepts[0]), JSON.stringify(live.accepts[0]));
+  const sl = slimSwapForHeader(e);
+  assert.deepEqual([sl.scheme, sl.asset, sl.amount, sl.payTo, sl.extra.quote.minOut], [e.scheme, e.asset, e.amount, e.payTo, "10000"]);
 });
 
 // ---- payment payload checks ----

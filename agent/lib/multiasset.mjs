@@ -224,10 +224,13 @@ export function swapRequirements(q, { cfg, offer, links, responseSchemaHash, max
   };
 }
 
-/** Header copy of the swap entry (PAYMENT-REQUIRED header budget < 6 KB): payment terms only; full entry in the JSON body. */
+/**
+ * Header copy of the swap entry (all 402 response headers < 6 KB): EIP-712 token name/version and the quote id, minOut
+ * and expiry only. Signing needs the full quote terms (quoteHash inputs), which are in the JSON body entry.
+ */
 export function slimSwapForHeader(e) {
-  const { name, version, assetTransferMethod, quote, settlement, quoteUrl } = e.extra;
-  return { ...e, extra: { name, version, assetTransferMethod, quote: { quoteId: quote.quoteId, tokenOut: quote.tokenOut, minOut: quote.minOut, expiry: quote.expiry }, escrowContract: settlement.escrowContract, quoteUrl } };
+  const { name, version, quote } = e.extra;
+  return { ...e, extra: { name, version, quote: { quoteId: quote.quoteId, minOut: quote.minOut, expiry: quote.expiry } } };
 }
 
 /** Pre-flight checks before spending relayer gas. Returns {isValid, invalidReason} or {isValid, payer, quote, struct, auth, hash}. */

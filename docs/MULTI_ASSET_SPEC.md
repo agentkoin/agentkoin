@@ -62,7 +62,7 @@ transactions, router immutable.
   evaluator, deadlineSeconds, specHash, onSwapFailure}`, `extra.nonce` (quoteHash definition), `quoteUrl`, and the
   same `responseSchemaHash`/`responseSchemaUrl`. Quote TTL 300 s; the 402 quote is cached 60 s.
 - PAYMENT-REQUIRED header carries a slim copy of entry 2 (payment terms only); the body carries the full entry.
-  Header stays < 6 KB (5,920 bytes measured with the fixture).
+  All 402 response headers stay < 6 KB (test computes them from the live v0.5.12 headers plus the slim swap entry). The header copy carries name, version, quoteId, minOut and expiry only; signing needs the body entry.
 - Payment payload: `{quoteId, authorization {from,to,value,validAfter,validBefore,nonce}, signature}`. The service
   checks quote known and unexpired, `to == settler`, `value == amount`, `nonce == quoteHash`, and the EIP-712
   signature before spending relayer gas, then calls `settle`. Swap failure → 402 with `refund {transaction, amount}`.
