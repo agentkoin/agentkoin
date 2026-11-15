@@ -35,9 +35,10 @@ import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
-import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
+import { headerCopy } from "../lib/header402.mjs";
+import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.14";
+export const VERSION = "0.5.15";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -424,7 +425,29 @@ export function createApp(opts = {}) {
     const snap = JSON.parse(readFileSync(path.join(AGENT_DIR, "static", "notarize-example-job.json"), "utf8"));
     return { ...snap, source: "bundled snapshot of GET /v1/notarize/" + snap.jobId };
   }
-  const statusBody = async (jobId, j) => ({ jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: await notaryFooter(jobId, j.receipt) });
+  // agentcoin.payment (non-USDC payments only) sits in the footer, outside the receipt, so responseSchemaHash is unchanged.
+  const statusBody = async (jobId, j) => {
+    const footer = await notaryFooter(jobId, j.receipt);
+    return { jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: j.payment ? { ...footer, payment: j.payment } : footer };
+  };
+  // Jobs settled through the CrossCurrencySettler before v0.5.15 have no stored payment record: rebuild it once from the
+  // settle tx's CrossCurrencySettled event and store it. Checked at most once per job per process for other jobs.
+  const paymentChecked = new Set();
+  async function backfillPayment(id, j) {
+    if (j.payment || !ma.enabled || !j.settleTx || paymentChecked.has(id)) return j;
+    paymentChecked.add(id);
+    try {
+      const rcpt = await publicClient.getTransactionReceipt({ hash: j.settleTx });
+      if (rcpt?.to?.toLowerCase() !== ma.settler.toLowerCase()) return j;
+      const payment = paymentFromReceipt(rcpt, ma.settler, id);
+      if (!payment) return j;
+      jobs.put(id, { payment });
+      return jobs.get(id);
+    } catch {
+      paymentChecked.delete(id); // RPC error: retry on a later request
+      return j;
+    }
+  }
   const VERIFY_TEXT = "keccak256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)";
   let paidExampleCache = null;
   async function paidExampleCore() {
@@ -459,16 +482,9 @@ export function createApp(opts = {}) {
     const o = notaryOffer();
     return { provider: o.provider, evaluator: o.evaluator, specHash: SPEC_HASH, deadlineSeconds: cfg.deadlineSeconds, ...(notarySeedId ? { serviceId: notarySeedId } : {}), deployment: { routerUrl: cfg.publicUrl, escrowContract: c.escrow.address, token: c.usdc.address } };
   };
-  // PAYMENT-REQUIRED header copy, kept under 6 KB for proxies with 8 KB header limits: same x402Version/error/resource/accepts,
-  // bazaar declaration without the inline output.example, no agentcoin-escrow extension. The JSON body keeps the full challenge.
-  const headerPR = (pr) => {
-    const ext = { ...(pr.extensions ?? {}) };
-    delete ext["agentcoin-escrow"];
-    if (ext.bazaar?.info?.output) ext.bazaar = { ...ext.bazaar, info: { ...ext.bazaar.info, output: { type: ext.bazaar.info.output.type ?? "json" } } };
-    const accepts = pr.accepts.map((a) => (a.scheme === "agentcoin-swap" ? slimSwapForHeader(a) : a));
-    // agentcoin-swap header copy is partial by construction (name/version/quoteId/minOut/expiry); full terms in the body.
-    return { ...pr, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"] };
-  };
+  // PAYMENT-REQUIRED header copy (agent/lib/header402.mjs): no inline bazaar output.example, no agentcoin-escrow extension,
+  // no agentcoin-swap entry (all listed in bodyOnly). The JSON body keeps the full challenge.
+  const headerPR = headerCopy;
   // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
   let swapCache = null;
   const swapOffer = () => {
@@ -620,7 +636,7 @@ export function createApp(opts = {}) {
     const receipt = { v: "agentcoin-notary/v1", chainId: CHAIN_ID, escrow: c.escrow.address, jobId: s.jobId.toString(), client: s.payer, digest: input.digest, digestKind: input.digestKind, note: input.note, settleTx: s.transaction, settleBlock: s.blockNumber.toString(), notarizedAt: Number(blk.timestamp), notarizedAtIso: new Date(Number(blk.timestamp) * 1000).toISOString(), ...VALUE_LABEL };
     const deliverableHash = receiptHash(receipt);
     const sig = wallets().operatorKey ? (await signEip191(receipt, wallets().operatorKey)).signature : null;
-    jobs.put(s.jobId, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now() });
+    jobs.put(s.jobId, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now(), ...(s.payment ? { payment: s.payment } : {}) });
     const deadline = s.deadline ?? Number(blk.timestamp) + CONFIG.deadlineSeconds;
     let sub;
     try {
@@ -1011,9 +1027,10 @@ export function createApp(opts = {}) {
         if (p === "/v1/notarize/example") return json(res, 200, await exampleBody(u.searchParams.get("shape") === "post" ? "post" : "get"));
         if (p === "/v1/notarize/schema.json") return send_(res, 200, NOTARY_RESPONSE_SCHEMA_JCS, "application/schema+json", { "x-response-schema-hash": NOTARY_RESPONSE_SCHEMA_HASH }); // JCS bytes: sha256(body) == responseSchemaHash
         if (p.startsWith("/v1/notarize/")) {
-          const j = jobs.get(p.split("/")[3]);
+          const id = p.split("/")[3];
+          const j = jobs.get(id);
           if (!j) return json(res, 404, { error: "unknown jobId (only jobs opened through this service)" });
-          return json(res, 200, await statusBody(p.split("/")[3], j));
+          return json(res, 200, await statusBody(id, await backfillPayment(id, j)));
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });

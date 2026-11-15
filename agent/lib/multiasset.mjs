@@ -304,6 +304,29 @@ export function settlementFromReceipt(receipt, settler) {
   return null;
 }
 
+/** agentcoin.payment for a job opened before the record was stored (GET /v1/notarize/{id}), rebuilt from the
+ * settle tx's CrossCurrencySettled event only. Quote-time fields (quotedRate, rateSource, minOut) are not on-chain and are omitted. */
+export function paymentFromReceipt(receipt, settler, jobId) {
+  const logs = receipt.logs.filter((l) => l.address?.toLowerCase() === settler.toLowerCase());
+  const ev = parseEventLogs({ abi: SETTLER_ABI, logs, eventName: "CrossCurrencySettled" })[0];
+  if (!ev || (jobId != null && ev.args.jobId.toString() !== String(jobId))) return null;
+  const from = resolveAsset(ev.args.tokenIn) ?? { symbol: null, address: getAddress(ev.args.tokenIn), decimals: null };
+  const to = resolveAsset(ev.args.tokenOut) ?? { symbol: null, address: getAddress(ev.args.tokenOut), decimals: null };
+  const paid = BigInt(ev.args.amountIn);
+  const recv = BigInt(ev.args.amountOut);
+  return {
+    scheme: "agentcoin-swap",
+    paid: { symbol: from.symbol, asset: from.address, amount: paid.toString() },
+    received: { symbol: to.symbol, asset: to.address, amount: recv.toString(), into: "JobEscrow job (client = buyer)" },
+    ...(from.decimals != null && to.decimals != null ? { executedRate: ratio(recv * 10n ** BigInt(from.decimals), paid * 10n ** BigInt(to.decimals)) } : {}),
+    quoteId: ev.args.quoteId,
+    quoteHash: ev.args.quoteHash,
+    settler: getAddress(settler),
+    settleTx: receipt.transactionHash,
+    recordSource: "CrossCurrencySettled event in settleTx",
+  };
+}
+
 /** Payment record attached to the paid response (agentcoin.payment) and PAYMENT-RESPONSE: both assets, rate, source, quote id. */
 export function paymentRecord(q, s, { transaction, settler }) {
   const from = resolveAsset(q.from.asset);

@@ -5,12 +5,13 @@ import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { headerCopy, HEADER_LIMIT_BYTES } from "../lib/header402.mjs";
 import { createPublicClient, http, encodeAbiParameters, encodeEventTopics, getAddress, toFunctionSignature } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
 import {
   BASE_SEPOLIA, QUOTE_TYPEHASH, SETTLER_ABI, QuoteBook, fxQuote, parseQuoteParams, quoteHash, ratio, resolveAsset,
-  settleQuote, slimSwapForHeader, swapStructFromEntry, swapRequirements, verifySwapPayload, settlementFromReceipt, paymentRecord, multiAssetConfig,
+  settleQuote, slimSwapForHeader, swapStructFromEntry, swapRequirements, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, multiAssetConfig,
 } from "../lib/multiasset.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -142,18 +143,32 @@ test("402: exactRequirements/escrowRequirements source unchanged vs the v0.5.12 
   for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(body(cur, n), body(old, n), n);
 });
 
-test("402: all response headers with the slim swap entry stay under 6,000 B (measured on live v0.5.12 headers)", async () => {
+test("402: all response headers <= 6,144 - 256 B with the v0.5.15 header copy (measured on live v0.5.14 headers)", async () => {
+  // Fixtures: curl -sD of an unpaid POST /v1/notarize against v0.5.14 (headers incl. Caddy's alt-svc/via) and its JSON body.
+  const raw = readFileSync(fx("v0.5.14-notarize-402.headers.txt"), "utf8");
+  const body = JSON.parse(readFileSync(fx("v0.5.14-notarize-402.json"), "utf8"));
+  const old = raw.match(/^payment-required: (\S+)\r?$/im)[1];
+  const oldHdr = JSON.parse(Buffer.from(old, "base64").toString("utf8"));
+  assert.equal(Buffer.byteLength(raw), 5990); // v0.5.14 live total
   const { e } = await swapEntry();
-  const raw = readFileSync(fx("v0.5.12-notarize-402.headers.txt"), "utf8");
-  const old = raw.match(/^payment-required: (.*?)\r?$/im)[1];
-  const hdr = JSON.parse(Buffer.from(old, "base64").toString("utf8"));
-  hdr.accepts.push(slimSwapForHeader(e));
+  const pr = { ...body, accepts: [body.accepts[0], body.accepts[1], e] };
+  delete pr.testnet; delete pr.realValue;
+  const hdr = { ...headerCopy(pr), testnet: true, realValue: false }; // app.mjs: b64(label(headerPR(pr)))
   const b64 = Buffer.from(JSON.stringify(hdr)).toString("base64");
   const total = Buffer.byteLength(raw) - old.length + b64.length;
-  assert.ok(total < 6000, `all headers ${total} bytes (PAYMENT-REQUIRED ${b64.length})`);
-  assert.equal(JSON.stringify(hdr.accepts[0]), JSON.stringify(live.accepts[0]));
-  const sl = slimSwapForHeader(e);
-  assert.deepEqual([sl.scheme, sl.asset, sl.amount, sl.payTo, sl.extra.quote.minOut], [e.scheme, e.asset, e.amount, e.payTo, "10000"]);
+  assert.equal(HEADER_LIMIT_BYTES, 5888);
+  assert.ok(total <= HEADER_LIMIT_BYTES, `all headers ${total} bytes (PAYMENT-REQUIRED ${b64.length})`);
+  // USDC exact and agentcoin-escrow entries byte-identical to the live v0.5.14 header and body
+  assert.equal(JSON.stringify(hdr.accepts[0]), JSON.stringify(oldHdr.accepts[0]));
+  assert.equal(JSON.stringify(hdr.accepts[1]), JSON.stringify(oldHdr.accepts[1]));
+  assert.equal(JSON.stringify(hdr.accepts[0]), JSON.stringify(body.accepts[0]));
+  assert.deepEqual([hdr.accepts[0].payTo, hdr.accepts[0].amount, hdr.accepts[0].asset], ["0x6A32bC3Bb5eA1dc814f14E29e6f026535129A84f", "10000", USDC.address]);
+  assert.deepEqual(hdr.accepts.map((a) => a.scheme), ["exact", "agentcoin-escrow"]);
+  assert.deepEqual(hdr.bodyOnly, ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", "accepts.agentcoin-swap"]);
+  assert.deepEqual(hdr.resource, oldHdr.resource);
+  assert.deepEqual(hdr.extensions, oldHdr.extensions);
+  // without a swap entry (settler unset or no quote) the header lists nothing extra
+  assert.deepEqual(headerCopy({ ...pr, accepts: pr.accepts.slice(0, 2) }).bodyOnly, oldHdr.bodyOnly);
 });
 
 // ---- payment payload checks ----
@@ -216,6 +231,12 @@ test("settlementFromReceipt + paymentRecord: both assets, rate, source, quote id
   const f = settlementFromReceipt({ logs: [refLog] }, SETTLER);
   assert.deepEqual([f.swapped, f.refunded], [false, true]);
   assert.equal(settlementFromReceipt({ logs: [{ ...okLog, address: offer.provider }] }, SETTLER), null);
+  // GET /v1/notarize/{id} backfill for jobs settled before v0.5.15 (no stored record)
+  const b = paymentFromReceipt({ logs: [okLog], transactionHash: "0xdef" }, SETTLER, "42");
+  assert.deepEqual([b.scheme, b.paid.symbol, b.paid.amount, b.received.symbol, b.received.amount, b.quoteId, b.quoteHash, b.settleTx], ["agentcoin-swap", "EURC", q.maxIn, "USDC", "10021", q.quoteId, qh, "0xdef"]);
+  assert.equal(b.executedRate, r.executedRate);
+  assert.equal(paymentFromReceipt({ logs: [okLog] }, SETTLER, "41"), null); // other job
+  assert.equal(paymentFromReceipt({ logs: [refLog] }, SETTLER, "42"), null); // refund: no job
 });
 
 test("live Base Sepolia QuoterV2 quote (LIVE_RPC=1 only)", { skip: process.env.LIVE_RPC !== "1" }, async () => {

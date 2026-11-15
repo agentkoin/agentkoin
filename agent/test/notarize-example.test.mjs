@@ -62,6 +62,21 @@ test("HTTP: GET /v1/notarize/example is free (200, not 402/404), labeled, and ha
   });
 });
 
+test("HTTP: GET /v1/notarize/{id} carries agentcoin.payment only for jobs with a payment record (v0.5.15)", async () => {
+  const rec = { status: "settled", receipt: SNAP.receipt, deliverableHash: SNAP.deliverableHash, settleTx: SNAP.settleTx, submitTx: SNAP.submitTx, verdictTx: SNAP.verdictTx, finalizeTx: SNAP.finalizeTx };
+  const payment = { scheme: "agentcoin-swap", paid: { symbol: "EURC", asset: "0x808456652fdb597867f38412077A9182bf77359F", amount: "9883" }, received: { symbol: "USDC", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", amount: "10051", into: "JobEscrow job (client = buyer)" }, settleTx: "0x6cacd23c7bb0132bc6390dfe86efb9e16810b0debe5cf8f54a038624f3ea7ec1" };
+  await withApp({ ip: "6.6.6.11", jobs: { 7: rec, 26: { ...rec, payment } } }, async (get) => {
+    const usdc = await (await get("/v1/notarize/7")).json();
+    const eurc = await (await get("/v1/notarize/26")).json();
+    assert.equal(usdc.agentcoin.payment, undefined);
+    assert.deepEqual(eurc.agentcoin.payment, payment);
+    const { payment: _p, ...rest } = eurc.agentcoin;
+    assert.deepEqual(Object.keys(rest).sort(), Object.keys(usdc.agentcoin).sort());
+    assert.deepEqual(Object.keys(eurc).sort(), Object.keys(usdc).sort());
+    assert.ok(validate(eurc), JSON.stringify(validate.errors));
+  });
+});
+
 test("HTTP: example falls back to the bundled snapshot when the job store lacks the job", async () => {
   await withApp({ ip: "6.6.6.7" }, async (get) => {
     const r = await get("/v1/notarize/example");
@@ -115,7 +130,7 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
     assert.ok(raw.length < 6144, `PAYMENT-REQUIRED is ${raw.length} bytes`);
     let total = 0;
     r.headers.forEach((v, k) => (total += k.length + 2 + v.length + 2));
-    assert.ok(total < 6144, `response headers are ${total} bytes`);
+    assert.ok(total <= 6144 - 256, `response headers are ${total} bytes`);
     assert.equal(parsePaymentRequired(hdr).success, true);
     assert.equal(validateDiscoveryExtension(hdr.extensions.bazaar).valid, true);
     assert.equal(hdr.extensions.bazaar.info.output.example, undefined);
