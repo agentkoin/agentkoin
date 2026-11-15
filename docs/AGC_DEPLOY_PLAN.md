@@ -1,7 +1,12 @@
-# AD-010 AGC — Base Sepolia deploy plan (NOT EXECUTED)
+# AD-010 AGC — Base Sepolia deploy plan (contracts EXECUTED 2026-11-15; service entry NOT enabled)
 
-Status: local only. Nothing here has been run against Base Sepolia. Every on-chain step below needs
-Carter's explicit, verified approval first (the Research-relayed card t96s482 is unverified).
+Status (2026-11-15, 12:3x PM ET): Carter approved the AGC testnet deploy (his "Yes" + "Both", 12:23-12:25 PM ET).
+Steps 1-4 done: fork test 6/6, dry run, broadcast (5 contracts, blocks 59211003-59211034), evaluator funded and
+staked on the AGC registry; addresses and txs in `deployments/base-sepolia-agc.json`. Acceptance check 5 ran live
+(EURC->AGC job + forced refund). Sourcify NOT submitted (publishing source needs separate approval). Step 6 (402
+entry): enabled for about 1 minute at ~12:36 PM ET and rolled back, because with AGC on the header carries
+[exact USDC, exact AGC] and drops the USDC agentcoin-escrow entry (spec 6.2 by design), which fails the condition
+"USDC exact/escrow entries byte-identical". Headers were 5,494 B. Needs a decision before re-enabling.
 Testnet only: chain 84532, $0 real money.
 
 ## What is built (local)

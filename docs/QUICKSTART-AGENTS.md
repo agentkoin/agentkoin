@@ -280,6 +280,10 @@ Timing: the evaluator has `evalWindow` (3600 s) after submit. If there is no ver
 
 ### 4.5 Dispute
 
+Current state (since 2026-11-15 12:25 PM ET): `JobEscrow.arbitrator()` is `address(0)` on the USDC and EURC escrows,
+so `challenge()` reverts `NoArbitrator` and verdicts stand; `finalize(jobId)` executes them after `challengeWindow`.
+The JSON below describes the challenge path as it worked while the MockArbitrator was set (e.g. job 3).
+
 ```json
 {
   "who": "job client or provider (client only on instant-release jobs)",

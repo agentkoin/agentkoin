@@ -217,14 +217,26 @@ These are the eight open questions carried over from v0.1.2-local, in priority o
   Test evaluators run as separate processes with separate keys (`agent/evaluator/run.mjs`).
 - **Admin paths on the deployed (immutable) contracts, Base Sepolia.** Owner = deployer on JobEscrow (USDC, EURC),
   EvaluatorRegistry, ERC8183EvaluatorAdapter and EscrowDepositRouteFactory. No owner function can issue or change a
-  verdict, or move escrowed funds of an existing job (config is pinned per job). Remaining STOS-held levers:
-  - the arbitrator is a MockArbitrator owned by the deployer: after a client/provider challenge its owner sets the
-    payout (`setArbitrator` can only replace it, or set 0 to disable challenges);
-  - `treasury` = deployer receives the protocol fee (feeBps 0 on current configs; 100 on config v1, used by USDC
-    jobs 1-4, all settled), the non-evaluator share of failed challenge bonds, and the registry slash remainder;
-  - RecoveryVault `treasury` (immutable) = deployer, for route sweeps unclaimed after 365 days (vault balance 0);
+  verdict, or move escrowed funds of an existing job (config is pinned per job).
+  - 2026-11-15 12:25 PM ET (AD-011 b): on JobEscrow USDC `0x4EaF…1CB3D` and JobEscrow EURC `0x1734…8516`
+    `setArbitrator(address(0))` and `setTreasury(0x…dEaD)` (txs in `deployments/base-sepolia-ad011.json`; read back
+    arbitrator 0x0, treasury 0x…dEaD). `challenge()` now reverts `NoArbitrator` on every job, including completed
+    ones still inside their challenge window: a verdict can no longer be overturned by anyone (STOS included), and a
+    wrong verdict can no longer be slashed through a challenge. Missed verdicts are still slashed by
+    `timeoutRelease`. The owner (deployer) could set an arbitrator or treasury again; that is the remaining lever.
+  Remaining STOS-held levers:
+  - escrow owner = deployer (could re-set arbitrator/treasury or publish a new config for future jobs);
+  - ERC8183EvaluatorAdapter: arbitrator = MockArbitrator (owner = deployer), treasury = deployer (not changed: not an
+    escrow, outside the AD-011 (b) approval);
+  - registry `config.treasury` = deployer (slash remainder); RecoveryVault `treasury` (immutable) = deployer, for
+    route sweeps unclaimed after 365 days (vault balance 0);
   - route keepers = {deployer}, threshold 1: stray deposits sent to a route outside `settle` are credited by keeper
     attestation (the atomic x402 `settle` path does not use keepers);
   - registry owner can queue slashers behind the 48 h timelock.
-- **AGC stack (not deployed).** Escrow and registry owner = 0x…dEaD, no arbitrator, treasury/vault recipient
-  0x…dEaD, feeBps 0. Keeper set as above (owner = deployer).
+- **Test evaluators live (AD-011 a).** Test evaluators A `0x000f…124A` and B `0x1164…C298` run in containers
+  `agentcoin-evaluator-a` / `-b` on the testnet host with only their own key mounted read-only (no service keys, no
+  service env). Both are operated by STOS Technologies LLC, as labeled in `/v1/evaluators` and the trust manifest.
+- **AGC stack (deployed to Base Sepolia 2026-11-15 12:34 PM ET, `deployments/base-sepolia-agc.json`).** Escrow and
+  registry owner = 0x…dEaD, no arbitrator, treasury / registry slash remainder / vault recipient 0x…dEaD, feeBps 0
+  (read back on chain). Route factory owner and sole keeper (k = 1) = deployer. AGC itself has no owner, pause or
+  mint outside wrap. The service does not advertise AGC (AGC_* env unset).
