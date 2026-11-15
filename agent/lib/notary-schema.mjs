@@ -35,7 +35,16 @@ export const NOTARY_RESPONSE_SCHEMA = {
         realValue: { type: "boolean" },
       },
     },
-    receiptSignature: { anyOf: [{ type: "string", pattern: "^0x[0-9a-fA-F]+$" }, { type: "null" }] },
+    receiptSignature: {
+      anyOf: [
+        {
+          type: "object",
+          required: ["scheme", "canonicalization", "digest", "signer", "signedDigest", "value"],
+          properties: { scheme: { const: "eip191" }, canonicalization: { const: "RFC8785" }, digest: { const: "keccak256" }, signer: addr, signedDigest: hex32, value: { type: "string", pattern: "^0x[0-9a-fA-F]+$" } },
+        },
+        { type: "null" },
+      ],
+    },
     deliverableHash: hex32,
     jobId: uintStr,
     settleTx: hex32,
