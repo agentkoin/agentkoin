@@ -137,10 +137,13 @@ test("402: exactRequirements/escrowRequirements source unchanged vs the v0.5.12 
     return; // no git history available (e.g. inside the image)
   }
   const body = (s, name) => {
-    const i = s.indexOf(`async function ${name}()`);
+    const i = s.indexOf(`async function ${name}(`);
     return s.slice(i, s.indexOf("\n  }\n", i));
   };
-  for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(body(cur, n), body(old, n), n);
+  // AD-011 (v0.5.16) threads only the buyer-chosen evaluator through as an optional parameter; with no argument
+  // notaryOffer() is the v0.5.12 offer, so normalizing the parameter must give the v0.5.12 source exactly.
+  const norm = (src) => src.replace(/^async function (\w+)\((?:chosen|ev) = null\)/, "async function $1()").replace(/notaryOffer\((?:chosen|ev)\)/g, "notaryOffer()");
+  for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(norm(body(cur, n)), body(old, n), n);
 });
 
 test("402: all response headers <= 6,144 - 256 B with the v0.5.15 header copy (measured on live v0.5.14 headers)", async () => {

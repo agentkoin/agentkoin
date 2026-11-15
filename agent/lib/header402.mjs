@@ -17,5 +17,6 @@ export function headerCopy(pr, agc = null) {
   const bodyOnlySchemes = hasAgc ? [...BODY_ONLY_SCHEMES, "agentcoin-escrow"] : BODY_ONLY_SCHEMES;
   const accepts = pr.accepts.filter((a) => !bodyOnlySchemes.includes(a.scheme)).map((a) => (isAgcExact(a, agc) ? slimAgcForHeader(a) : a));
   const omitted = bodyOnlySchemes.filter((s) => pr.accepts.some((a) => a.scheme === s)).map((s) => `accepts.${s}`);
-  return { ...pr, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", ...omitted] };
+  const { evaluators, ...rest } = pr; // AD-011 evaluator listing: body only
+  return { ...rest, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", ...omitted, ...(evaluators ? ["evaluators"] : [])] };
 }

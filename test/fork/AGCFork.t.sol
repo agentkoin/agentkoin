@@ -98,6 +98,13 @@ contract AGCForkTest is Test, AGCStackBuilder {
         assertEq(s.escrow.currentConfig().feeBps, 0);
         assertEq(s.escrow.currentConfig().evaluatorFeeBps, JobEscrow(USDC_ESCROW).currentConfig().evaluatorFeeBps);
         assertEq(s.registry.minStake(), 2_000_000);
+        // AD-011: no STOS admin, arbitrator or fee/treasury recipient on the AGC stack
+        assertEq(s.escrow.owner(), NO_RECIPIENT);
+        assertEq(s.registry.owner(), NO_RECIPIENT);
+        assertEq(s.escrow.treasury(), NO_RECIPIENT);
+        assertEq(s.registry.config().treasury, NO_RECIPIENT);
+        assertEq(s.factory.vault().treasury(), NO_RECIPIENT);
+        assertEq(address(s.escrow.arbitrator()), address(0));
         assertGe(s.registry.stakeOf(evaluator), s.registry.minStake());
     }
 

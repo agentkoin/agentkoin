@@ -1,0 +1,32 @@
+{
+  "v": "agentcoin-evaluators/v1",
+  "note": "Labels for evaluators known to this service. Registration in EvaluatorRegistry is permissionless; the service lists every active staker it has indexed, labeled or not.",
+  "networks": {
+    "84532": [
+      {
+        "address": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
+        "role": "reference",
+        "label": "reference evaluator (operated by STOS Technologies, testnet demo)",
+        "operator": "STOS Technologies LLC",
+        "process": "inside the AgentCoin service",
+        "processStatus": "running inside the AgentCoin service"
+      },
+      {
+        "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+        "role": "test",
+        "label": "test evaluator A (testnet demo)",
+        "operator": "STOS Technologies LLC",
+        "process": "separate process and key (agent/evaluator/run.mjs)",
+        "processStatus": "not running on Base Sepolia yet; a job naming it gets no verdict and is refunded to the client by timeoutRelease after evalWindow"
+      },
+      {
+        "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
+        "role": "test",
+        "label": "test evaluator B (testnet demo)",
+        "operator": "STOS Technologies LLC",
+        "process": "separate process and key (agent/evaluator/run.mjs)",
+        "processStatus": "not running on Base Sepolia yet; a job naming it gets no verdict and is refunded to the client by timeoutRelease after evalWindow"
+      }
+    ]
+  }
+}

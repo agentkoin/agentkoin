@@ -23,6 +23,10 @@ abstract contract AGCStackBuilder {
 
     error Precondition(string what);
 
+    /// @notice AD-011: no STOS fee/treasury recipient and no STOS admin on the AGC escrow + registry.
+    ///         0x…dEaD has no known key; JobEscrow / EvaluatorRegistry / RecoveryVault reject address(0).
+    address internal constant NO_RECIPIENT = 0x000000000000000000000000000000000000dEaD;
+
     /// @param creator the account whose CREATE nonces deploy the stack (broadcaster, or the test contract)
     /// @param nonce0  creator's nonce before the first CREATE
     function _buildAGCStack(
@@ -54,8 +58,10 @@ abstract contract AGCStackBuilder {
         // CREATE order: AGC (n), registry (n+1), escrow (n+2), factory (n+3), adapter (n+4)
         address predictedEscrow = _createAddr(vmAddr, creator, nonce0 + 2);
         s.agc = new AGC(IERC20(usdc));
-        s.registry = _registry(s.agc, live, owner_, predictedEscrow);
-        s.escrow = _escrow(s.agc, s.registry, live, owner_);
+        // AD-011: registry and escrow owner = NO_RECIPIENT (no setConfig / setTreasury / setArbitrator /
+        // proposeSlasher by anyone after deploy). The factory keeps owner_ (keeper set; see AGC_DEPLOY_PLAN.md).
+        s.registry = _registry(s.agc, live, predictedEscrow);
+        s.escrow = _escrow(s.agc, s.registry, live);
         if (address(s.escrow) != predictedEscrow) revert Precondition("escrow address prediction");
         EscrowDepositRouteFactory.Config memory fc = _factoryConfig(liveFactory);
         if (thresholdOverride != 0) fc.threshold = thresholdOverride;
@@ -65,27 +71,26 @@ abstract contract AGCStackBuilder {
         s.adapter = new AGCSettlerAdapter(s.agc, IJobEscrowAGC(address(s.escrow)));
     }
 
-    function _registry(AGC agc, JobEscrow live, address owner_, address predictedEscrow)
-        private
-        returns (EvaluatorRegistry)
-    {
+    function _registry(AGC agc, JobEscrow live, address predictedEscrow) private returns (EvaluatorRegistry) {
         EvaluatorRegistry liveReg = EvaluatorRegistry(address(live.registry()));
         address[] memory slashers = new address[](1);
         slashers[0] = predictedEscrow; // the adapter never calls the registry, so it is not a slasher
-        return
-            new EvaluatorRegistry(IERC20(address(agc)), liveReg.config(), owner_, slashers, liveReg.slasherTimelock());
+        EvaluatorRegistry.Config memory rc = liveReg.config();
+        rc.treasury = NO_RECIPIENT; // slash remainder is burned, not paid to a STOS key
+        return new EvaluatorRegistry(IERC20(address(agc)), rc, NO_RECIPIENT, slashers, liveReg.slasherTimelock());
     }
 
-    function _escrow(AGC agc, EvaluatorRegistry reg, JobEscrow live, address owner_) private returns (JobEscrow) {
+    function _escrow(AGC agc, EvaluatorRegistry reg, JobEscrow live) private returns (JobEscrow) {
         JobEscrow.Config memory ec = live.currentConfig();
-        ec.feeBps = 0; // AGC escrow: protocol fee 0; evaluatorFeeBps stays the live value (0 today)
+        ec.feeBps = 0; // AD-011: protocol fee 0
+        // evaluatorFeeBps stays the live value (0 today); it is paid to the job's evaluator, never to STOS
         return new JobEscrow(
             IERC20(address(agc)),
             IEvaluatorRegistry(address(reg)),
-            live.treasury(),
-            IArbitrator(address(live.arbitrator())),
+            NO_RECIPIENT, // treasury: feeBps 0, failed-challenge remainder (unreachable: no arbitrator) burned
+            IArbitrator(address(0)), // AD-011: no STOS-ruled arbitrator; challenge() reverts NoArbitrator
             ec,
-            owner_
+            NO_RECIPIENT // owner: config, treasury and arbitrator are fixed at deploy
         );
     }
 
@@ -96,7 +101,7 @@ abstract contract AGCStackBuilder {
     {
         return EscrowDepositRouteFactory.Config({
             sweepDelay: f.sweepDelay(),
-            treasury: f.vault().treasury(),
+            treasury: NO_RECIPIENT, // RecoveryVault release after the horizon goes nowhere STOS controls
             recoveryHorizon: f.vault().horizon(),
             keeperTimelock: f.keeperTimelock(),
             threshold: uint8(f.threshold())
@@ -137,7 +142,7 @@ contract DeployAGC is Script, AGCStackBuilder {
             revert Precondition("code");
         }
         JobEscrow live = JobEscrow(USDC_ESCROW);
-        if (live.owner() != deployer) revert Precondition("deployer must own the live escrow (same owner/treasury)");
+        if (live.owner() != deployer) revert Precondition("deployer must be the live stack deployer");
 
         uint64 n = vm.getNonce(deployer);
         vm.startBroadcast(pk);

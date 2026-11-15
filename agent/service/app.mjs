@@ -15,7 +15,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain } from "../lib/chain.mjs";
+import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, contractEvents } from "../lib/chain.mjs";
+import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT } from "../lib/evaluators.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
@@ -39,7 +40,7 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.15";
+export const VERSION = "0.5.16";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -109,7 +110,14 @@ function serial(name, fn) {
   return p;
 }
 
-export const notaryOffer = () => ({ provider: wallets().provider.account.address, evaluator: wallets().evaluator.account.address, amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash: SPEC_HASH });
+// AD-011 Fix 1: the service's own `evaluator` key is only the labeled reference evaluator. Buyers pick any active
+// EvaluatorRegistry evaluator per job (?evaluator=<address>); the choice is bound into the exact payTo route address
+// (CREATE2 over the offer) and the escrow job, so the service cannot rewrite it. With no choice the default is
+// AGENTCOIN_DEFAULT_EVALUATOR if set, else the reference evaluator (keeps the v0.5.15 USDC entries byte-identical).
+export const REFERENCE_EVALUATOR_LABEL = "reference evaluator (operated by STOS Technologies, testnet demo)";
+export const referenceEvaluator = () => wallets().evaluator.account.address;
+export const defaultEvaluator = () => (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_DEFAULT_EVALUATOR ?? "").trim()) ? getAddress(env.AGENTCOIN_DEFAULT_EVALUATOR.trim()) : referenceEvaluator());
+export const notaryOffer = (evaluator = null) => ({ provider: wallets().provider.account.address, evaluator: evaluator ? getAddress(evaluator) : defaultEvaluator(), amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash: SPEC_HASH });
 const offerJson = (o) => ({ provider: o.provider, evaluator: o.evaluator, amount: o.amount.toString(), deadlineSeconds: Number(o.deadlineSeconds), specHash: o.specHash });
 
 // ---------------- persistent state (jobs; no personal data) ----------------
@@ -243,6 +251,7 @@ export function createApp(opts = {}) {
     mcpServerCard: URL_("/.well-known/mcp/server-card.json"),
     optOut: URL_("/v1/optout"),
     notarize: URL_("/v1/notarize"),
+    evaluators: URL_("/v1/evaluators"),
     notarizeExample: URL_("/v1/notarize/example"),
     notarizeSchema: URL_("/v1/notarize/schema.json"),
     faucets: URL_("/v1/faucets"),
@@ -320,9 +329,9 @@ export function createApp(opts = {}) {
     return true;
   }
 
-  async function exactRequirements() {
+  async function exactRequirements(chosen = null) {
     const c = contracts();
-    const o = notaryOffer();
+    const o = notaryOffer(chosen);
     const [payTo, cfgOnchain, ev] = await Promise.all([read(c.routeFactory, "routeFor", [o]), read(c.escrow, "currentConfig"), evaluatorSnapshot(c, o.evaluator)]);
     return {
       scheme: "exact",
@@ -353,9 +362,9 @@ export function createApp(opts = {}) {
       },
     };
   }
-  async function escrowRequirements() {
+  async function escrowRequirements(ev = null) {
     const c = contracts();
-    const o = notaryOffer();
+    const o = notaryOffer(ev);
     return {
       scheme: "agentcoin-escrow",
       network: `eip155:${CHAIN_ID}`,
@@ -366,6 +375,58 @@ export function createApp(opts = {}) {
       extra: { responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH, responseSchemaUrl: links.notarizeSchema, escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
     };
   }
+  // ---- AD-011 Fix 1: evaluator listing (buyer's choice per job) ----
+  let evList = null;
+  let stakers = [];
+  let evIndexAt = 0;
+  const repCache = new Map(); // address -> evaluatorReputation() counts (background, from on-chain events)
+  const evCandidates = () => evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers }).filter((k) => k.address !== wallets().provider.account.address);
+  async function refreshEvaluatorIndex(force = false) {
+    if (!force && Date.now() - evIndexAt < 900_000) return;
+    evIndexAt = Date.now();
+    const c = contracts();
+    try {
+      const logs = await contractEvents(c.registry, { fromBlock: BigInt(c.d.deployBlock ?? 0) });
+      stakers = [...new Set(logs.filter((l) => l.eventName === "Staked").map((l) => getAddress(l.args.evaluator)))];
+    } catch {}
+    for (const k of evCandidates()) {
+      try {
+        repCache.set(k.address, (await evaluatorReputation(k.address)).counts);
+      } catch {}
+    }
+    evList = null;
+  }
+  async function evaluatorList() {
+    if (evList && Date.now() - evList.at < 60_000) return evList.v;
+    const c = contracts();
+    const def = defaultEvaluator();
+    const rows = await Promise.all(
+      evCandidates().map(async (k) => {
+        const [snapshot, exactPayTo] = await Promise.all([evaluatorSnapshot(c, k.address), read(c.routeFactory, "routeFor", [notaryOffer(k.address)])]);
+        return evaluatorRow(k, { snapshot, exactPayTo, trackRecord: repCache.get(k.address), links, isDefault: k.address === def });
+      }),
+    );
+    const v = rows.filter((r) => r.active);
+    evList = { at: Date.now(), v };
+    return v;
+  }
+  async function evaluatorsBlock(ev = null) {
+    const c = contracts();
+    return { registry: c.registry.address, selected: ev ?? defaultEvaluator(), default: defaultEvaluator(), selection: SELECTION_TEXT, url: links.evaluators, list: await evaluatorList().catch(() => []) };
+  }
+  /** Buyer's evaluator choice: null = default. Rejects addresses that are not active registry evaluators. */
+  async function resolveEvaluator(raw) {
+    if (raw == null || raw === "") return { ev: null };
+    if (!/^0x[0-9a-fA-F]{40}$/.test(String(raw))) return { error: "evaluator must be a 0x address" };
+    const ev = getAddress(raw);
+    if (ev === defaultEvaluator()) return { ev: null };
+    if (ev === wallets().provider.account.address) return { error: "evaluator cannot be the provider" };
+    const active = await read(contracts().registry, "isActive", [ev]).catch(() => false);
+    if (!active) return { error: "evaluator is not an active EvaluatorRegistry evaluator" };
+    return { ev };
+  }
+  const chosenFrom = (u, pp) => u.searchParams.get("evaluator") ?? pp?.accepted?.extra?.agentcoin?.offer?.evaluator ?? pp?.accepted?.extra?.settlement?.evaluator ?? null;
+
   let notarySeedId = null;
   let lq = null;
   async function registerNotarySeed() {
@@ -424,7 +485,7 @@ export function createApp(opts = {}) {
     return out;
   }
 
-  const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: "AgentCoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/icon.png") });
+  const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: "AgentCoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/icon.png") });
   // ---- free example of the paid response (GET /v1/notarize/example) ----
   // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
   const EXAMPLE_JOB_ID = String(opts.exampleJobId ?? process.env.NOTARIZE_EXAMPLE_JOB_ID ?? "19");
@@ -505,11 +566,11 @@ export function createApp(opts = {}) {
   const headerPR = (pr) => headerCopy(pr, agc);
   // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
   let swapCache = null;
-  const swapOffer = () => {
-    const o = notaryOffer();
+  const swapOffer = (ev = null) => {
+    const o = notaryOffer(ev);
     return { escrow: agc.swapOut ? agc.adapter : contracts().escrow.address, provider: o.provider, evaluator: o.evaluator, deadlineSeconds: cfg.deadlineSeconds, specHash: SPEC_HASH };
   };
-  async function swapAccepts() {
+  async function swapAccepts(ev = null) {
     if (!ma.enabled || CHAIN_ID !== BASE_SEPOLIA.chainId) return [];
     const now = Math.floor(Date.now() / 1000);
     try {
@@ -517,7 +578,7 @@ export function createApp(opts = {}) {
         const q = await fxQuote({ from: BASE_SEPOLIA.assets.EURC, to: resolveAsset(contracts().usdc.address), amount: cfg.price, side: "exactOut" }, { call: chainCall, cfg: ma, nowSec: now });
         swapCache = { at: now, q: quoteBook.put(q) };
       }
-      const e = swapRequirements(swapCache.q, { cfg: ma, offer: swapOffer(), links, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH });
+      const e = swapRequirements(swapCache.q, { cfg: ma, offer: swapOffer(ev), links, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH });
       return [agc.swapOut ? agcSwapEntry(e, agc) : e];
     } catch {
       return []; // no quote (e.g. no liquidity): the USDC entries are served alone
@@ -534,8 +595,9 @@ export function createApp(opts = {}) {
     const toAgc = agc.swapOut && getAddress(v.struct.escrow) === agc.adapter;
     return { transaction: hash, jobId: r.jobId, blockNumber: receipt.blockNumber, payer: v.payer, ...(toAgc ? { escrow: agc.escrow } : {}), payment: toAgc ? agcSwapPaymentRecord(payment, agc) : payment };
   }
-  const paymentRequired = async (error) => {
-    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: orderAccepts({ usdcExact: await exactRequirements(), agcExact: await agcExactEntry(), escrow: await escrowRequirements(), swap: await swapAccepts() }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
+  const paymentRequired = async (error, ev = null) => {
+    // AGC exact (AD-010, local only) keeps the default evaluator: the AGC registry is separate from the USDC registry
+    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: await exactRequirements(ev), agcExact: ev ? null : await agcExactEntry(), escrow: await escrowRequirements(ev), swap: await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -639,11 +701,17 @@ export function createApp(opts = {}) {
     const { jobId, txHash } = paymentPayload.payload ?? {};
     if (!jobId || !txHash) return { isValid: false, invalidReason: "payload.jobId and payload.txHash required" };
     const rcpt = await publicClient.getTransactionReceipt({ hash: txHash }).catch(() => null);
-    if (!rcpt || rcpt.status !== "success" || rcpt.to?.toLowerCase() !== c.escrow.address.toLowerCase()) return { isValid: false, invalidReason: "txHash is not a successful escrow tx" };
+    if (!rcpt || rcpt.status !== "success") return { isValid: false, invalidReason: "txHash is not a successful tx" };
+    // AD-011 Fix 2 self-submit: any tx that opened this job on the escrow counts (escrow.createAndFund, the payer's own
+    // routeFactory.settle, or the payer's own CrossCurrencySettler.settle); the relayer is not needed.
+    const escrowLogs = rcpt.logs.filter((l) => l.address?.toLowerCase() === c.escrow.address.toLowerCase());
+    const created = parseEventLogs({ abi: ABI.escrow, logs: escrowLogs, eventName: "JobCreated" }).find((l) => String(l.args.jobId) === String(jobId));
+    if (!created) return { isValid: false, invalidReason: "txHash did not create this job on the escrow" };
     const j = await read(c.escrow, "getJob", [BigInt(jobId)]).catch(() => null);
     if (!j) return { isValid: false, invalidReason: "job not found" };
     if (STATES[j.state] !== "Funded") return { isValid: false, invalidReason: `job state ${STATES[j.state]} != Funded` };
-    if (getAddress(j.provider) !== o.provider || getAddress(j.evaluator) !== o.evaluator) return { isValid: false, invalidReason: "job provider/evaluator mismatch" };
+    // AD-011 Fix 1: the buyer's evaluator choice stands (the escrow already required an active registry evaluator)
+    if (getAddress(j.provider) !== o.provider) return { isValid: false, invalidReason: "job provider mismatch" };
     if (j.amount < cfg.price) return { isValid: false, invalidReason: "job amount < price" };
     if (j.specHash !== SPEC_HASH) return { isValid: false, invalidReason: "specHash mismatch" };
     if (jobs.get(jobId)) return { isValid: false, invalidReason: "job already redeemed" };
@@ -689,6 +757,7 @@ export function createApp(opts = {}) {
   let lastTickError = null;
   async function tick() {
     if (loopBusy) return;
+    refreshEvaluatorIndex().catch(() => {}); // AD-011 listing: stakers + track records, every 15 min, not awaited
     loopBusy = true;
     try {
       const now = Number((await publicClient.getBlock()).timestamp);
@@ -728,11 +797,25 @@ export function createApp(opts = {}) {
             jobs.put(id, { status: "failed", error: "on-chain deliverableHash differs from stored receipt hash" });
             continue;
           }
+          const ecfgV = await read(c.escrow, "config", [onchain.configVersion]).catch(() => null);
+          if (getAddress(onchain.evaluator) !== referenceEvaluator()) {
+            // AD-011 Fix 1: the buyer chose another evaluator; the service never decides this job. After evalWindow
+            // with no verdict, anyone may call timeoutRelease (client refunded by contract rule); the relayer does it.
+            if (!ecfgV || now <= Number(onchain.submittedAt) + Number(ecfgV.evalWindow)) continue;
+            if (!caps.canSpendBackground(cfg.estSettleWei)) continue;
+            try {
+              const t = await serial("relayer", () => send(wallets().relayer, c.escrow, "timeoutRelease", [onchainId]));
+              caps.spend(t.costWei, reservations.get(String(id)));
+              jobs.put(id, { status: "settled", terminal: "Expired", timeoutTx: t.hash });
+            } catch (e) {
+              jobs.put(id, { lastError: String(e.shortMessage ?? e.message).slice(0, 200) });
+            }
+            continue;
+          }
           if (!caps.canSpendBackground(cfg.estSettleWei)) {
             lastTickError = "background gas budget (2x daily cap) exhausted; verdict deferred";
             continue;
           }
-          const ecfgV = await read(c.escrow, "config", [onchain.configVersion]).catch(() => null);
           const v = await serial("evaluator", () =>
             txWrite(wallets().evaluator, c.escrow, "verdict", [onchainId, 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))], {
               label: `verdict job ${id}`,
@@ -814,6 +897,8 @@ export function createApp(opts = {}) {
 - Claim: POST ${links.services}/{id}/claim, then /claim/verify with an EIP-712 signature from a payTo address or the ERC-8004 owner
 - Route: POST ${links.route} {"task": "...", "budget": "<USDC base units>", "constraints": {}}
 - Orders: POST ${links.orders} {"serviceId", "skillId", "mode": "direct" | "escrow", "buyer"}; receipt: POST ${links.orders}/{id}/receipt
+- Evaluators: GET ${links.evaluators} (active EvaluatorRegistry evaluators; choose per job with ?evaluator=<address> on ${links.notarize}; default = reference evaluator operated by STOS Technologies, testnet demo)
+- Self-submit: the relayer only pays gas; a payer may call routeFactory.settle itself and send {jobId, txHash} under agentcoin-escrow (QUICKSTART 4.3a)
 - Scores: GET ${URL_("/v1/reputation/{id}")} (EIP-191 signed; AgentCoin-originated orders excluded)
 - Dump: GET ${links.index}
 - Response footer: order, receipt, verdict and score responses carry an additive "agentcoin" object (agentcoin-footer/v1) outside any signed payload; agentcoin.verified is true only when the signature and on-chain checks listed in agentcoin.checks passed in that response
@@ -897,6 +982,8 @@ export function createApp(opts = {}) {
       "/v1/orders": { post: { summary: "place an order (direct: seller's x402 requirements; escrow: unsigned approve + createAndFundFor)", requestBody: { content: { "application/json": { schema: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string" }, skillId: { type: "string" }, mode: { type: "string", enum: ["direct", "escrow"] }, buyer: { type: "string" } } } } } }, responses: { 201: { description: "created" }, 422: { description: "not orderable on eip155:84532" } } } },
       "/v1/orders/{id}": { get: { summary: "order status", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/orders/{id}/receipt": { post: { summary: "record payment tx + deliverable (direct) or jobId (escrow)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" }, 409: { description: "tx/job already used" }, 422: { description: "job mismatch" } } } },
+      "/v1/evaluators": { get: { summary: "active EvaluatorRegistry evaluators (stake, exposure, labels, exact payTo per evaluator); choose one with ?evaluator=<address> on /v1/notarize", responses: { 200: { description: "ok" } } } },
+      "/v1/evaluators/{address}": { get: { summary: "evaluator track record counts from on-chain escrow and registry events", parameters: [{ name: "address", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/reputation/{id}": { get: { summary: "signed delivery score + evidence", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/.well-known/agentcoin-index.json": { get: { summary: "paged index dump", parameters: [{ name: "cursor", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/optout": { post: { summary: "do-not-contact + index delisting: AgentCoin's door-knocker will never message the match, and matching listings are removed", requestBody: { content: { "application/json": { schema: { type: "object", required: ["match"], properties: { match: { type: "string", maxLength: 300 } } } } } }, responses: { 200: { description: "recorded" } } } },
@@ -988,9 +1075,11 @@ export function createApp(opts = {}) {
     stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${endpointLabel(p)}`.slice(0, 80) });
     if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
     if (req.method === "HEAD" && p === "/v1/notarize") {
+      const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
+      if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
       stats.inc("paymentRequired402");
       stats.ref(ref, "paymentRequired402");
-      const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+      const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
@@ -1012,10 +1101,18 @@ export function createApp(opts = {}) {
         if (p === "/") return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] });
         if (p === "/healthz") return json(res, 200, { ok: true });
         if (p === "/v1/notarize") {
+          const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
+          if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
           stats.inc("paymentRequired402");
           stats.ref(ref, "paymentRequired402");
-          const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+          const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
           return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
+        }
+        if (p === "/v1/evaluators") return json(res, 200, { ...(await evaluatorsBlock()), reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL } });
+        const evm = p.match(/^\/v1\/evaluators\/(0x[0-9a-fA-F]{40})$/);
+        if (evm) {
+          const a = getAddress(evm[1]);
+          return json(res, 200, { evaluator: a, counts: repCache.get(a) ?? null, source: "on-chain JobEscrow + EvaluatorRegistry events (indexed in the background; null until indexed)", mcpTool: "get_evaluator_reputation" });
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
@@ -1120,9 +1217,11 @@ export function createApp(opts = {}) {
         if (p === "/v1/notarize") {
           const hdr = req.headers["payment-signature"];
           if (!hdr) {
+            const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
+            if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
             stats.inc("paymentRequired402");
             stats.ref(ref, "paymentRequired402");
-            const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
+            const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
             return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
           }
           const input = parseNotarizeInput(body);
@@ -1134,6 +1233,8 @@ export function createApp(opts = {}) {
             return json(res, 400, { error: "PAYMENT-SIGNATURE is not base64 JSON" });
           }
           const scheme = pp?.accepted?.scheme;
+          const choice = scheme === "agentcoin-escrow" ? { ev: null } : await resolveEvaluator(chosenFrom(u, pp));
+          if (choice.error) return json(res, 400, { error: choice.error, evaluators: links.evaluators });
           let settled, reservation;
           let payaiHdr = {};
           if (scheme === "exact" && agc.enabled && pp?.accepted?.asset && getAddress(pp.accepted.asset) === agc.address) {
@@ -1160,7 +1261,7 @@ export function createApp(opts = {}) {
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
             }
           } else if (scheme === "exact") {
-            const reqs = await exactRequirements();
+            const reqs = await exactRequirements(choice.ev);
             const v = await verifyExactFull(pp, reqs);
             if (!v.isValid && v.invalidReason === "authorization nonce already used") {
               const found = await findJobFromExactTransfer(pp, reqs);
@@ -1194,7 +1295,7 @@ export function createApp(opts = {}) {
             }
             reservation = adm.reservation;
             try {
-              settled = await relayedSettle(notaryOffer(), pp, reservation);
+              settled = await relayedSettle(notaryOffer(choice.ev), pp, reservation);
             } catch (e) {
               caps.release(reservation, { ip, payer: v.payer });
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
@@ -1216,7 +1317,7 @@ export function createApp(opts = {}) {
             settled = v;
             stats.inc("jobsOpened");
           } else if (scheme === "agentcoin-swap" && ma.enabled) {
-            const v = await verifySwapPayload(pp, { book: quoteBook, cfg: ma, offer: swapOffer(), chainId: CHAIN_ID });
+            const v = await verifySwapPayload(pp, { book: quoteBook, cfg: ma, offer: swapOffer(choice.ev), chainId: CHAIN_ID });
             if (!v.isValid || !quoteBook.markUsed(v.hash)) {
               stats.inc("paidCallsRejected");
               const pr = await paymentRequired(v.isValid ? "quote already used by this buyer" : v.invalidReason);

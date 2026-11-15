@@ -201,3 +201,30 @@ These are the eight open questions carried over from v0.1.2-local, in priority o
   - DRY_RUN by default, and the `KILL` file blocks all sends.
   - A live send also needs an explicit ack env.
   - One knock per endpoint, one follow-up only if engaged, 50/day, and opt-outs honored.
+
+## AD-011 legal hardening (testnet)
+
+- **Relayer = convenience gas-payer only.** The protocol works without it. The relayer submits only what the payer
+  signed: an EIP-3009 authorization whose `to` is the offer-bound EscrowDepositRoute (CREATE2 over provider,
+  evaluator, amount, deadline, spec), or a CrossCurrencySettler quote whose hash is the EIP-3009 nonce. It is never a
+  `from`, `to` or intermediate holder of USDC, EURC or AGC, takes no fee, and cannot change amount, recipient,
+  evaluator or payer: the contracts reject anything the signature does not cover (`test/LegalHardening.t.sol`).
+  Any payer can submit the same call itself (`agent/scripts/self-submit.mjs`, QUICKSTART §4.3a).
+- **Evaluator = buyer's choice.** The service's `evaluator` key is the labeled reference evaluator ("reference
+  evaluator (operated by STOS Technologies, testnet demo)"). Buyers pick any active EvaluatorRegistry evaluator with
+  `?evaluator=<address>`; the choice is part of the route address and the escrow job. The service verdicts only jobs
+  that named the reference evaluator; for other jobs it only calls the permissionless `finalize` / `timeoutRelease`.
+  Test evaluators run as separate processes with separate keys (`agent/evaluator/run.mjs`).
+- **Admin paths on the deployed (immutable) contracts, Base Sepolia.** Owner = deployer on JobEscrow (USDC, EURC),
+  EvaluatorRegistry, ERC8183EvaluatorAdapter and EscrowDepositRouteFactory. No owner function can issue or change a
+  verdict, or move escrowed funds of an existing job (config is pinned per job). Remaining STOS-held levers:
+  - the arbitrator is a MockArbitrator owned by the deployer: after a client/provider challenge its owner sets the
+    payout (`setArbitrator` can only replace it, or set 0 to disable challenges);
+  - `treasury` = deployer receives the protocol fee (feeBps 0 on current configs; 100 on config v1, used by USDC
+    jobs 1-4, all settled), the non-evaluator share of failed challenge bonds, and the registry slash remainder;
+  - RecoveryVault `treasury` (immutable) = deployer, for route sweeps unclaimed after 365 days (vault balance 0);
+  - route keepers = {deployer}, threshold 1: stray deposits sent to a route outside `settle` are credited by keeper
+    attestation (the atomic x402 `settle` path does not use keepers);
+  - registry owner can queue slashers behind the 48 h timelock.
+- **AGC stack (not deployed).** Escrow and registry owner = 0x…dEaD, no arbitrator, treasury/vault recipient
+  0x…dEaD, feeBps 0. Keeper set as above (owner = deployer).

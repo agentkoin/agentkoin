@@ -12,11 +12,18 @@ Testnet only: chain 84532, $0 real money.
 - AGC EvaluatorRegistry + JobEscrow + EscrowDepositRouteFactory built from the live USDC stack's
   parameters (`script/DeployAGC.s.sol`, `AGCStackBuilder`): feeBps 0, live evaluatorFeeBps,
   live registry/factory config, keepers=[deployer], threshold 1. Only the AGC escrow is a slasher.
-- Service (v0.5.16 candidate) behind env flags; off unless all four AGC_* addresses are set.
+- Service behind env flags; off unless all four AGC_* addresses are set.
+- AD-011: AGC is a wrapper over USDC, redeemable 1:1. Anyone wraps/unwraps directly against the contract: no fee,
+  no STOS approval, no STOS-held reserve, no yield or rewards for holding (`test/LegalHardening.t.sol`).
+  AGC escrow + registry owner = 0x000000000000000000000000000000000000dEaD (no setConfig / setTreasury /
+  setArbitrator / proposeSlasher after deploy), no arbitrator (challenge() reverts NoArbitrator; the
+  evaluator's verdict stands, timeouts stay permissionless), treasury / registry slash remainder / RecoveryVault
+  recipient = 0x…dEaD, feeBps 0, evaluatorFeeBps = live value (0) and paid only to the job's evaluator.
+  Remaining STOS role: route-factory owner and sole keeper (k = 1) for stray non-`settle` deposits.
 
 ## Preconditions (read-only, checked 2026-11-15 ~8:24 AM ET, block 59136030)
 - Deployer 0x78e2…488e: 0.000206 ETH, 9.537 USDC. Deploy ≈ 13.0M gas (fork-measured
-  13,004,930) ≈ 0.000078 ETH at 0.006 gwei → enough ETH. No faucet needed.
+  12,986,824 after AD-011) ≈ 0.000078 ETH at 0.006 gwei → enough ETH. No faucet needed.
 - Evaluator 0xfb01…509a: 0.015 USDC, 0.000118 ETH. AGC registry minStake = live minStake (2 USDC);
   needs 2 test USDC → one deployer→evaluator test-USDC transfer (testnet tx; needs approval).
 - Re-check balances and gas price immediately before running.

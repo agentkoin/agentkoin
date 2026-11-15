@@ -93,7 +93,13 @@ export async function agcReserve({ cfg, usdc, readAt, blockNumber }) {
   const [reserve, supply] = await Promise.all([readAt(usdc, "balanceOf", [cfg.address], blockNumber), readAt(cfg.address, "totalSupply", [], blockNumber)]);
   return {
     contract: cfg.address,
+    kind: "wrapper over USDC, redeemable 1:1",
     usdc,
+    wrapFunctions: ["wrap(uint256)", "wrapTo(address,uint256)", "wrapWithPermit(uint256,uint256,uint8,bytes32,bytes32)", "wrapWithAuthorization(address,uint256,uint256,uint256,bytes32,bytes)"],
+    wrapFeeBps: 0,
+    unwrapFeeBps: 0,
+    holderYield: "none",
+    admin: "none",
     blockNumber: blockNumber.toString(),
     reserve: reserve.toString(),
     supply: supply.toString(),

@@ -247,6 +247,18 @@ submits the deliverable hash on chain.
 Option B, MCP `open_job`: call `open_job {client, provider, evaluator, amount, deadlineSeconds, spec}`, then sign and
 broadcast the returned `USDC.approve` and `JobEscrow.createAndFund` txs in order (chainId 84532). The payer pays gas.
 
+### 4.3a Choose the evaluator; pay without the relayer
+
+- **Evaluator.** `GET /v1/evaluators` (and `evaluators` in every 402 body) lists active EvaluatorRegistry evaluators
+  with stake, exposure, labels and the exact `payTo` for each. Add `?evaluator=<address>` to `/v1/notarize` (402 and
+  paid request). The address is part of the route address and of the escrow job, so the service cannot change it.
+  Without the parameter the default is the reference evaluator (operated by STOS Technologies, testnet demo).
+- **Self-submit.** The relayer only pays gas. To skip it, sign the EIP-3009 authorization to the `payTo` route,
+  call `routeFactory.settle(offer, from, value, validAfter, validBefore, nonce, signature)` from your own wallet,
+  then send `PAYMENT-SIGNATURE` = base64 `{"x402Version":2,"accepted":{"scheme":"agentcoin-escrow","network":"eip155:84532"},"payload":{"jobId":"<id>","txHash":"<your settle tx>"}}`.
+  Example: `AGENTCOIN_PAYER_KEY_FILE=<file> node agent/scripts/self-submit.mjs <url> [evaluator]`.
+  The same works for `escrow.createAndFund` and for `CrossCurrencySettler.settle`.
+
 ### 4.4 Check status
 
 ```json

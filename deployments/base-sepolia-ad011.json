@@ -1,0 +1,86 @@
+{
+  "network": "base-sepolia",
+  "chainId": 84532,
+  "task": "AD-011 test evaluators",
+  "registry": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+  "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "minStake": "2000000",
+  "evaluators": {
+    "a": {
+      "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+      "label": "test evaluator A (testnet demo)",
+      "keyFile": ".secrets/testnet-test-evaluator-a.key"
+    },
+    "b": {
+      "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
+      "label": "test evaluator B (testnet demo)",
+      "keyFile": ".secrets/testnet-test-evaluator-b.key"
+    }
+  },
+  "txs": [
+    {
+      "label": "ETH deployer->test evaluator A (gas)",
+      "from": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+      "hash": "0xc960a5d38fe4edf9aebbe0bab788fe1ec07e19bba35185b65496ca80348d3f4e",
+      "block": "59182378",
+      "gasUsed": "21000",
+      "status": "success"
+    },
+    {
+      "label": "USDC deployer->test evaluator A (minStake)",
+      "from": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+      "hash": "0x9fdbc4be49c62bfcf8bbcb4c08a4f15e280a8765bf7586cb757099b4a3d7968c",
+      "block": "59182382",
+      "gasUsed": "62147",
+      "status": "success"
+    },
+    {
+      "label": "USDC test evaluator A approve registry",
+      "from": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+      "hash": "0x2ea139302f7d3a1ba170636a517d400b714fc7d7234672df34f7937f8172888e",
+      "block": "59182385",
+      "gasUsed": "55437",
+      "status": "success"
+    },
+    {
+      "label": "EvaluatorRegistry.stake(minStake) by test evaluator A",
+      "from": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+      "hash": "0x17304a4cc284acab2ab7dd1334502b4cd6944cb59936f3a23f513ca8108750ae",
+      "block": "59182389",
+      "gasUsed": "75016",
+      "status": "success"
+    },
+    {
+      "label": "ETH deployer->test evaluator B (gas)",
+      "from": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+      "hash": "0x2751409c66e7c4a1bd5bd1f065f83db2f32c12496835531c7e28436ea64cf786",
+      "block": "59182393",
+      "gasUsed": "21000",
+      "status": "success"
+    },
+    {
+      "label": "USDC deployer->test evaluator B (minStake)",
+      "from": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+      "hash": "0x555b50fcf1b0d61a465c7ba21fd0de0245b1679fb4481ec7aa77abc8f4acb291",
+      "block": "59182397",
+      "gasUsed": "62147",
+      "status": "success"
+    },
+    {
+      "label": "USDC test evaluator B approve registry",
+      "from": "0x1164586D557a45e5234ed882506E205b2C00C298",
+      "hash": "0x351b5529e818a6d569f7e86abffc1b677aaea858898b5dfb45e01710b9a3c58c",
+      "block": "59182400",
+      "gasUsed": "55437",
+      "status": "success"
+    },
+    {
+      "label": "EvaluatorRegistry.stake(minStake) by test evaluator B",
+      "from": "0x1164586D557a45e5234ed882506E205b2C00C298",
+      "hash": "0x957fe42f0563c826f73e95080004158e48356ca462b5312b5bec472a49fefbc2",
+      "block": "59182403",
+      "gasUsed": "75016",
+      "status": "success"
+    }
+  ]
+}
