@@ -37,7 +37,7 @@ import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.13";
+export const VERSION = "0.5.14";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -466,9 +466,8 @@ export function createApp(opts = {}) {
     delete ext["agentcoin-escrow"];
     if (ext.bazaar?.info?.output) ext.bazaar = { ...ext.bazaar, info: { ...ext.bazaar.info, output: { type: ext.bazaar.info.output.type ?? "json" } } };
     const accepts = pr.accepts.map((a) => (a.scheme === "agentcoin-swap" ? slimSwapForHeader(a) : a));
-    const bodyOnly = ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"];
-    if (accepts.some((a) => a.scheme === "agentcoin-swap")) bodyOnly.push("accepts[agentcoin-swap].extra (full)");
-    return { ...pr, accepts, extensions: ext, bodyOnly };
+    // agentcoin-swap header copy is partial by construction (name/version/quoteId/minOut/expiry); full terms in the body.
+    return { ...pr, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"] };
   };
   // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
   let swapCache = null;

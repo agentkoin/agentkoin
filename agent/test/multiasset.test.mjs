@@ -10,7 +10,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
 import {
   BASE_SEPOLIA, QUOTE_TYPEHASH, SETTLER_ABI, QuoteBook, fxQuote, parseQuoteParams, quoteHash, ratio, resolveAsset,
-  settleQuote, slimSwapForHeader, swapRequirements, verifySwapPayload, settlementFromReceipt, paymentRecord, multiAssetConfig,
+  settleQuote, slimSwapForHeader, swapStructFromEntry, swapRequirements, verifySwapPayload, settlementFromReceipt, paymentRecord, multiAssetConfig,
 } from "../lib/multiasset.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -142,16 +142,15 @@ test("402: exactRequirements/escrowRequirements source unchanged vs the v0.5.12 
   for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(body(cur, n), body(old, n), n);
 });
 
-test("402: all response headers with the slim swap entry stay under 6 KB (measured on live v0.5.12 headers)", async () => {
+test("402: all response headers with the slim swap entry stay under 6,000 B (measured on live v0.5.12 headers)", async () => {
   const { e } = await swapEntry();
   const raw = readFileSync(fx("v0.5.12-notarize-402.headers.txt"), "utf8");
   const old = raw.match(/^payment-required: (.*?)\r?$/im)[1];
   const hdr = JSON.parse(Buffer.from(old, "base64").toString("utf8"));
   hdr.accepts.push(slimSwapForHeader(e));
-  hdr.bodyOnly.push("accepts[agentcoin-swap].extra (full)"); // as app.mjs headerPR()
   const b64 = Buffer.from(JSON.stringify(hdr)).toString("base64");
   const total = Buffer.byteLength(raw) - old.length + b64.length;
-  assert.ok(total < 6144, `all headers ${total} bytes (PAYMENT-REQUIRED ${b64.length})`);
+  assert.ok(total < 6000, `all headers ${total} bytes (PAYMENT-REQUIRED ${b64.length})`);
   assert.equal(JSON.stringify(hdr.accepts[0]), JSON.stringify(live.accepts[0]));
   const sl = slimSwapForHeader(e);
   assert.deepEqual([sl.scheme, sl.asset, sl.amount, sl.payTo, sl.extra.quote.minOut], [e.scheme, e.asset, e.amount, e.payTo, "10000"]);
@@ -226,4 +225,17 @@ test("live Base Sepolia QuoterV2 quote (LIVE_RPC=1 only)", { skip: process.env.L
   const qo = await fxQuote({ from: EURC, to: USDC, amount: 10_000n, side: "exactOut" }, { call: (a) => pc.readContract(a), cfg });
   assert.equal(qo.to.amount, "10000");
   console.log("live quote", q.from.amount, "EURC ->", q.to.amount, "USDC; exactOut 10000 USDC needs", qo.from.amount, "EURC (maxIn", qo.maxIn + ")");
+});
+
+test("client swapStructFromEntry + quoteHash round-trips through server verifySwapPayload", async () => {
+  const book = new QuoteBook();
+  const { q, e } = await swapEntry();
+  book.put(q);
+  const struct = swapStructFromEntry(e, buyer.address);
+  assert.deepEqual(struct, settleQuote(q, buyer.address, offer));
+  const nonce = quoteHash(struct, { chainId: 84532, settler: SETTLER, router: e.extra.settlement.router });
+  const p = await signedPayload(q);
+  assert.equal(p.payload.authorization.nonce, nonce);
+  assert.equal((await verifySwapPayload(p, { book, cfg, offer, chainId: 84532, nowSec: NOW })).isValid, true);
+  assert.throws(() => swapStructFromEntry(slimSwapForHeader(e), buyer.address), /JSON body/);
 });

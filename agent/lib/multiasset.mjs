@@ -196,6 +196,32 @@ export function quoteHash(s, { chainId, settler, router }) {
   return keccak256(encodeAbiParameters(t, [QUOTE_TYPEHASH, BigInt(chainId), settler, router, s.buyer, s.tokenIn, s.tokenOut, s.amountIn, s.minOut, s.poolFee, s.expiry, s.quoteId, s.recipient, s.escrow, s.evaluator, s.deadlineSeconds, s.specHash]));
 }
 
+/** Client side: the settler Quote struct a buyer signs for a 402 agentcoin-swap entry (inverse of swapRequirements). */
+export function swapStructFromEntry(e, buyer) {
+  const q = e.extra.quote;
+  const st = e.extra.settlement;
+  if (!q || !st) throw new Error("agentcoin-swap entry without extra.quote/extra.settlement (read the JSON body, not the header copy)");
+  const zero = "0x0000000000000000000000000000000000000000";
+  const escrow = st.escrowContract ? getAddress(st.escrowContract) : zero;
+  return {
+    buyer: getAddress(buyer),
+    tokenIn: getAddress(e.asset),
+    tokenOut: getAddress(q.tokenOut),
+    amountIn: BigInt(e.amount),
+    minOut: BigInt(q.minOut),
+    poolFee: Number(q.poolFee ?? 0),
+    expiry: BigInt(q.expiry),
+    quoteId: q.quoteId,
+    recipient: getAddress(st.provider),
+    escrow,
+    evaluator: escrow === zero ? zero : getAddress(st.evaluator),
+    deadlineSeconds: escrow === zero ? 0n : BigInt(st.deadlineSeconds),
+    specHash: escrow === zero ? "0x" + "00".repeat(32) : st.specHash,
+  };
+}
+
+export const RECEIVE_AUTH_TYPES = { ReceiveWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] };
+
 /**
  * The extra 402 accepts entry: buyer pays `from` (EURC) via EIP-3009 ReceiveWithAuthorization to the settler, seller
  * receives `to` (USDC) as a JobEscrow job (escrow mode). `q` is an exactOut quote for the notary price.
