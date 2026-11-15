@@ -298,6 +298,7 @@
   "serviceEntry": {
     "attempt1": "2026-11-15 ~12:36 PM ET, about 1 minute, rolled back: header drops USDC agentcoin-escrow entry (spec 6.2); Carter later accepted this layout",
     "attempt2": "2026-11-15 2:55 PM ET, about 15 seconds, rolled back: UltravioletaDAO discovery returned 0 items for q=agentcoin (payTo 0x6A32...A84f no longer listed); still absent after rollback; USDC exact entry was byte-identical in header and body, escrow entry byte-identical in body, headers 5,494 B",
-    "state": "off (AGC_* env unset)"
+    "state": "off (AGC_* env unset)",
+    "uvdReregister": "2026-11-15 3:34 PM ET POST /discovery/register (same payload as ops/agentcoin-research/uvd-register-notarize.json, no key) -> 409 'Resource already registered ... listed or waiting for its first verification. There is no public route to update or remove a listing; ask the facilitator operator.' Record is held but not verified-alive; public search serves verified-alive only; /discovery/refresh and /discovery/admin/pending need the operator's admin token. Still 0 results through 3:45 PM ET. AGC left OFF."
   }
 }
