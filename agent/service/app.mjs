@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, contractEvents } from "../lib/chain.mjs";
+import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT } from "../lib/evaluators.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
@@ -377,23 +377,53 @@ export function createApp(opts = {}) {
   }
   // ---- AD-011 Fix 1: evaluator listing (buyer's choice per job) ----
   let evList = null;
-  let stakers = [];
+  const stakers = new Set();
+  let stakerCursor = null;
   let evIndexAt = 0;
-  const repCache = new Map(); // address -> evaluatorReputation() counts (background, from on-chain events)
-  const evCandidates = () => evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers }).filter((k) => k.address !== wallets().provider.account.address);
+  // Track record = counts over JobEscrow.getJob(1..jobCount) (eth_call per job; terminal jobs cached), no log scans.
+  const jobIndex = new Map(); // jobId -> { evaluator, state, outcome, submittedAt, verdictAt }
+  const repCache = new Map(); // evaluator -> counts
+  const TERMINAL = ["Settled", "Expired", "Cancelled"];
+  const evCandidates = () => evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...stakers] }).filter((k) => k.address !== wallets().provider.account.address);
   async function refreshEvaluatorIndex(force = false) {
-    if (!force && Date.now() - evIndexAt < 900_000) return;
+    if (!force && Date.now() - evIndexAt < 600_000) return;
     evIndexAt = Date.now();
     const c = contracts();
     try {
-      const logs = await contractEvents(c.registry, { fromBlock: BigInt(c.d.deployBlock ?? 0) });
-      stakers = [...new Set(logs.filter((l) => l.eventName === "Staked").map((l) => getAddress(l.args.evaluator)))];
+      // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
+      // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
+      const head = await publicClient.getBlockNumber();
+      const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
+      if (head >= from) {
+        const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
+        for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
+        stakerCursor = head + 1n;
+      }
     } catch {}
-    for (const k of evCandidates()) {
-      try {
-        repCache.set(k.address, (await evaluatorReputation(k.address)).counts);
-      } catch {}
-    }
+    try {
+      const n = await read(c.escrow, "jobCount", []);
+      for (let i = 1n; i <= n; i++) {
+        const k = String(i);
+        if (TERMINAL.includes(jobIndex.get(k)?.state)) continue;
+        const j = await read(c.escrow, "getJob", [i]);
+        jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
+      }
+      repCache.clear();
+      for (const j of jobIndex.values()) {
+        const r = repCache.get(j.evaluator) ?? { jobsAssigned: 0, verdicts: 0, verdictsByOutcome: { Complete: 0, Reject: 0, Partial: 0 }, settled: 0, disputed: 0, missedVerdicts: 0, refundedBeforeSubmission: 0, open: 0, indexedJobs: Number(n) };
+        r.jobsAssigned++;
+        if (j.verdictAt > 0 && !j.instant && r.verdictsByOutcome[j.outcome] !== undefined) {
+          r.verdicts++;
+          r.verdictsByOutcome[j.outcome]++;
+        }
+        if (j.state === "Settled") r.settled++;
+        else if (j.state === "Disputed") r.disputed++;
+        else if (j.state === "Expired" && j.submittedAt > 0 && j.verdictAt === 0) r.missedVerdicts++;
+        else if (j.state === "Expired" || j.state === "Cancelled") r.refundedBeforeSubmission++;
+        else r.open++;
+        repCache.set(j.evaluator, r);
+      }
+    } catch {}
     evList = null;
   }
   async function evaluatorList() {
@@ -1112,7 +1142,8 @@ export function createApp(opts = {}) {
         const evm = p.match(/^\/v1\/evaluators\/(0x[0-9a-fA-F]{40})$/);
         if (evm) {
           const a = getAddress(evm[1]);
-          return json(res, 200, { evaluator: a, counts: repCache.get(a) ?? null, source: "on-chain JobEscrow + EvaluatorRegistry events (indexed in the background; null until indexed)", mcpTool: "get_evaluator_reputation" });
+          const snapshot = await evaluatorSnapshot(contracts(), a);
+          return json(res, 200, { evaluator: a, escrow: contracts().escrow.address, registry: contracts().registry.address, snapshot, counts: repCache.get(a) ?? null, source: "JobEscrow.getJob(1..jobCount) read in the background every 10 min (null until indexed or no jobs); event-level evidence: MCP tool get_evaluator_reputation" });
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
