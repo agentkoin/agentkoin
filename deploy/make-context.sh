@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 OUT=${1:-/tmp/agentcoin-context.tgz}
 LIST=$(mktemp)
 git ls-files | grep -v '^lib/' | grep -v '^\.secrets' | grep -v '^agent/\.keys' | grep -v '^agent/\.state' > "$LIST"
-for c in JobEscrow EvaluatorRegistry MockUSDC MockArbitrator MockIdentityRegistry ERC8183EvaluatorAdapter MockERC8183Kernel RecoveryVault; do
+for c in JobEscrow EvaluatorRegistry MockUSDC MockArbitrator MockIdentityRegistry ERC8183EvaluatorAdapter MockERC8183Kernel RecoveryVault CrossCurrencySettler; do
   echo "out/$c.sol/$c.json" >> "$LIST"; done
 echo "out/EscrowDepositRoute.sol/EscrowDepositRoute.json" >> "$LIST"
 echo "out/EscrowDepositRoute.sol/EscrowDepositRouteFactory.json" >> "$LIST"

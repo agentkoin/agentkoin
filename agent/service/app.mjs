@@ -35,8 +35,9 @@ import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
+import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.12";
+export const VERSION = "0.5.13";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -217,7 +218,11 @@ export function createApp(opts = {}) {
   const jobs = new JobStore(path.join(cfg.stateDir, "jobs.json"));
   const reservations = new Map(); // jobId -> remaining reserved gas for that admitted paid call (in memory)
   const URL_ = (p) => cfg.publicUrl + p;
+  const ma = opts.multiAsset ?? multiAssetConfig(env); // AD-009: swap entry only when MULTIASSET_SETTLER is set
+  const quoteBook = new QuoteBook();
+  const chainCall = (a) => publicClient.readContract(a);
   const links = {
+    quote: URL_("/v1/quote"),
     quickstart: URL_("/QUICKSTART-AGENTS.md"),
     llms: URL_("/llms.txt"),
     openapi: URL_("/openapi.json"),
@@ -460,10 +465,41 @@ export function createApp(opts = {}) {
     const ext = { ...(pr.extensions ?? {}) };
     delete ext["agentcoin-escrow"];
     if (ext.bazaar?.info?.output) ext.bazaar = { ...ext.bazaar, info: { ...ext.bazaar.info, output: { type: ext.bazaar.info.output.type ?? "json" } } };
-    return { ...pr, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"] };
+    const accepts = pr.accepts.map((a) => (a.scheme === "agentcoin-swap" ? slimSwapForHeader(a) : a));
+    const bodyOnly = ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"];
+    if (accepts.some((a) => a.scheme === "agentcoin-swap")) bodyOnly.push("accepts[agentcoin-swap].extra (full)");
+    return { ...pr, accepts, extensions: ext, bodyOnly };
   };
+  // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
+  let swapCache = null;
+  const swapOffer = () => {
+    const o = notaryOffer();
+    return { escrow: contracts().escrow.address, provider: o.provider, evaluator: o.evaluator, deadlineSeconds: cfg.deadlineSeconds, specHash: SPEC_HASH };
+  };
+  async function swapAccepts() {
+    if (!ma.enabled || CHAIN_ID !== BASE_SEPOLIA.chainId) return [];
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      if (!swapCache || now - swapCache.at >= ma.quoteCacheSeconds || swapCache.q.expiry - now < 60) {
+        const q = await fxQuote({ from: BASE_SEPOLIA.assets.EURC, to: resolveAsset(contracts().usdc.address), amount: cfg.price, side: "exactOut" }, { call: chainCall, cfg: ma, nowSec: now });
+        swapCache = { at: now, q: quoteBook.put(q) };
+      }
+      return [swapRequirements(swapCache.q, { cfg: ma, offer: swapOffer(), links, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH })];
+    } catch {
+      return []; // no quote (e.g. no liquidity): the USDC entries are served alone
+    }
+  }
+  async function relayedSwapSettle(v, reservation) {
+    const { hash, receipt, costWei } = await serial("relayer", () => send(wallets().relayer, { address: ma.settler, abi: SETTLER_ABI }, "settle", [v.struct, v.auth]));
+    caps.spend(costWei, reservation);
+    const r = settlementFromReceipt(receipt, ma.settler);
+    if (!r) throw new Error(`settle produced no settlement event (${hash})`);
+    if (!r.swapped) return { refunded: true, transaction: hash, payer: v.payer, reason: r.reason };
+    stats.inc("jobsOpened");
+    return { transaction: hash, jobId: r.jobId, blockNumber: receipt.blockNumber, payer: v.payer, payment: paymentRecord(v.quote, r, { transaction: hash, settler: ma.settler }) };
+  }
   const paymentRequired = async (error) => {
-    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
+    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements(), ...(await swapAccepts())], extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -722,6 +758,7 @@ export function createApp(opts = {}) {
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
+- FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
 - Hosted x402 facilitator (AgentCoin escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
@@ -809,7 +846,7 @@ export function createApp(opts = {}) {
       } },
       "/v1/notarize/schema.json": { get: { summary: `JSON Schema of the paid notary response, served as RFC 8785 bytes; sha256 = ${NOTARY_RESPONSE_SCHEMA_HASH}`, responses: { 200: { description: "ok", content: { "application/schema+json": { schema: { type: "object" } } } } } } },
       "/v1/notarize/{jobId}": { get: { summary: "receipt and lifecycle status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok", content: { "application/json": { schema: schemaRef } } }, 404: { description: "unknown" } } } },
-      "/v1/quote": { get: { summary: "on-chain quote", parameters: [{ name: "amount", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
+      "/v1/quote": { get: { summary: "free. Without from/to: on-chain escrow fee quote for amount (unchanged). With from/to: FX quote (Uniswap v3 QuoterV2, Base Sepolia) with expiry, minOut/maxIn, rate, rateSource, quoteId", parameters: [{ name: "amount", in: "query", schema: { type: "string" }, description: "atomic units (6 decimals)" }, { name: "from", in: "query", required: false, schema: { type: "string", enum: ["USDC", "EURC"] }, description: "symbol or Base Sepolia token address" }, { name: "to", in: "query", required: false, schema: { type: "string", enum: ["USDC", "EURC"] } }, { name: "side", in: "query", required: false, schema: { type: "string", enum: ["exactIn", "exactOut"], default: "exactIn" } }], responses: { 200: { description: "ok" }, 400: { description: "bad parameters" }, 422: { description: "no quote (e.g. no liquidity)" } } } },
       "/v1/jobs/{jobId}": { get: { summary: "on-chain job status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/faucets": { get: { summary: "test token faucet pointers", responses: { 200: { description: "ok" } } } },
       "/v1/services": {
@@ -959,6 +996,16 @@ export function createApp(opts = {}) {
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
+        if (p === "/v1/quote" && (u.searchParams.has("from") || u.searchParams.has("to"))) {
+          // AD-009 FX quote (free). Without from/to the existing escrow fee quote below is served unchanged.
+          const qp = parseQuoteParams(u.searchParams, ma);
+          if (qp.error) return json(res, 400, { error: qp.error });
+          try {
+            return json(res, 200, quoteBook.put(await fxQuote(qp, { call: chainCall, cfg: ma })));
+          } catch (e) {
+            return json(res, e instanceof QuoteError ? 422 : 502, { error: "no quote", detail: String(e.shortMessage ?? e.message).slice(0, 200) });
+          }
+        }
         if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
         if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));
         // free, unpaid: must precede the /v1/notarize/{id} match
@@ -1099,8 +1146,33 @@ export function createApp(opts = {}) {
             reservation = adm.reservation;
             settled = v;
             stats.inc("jobsOpened");
+          } else if (scheme === "agentcoin-swap" && ma.enabled) {
+            const v = await verifySwapPayload(pp, { book: quoteBook, cfg: ma, offer: swapOffer(), chainId: CHAIN_ID });
+            if (!v.isValid || !quoteBook.markUsed(v.hash)) {
+              stats.inc("paidCallsRejected");
+              const pr = await paymentRequired(v.isValid ? "quote already used by this buyer" : v.invalidReason);
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
+            }
+            const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
+            if (!adm.ok) {
+              stats.inc("capRejections");
+              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+            }
+            reservation = adm.reservation;
+            try {
+              settled = await relayedSwapSettle(v, reservation);
+            } catch (e) {
+              caps.release(reservation, { ip, payer: v.payer });
+              return json(res, 502, { error: "settle failed (authorization not consumed if the tx reverted)", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
+            }
+            if (settled.refunded) {
+              caps.release(reservation, { ip, payer: v.payer });
+              stats.inc("paidCallsRejected");
+              const pr = await paymentRequired("swap failed; tokenIn returned to buyer in the same transaction");
+              return json(res, 402, { ...pr, refund: { transaction: settled.transaction, payer: settled.payer, asset: v.quote.from.asset, amount: v.quote.maxIn } }, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
+            }
           } else {
-            return json(res, 400, { error: "accepted.scheme must be exact or agentcoin-escrow" });
+            return json(res, 400, { error: `accepted.scheme must be exact or agentcoin-escrow${ma.enabled ? " or agentcoin-swap" : ""}` });
           }
           stats.payer(settled.payer);
           stats.inc("paidCalls");
@@ -1108,8 +1180,9 @@ export function createApp(opts = {}) {
           stats.ref(ref, "jobsOpened"); // every paid call opens exactly one escrow job
           try {
             const out = await deliver(input, settled, reservation);
-            const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...VALUE_LABEL };
-            return json(res, 200, { ...out, agentcoin: await notaryFooter(out.jobId, out.receipt, out.receiptSignature) }, { "PAYMENT-RESPONSE": b64(pr), ...payaiHdr });
+            const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...(settled.payment ? { payment: settled.payment } : {}), ...VALUE_LABEL };
+            const footer = await notaryFooter(out.jobId, out.receipt, out.receiptSignature);
+            return json(res, 200, { ...out, agentcoin: settled.payment ? { ...footer, payment: settled.payment } : footer }, { "PAYMENT-RESPONSE": b64(pr), ...payaiHdr });
           } catch (e) {
             jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200), ...(e?.submitTxInFlight ? { submitTxInFlight: e.submitTxInFlight } : {}) });
             return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });
