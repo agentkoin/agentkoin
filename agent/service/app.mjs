@@ -29,13 +29,14 @@ import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
 import { findUsdcTransferToRoute, jobCreatedFromReceipt, depositAttestedFromReceipt, attachedTxHashes } from "../x402/route-deposit.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
+import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.10";
+export const VERSION = "0.5.11";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -197,6 +198,7 @@ function require_sha256(s) {
 }
 
 function endpointLabel(p) {
+  if (p === "/v1/notarize/example" || p === "/v1/notarize/schema.json") return p;
   if (p.startsWith("/v1/notarize/")) return "/v1/notarize/{id}";
   if (p.startsWith("/v1/jobs/")) return "/v1/jobs/{id}";
   if (p.startsWith("/v1/services/")) return p.replace(/svc_[0-9a-f]+/, "{id}");
@@ -226,6 +228,8 @@ export function createApp(opts = {}) {
     mcpServerCard: URL_("/.well-known/mcp/server-card.json"),
     optOut: URL_("/v1/optout"),
     notarize: URL_("/v1/notarize"),
+    notarizeExample: URL_("/v1/notarize/example"),
+    notarizeSchema: URL_("/v1/notarize/schema.json"),
     faucets: URL_("/v1/faucets"),
     stats: URL_("/v1/stats"),
     facilitator: URL_("/facilitator"),
@@ -316,6 +320,8 @@ export function createApp(opts = {}) {
         name: TOKEN_EIP712.name,
         version: TOKEN_EIP712.version,
         assetTransferMethod: "eip3009",
+        responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH,
+        responseSchemaUrl: links.notarizeSchema,
         agentcoin: {
           payToKind: "EscrowDepositRoute (CREATE2, offer-bound); settle opens an escrow job with client = authorization.from",
           depositRouteFactory: c.routeFactory.address,
@@ -342,7 +348,7 @@ export function createApp(opts = {}) {
       asset: c.usdc.address,
       payTo: o.provider,
       maxTimeoutSeconds: 300,
-      extra: { escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
+      extra: { responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH, responseSchemaUrl: links.notarizeSchema, escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
     };
   }
   let notarySeedId = null;
@@ -404,13 +410,42 @@ export function createApp(opts = {}) {
   }
 
   const resourceInfo = () => ({ url: links.notarize, description: "Timestamp notary: returns a signed receipt for a SHA-256 digest; the receipt hash is anchored on Base Sepolia as the escrow deliverable hash. Payment held in escrow until evaluator verdict.", mimeType: "application/json", serviceName: "AgentCoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/icon.png") });
-  const bazaar = () =>
+  // ---- free example of the paid response (GET /v1/notarize/example) ----
+  // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
+  const EXAMPLE_JOB_ID = String(opts.exampleJobId ?? process.env.NOTARIZE_EXAMPLE_JOB_ID ?? "19");
+  function exampleRecord() {
+    const live = jobs.get(EXAMPLE_JOB_ID);
+    if (live?.receipt) return { jobId: EXAMPLE_JOB_ID, ...live, source: "job store" };
+    const snap = JSON.parse(readFileSync(path.join(AGENT_DIR, "static", "notarize-example-job.json"), "utf8"));
+    return { ...snap, source: "bundled snapshot of GET /v1/notarize/" + snap.jobId };
+  }
+  const statusBody = async (jobId, j) => ({ jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: await notaryFooter(jobId, j.receipt) });
+  const VERIFY_TEXT = "keccak256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)";
+  let paidExampleCache = null;
+  async function paidExampleCore() {
+    // Same keys as the POST /v1/notarize 200 body (without the footer), built from the example job.
+    if (paidExampleCache) return paidExampleCache;
+    const j = exampleRecord();
+    const sig = wallets().operatorKey ? (await signEip191(j.receipt, wallets().operatorKey).catch(() => null))?.signature ?? null : null;
+    paidExampleCache = { receipt: j.receipt, receiptSignature: sig, deliverableHash: j.deliverableHash, jobId: String(j.jobId), settleTx: j.settleTx, submitTx: j.submitTx ?? null, verify: VERIFY_TEXT, status: links.notarize + "/" + String(j.jobId) };
+    return paidExampleCache;
+  }
+  async function exampleBody(shape) {
+    const j = exampleRecord();
+    const meta = { example: true, sampleOf: links.notarize + "/" + String(j.jobId), sampleSource: j.source, schema: links.notarizeSchema, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH };
+    if (shape === "post") {
+      const core = await paidExampleCore();
+      return { ...meta, shape: "POST /v1/notarize 200", ...core, agentcoin: await notaryFooter(core.jobId, core.receipt, core.receiptSignature) };
+    }
+    return { ...meta, shape: "GET /v1/notarize/{jobId} 200", ...(await statusBody(String(j.jobId), j)) };
+  }
+  const bazaar = async () =>
     declareDiscoveryExtension({
       method: "POST",
       bodyType: "json",
       input: { sha256: "0x" + "ab".repeat(32), note: "base-sepolia testnet" },
       inputSchema: { properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, note: { type: "string", maxLength: 200 } } },
-      output: { example: { receipt: { v: "agentcoin-notary/v1" }, deliverableHash: "0x" + "00".repeat(32), submitTx: "0x" + "00".repeat(32), jobId: "1" } },
+      output: { type: "json", example: await paidExampleCore() },
     }).bazaar;
   // The notary is the reference seller for @agentcoin/x402-escrow-hint: its own 402 carries extensions["agentcoin-escrow"].
   // Only this service's own 402 is extended; router/proxied/third-party responses are never modified.
@@ -420,7 +455,7 @@ export function createApp(opts = {}) {
     return { provider: o.provider, evaluator: o.evaluator, specHash: SPEC_HASH, deadlineSeconds: cfg.deadlineSeconds, ...(notarySeedId ? { serviceId: notarySeedId } : {}), deployment: { routerUrl: cfg.publicUrl, escrowContract: c.escrow.address, token: c.usdc.address } };
   };
   const paymentRequired = async (error) => {
-    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: bazaar() } };
+    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -566,7 +601,7 @@ export function createApp(opts = {}) {
     stats.inc("jobsSubmitted");
     if (reservation) reservations.set(s.jobId.toString(), reservation);
     jobs.put(s.jobId, { status: "submitted", submitTx: sub.hash });
-    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: "keccak256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)", status: links.notarize + "/" + s.jobId.toString() };
+    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: VERIFY_TEXT, status: links.notarize + "/" + s.jobId.toString() };
   }
 
   // ---- background evaluator + finalizer ----
@@ -677,6 +712,8 @@ export function createApp(opts = {}) {
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
+- Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
+- Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
 - Hosted x402 facilitator (AgentCoin escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
@@ -708,6 +745,8 @@ export function createApp(opts = {}) {
 `;
   const openapi = async () => {
     const ex = await exactRequirements();
+    const paidExample = await paidExampleCore();
+    const schemaRef = { $ref: "#/components/schemas/NotaryResponse" };
     const priceUsdc = (Number(ex.amount) / 1e6).toString();
     const xPayment = {
       x402Version: 2,
@@ -739,7 +778,7 @@ export function createApp(opts = {}) {
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } },
         parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }],
         responses: {
-          200: { description: "receipt + on-chain anchoring" },
+          200: { description: `receipt + on-chain anchoring. Free sample: GET ${links.notarizeExample}?shape=post; JSON Schema: ${links.notarizeSchema} (responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH})`, content: { "application/json": { schema: schemaRef, example: paidExample } } },
           400: { description: "invalid input" },
           402: {
             description: "Payment required. The JSON body and the PAYMENT-REQUIRED header carry the same x402 v2 challenge (exact 0.01 USDC on Base Sepolia plus agentcoin-escrow).",
@@ -755,7 +794,13 @@ export function createApp(opts = {}) {
           429: { description: "cap reached" },
         },
       } },
-      "/v1/notarize/{jobId}": { get: { summary: "receipt and lifecycle status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" }, 404: { description: "unknown" } } } },
+      "/v1/notarize/example": { get: {
+        summary: "free example of the paid notary response (no payment, never 402); built from a real job record",
+        parameters: [{ name: "shape", in: "query", required: false, schema: { type: "string", enum: ["get", "post"] }, description: "get (default): GET /v1/notarize/{jobId} 200 shape; post: POST /v1/notarize 200 shape" }],
+        responses: { 200: { description: "example: true; sampleOf names the source job; other keys as in the paid response", content: { "application/json": { schema: schemaRef } } } },
+      } },
+      "/v1/notarize/schema.json": { get: { summary: `JSON Schema of the paid notary response, served as RFC 8785 bytes; sha256 = ${NOTARY_RESPONSE_SCHEMA_HASH}`, responses: { 200: { description: "ok", content: { "application/schema+json": { schema: { type: "object" } } } } } } },
+      "/v1/notarize/{jobId}": { get: { summary: "receipt and lifecycle status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok", content: { "application/json": { schema: schemaRef } } }, 404: { description: "unknown" } } } },
       "/v1/quote": { get: { summary: "on-chain quote", parameters: [{ name: "amount", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/jobs/{jobId}": { get: { summary: "on-chain job status", parameters: [{ name: "jobId", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/faucets": { get: { summary: "test token faucet pointers", responses: { 200: { description: "ok" } } } },
@@ -782,6 +827,7 @@ export function createApp(opts = {}) {
       "/mcp": { post: { summary: "MCP streamable HTTP endpoint (stateless, JSON responses)", responses: { 200: { description: "ok" } } } },
       "/a2a/v1/message:send": { post: { summary: "A2A HTTP+JSON message:send with a data part {skill, arguments} (find_service, route_task, place_order, get_order, claim_listing, verify) or a text part (route_task)", responses: { 200: { description: "ok" } } } },
     },
+    components: { schemas: { NotaryResponse: NOTARY_RESPONSE_SCHEMA } },
   };
   };
 
@@ -907,12 +953,15 @@ export function createApp(opts = {}) {
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
         if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));
+        // free, unpaid: must precede the /v1/notarize/{id} match
+        if (p === "/v1/notarize/example") return json(res, 200, await exampleBody(u.searchParams.get("shape") === "post" ? "post" : "get"));
+        if (p === "/v1/notarize/schema.json") return send_(res, 200, NOTARY_RESPONSE_SCHEMA_JCS, "application/schema+json", { "x-response-schema-hash": NOTARY_RESPONSE_SCHEMA_HASH }); // JCS bytes: sha256(body) == responseSchemaHash
         if (p.startsWith("/v1/notarize/")) {
           const j = jobs.get(p.split("/")[3]);
           if (!j) return json(res, 404, { error: "unknown jobId (only jobs opened through this service)" });
-          return json(res, 200, { jobId: p.split("/")[3], status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: await notaryFooter(p.split("/")[3], j.receipt) });
+          return json(res, 200, await statusBody(p.split("/")[3], j));
         }
-        if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: bazaar() } }] });
+        if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
