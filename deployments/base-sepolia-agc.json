@@ -27,38 +27,78 @@
       "deployTx": "0x6ab4fd950284a5fe99ae6d7a7f3ed9c3e3738eab3042ae37c3b785f42fc210bd",
       "block": 59211003,
       "gasUsed": 2180193,
-      "status": "success"
+      "status": "success",
+      "sourcify": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "verifiedAt": "2026-11-15T19:57:29Z",
+        "url": "https://repo.sourcify.dev/84532/0x8315f17C0c05D383e77A1b23Df60F46Dd61D636A",
+        "submittedBy": "forge verify-contract --verifier sourcify (approved by Carter 2:54 PM ET)"
+      }
     },
     "EvaluatorRegistryAGC": {
       "address": "0xDc8B77A9E3A2e56D1d98ECCb0EE1b2d2C0A537E5",
       "deployTx": "0xd215f59dd0d865dcc5ed2731d567556bc9ff6efc805cfe117b9616cbd75f924b",
       "block": 59211005,
       "gasUsed": 1658133,
-      "status": "success"
+      "status": "success",
+      "sourcify": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "verifiedAt": "2026-11-15T17:35:26Z",
+        "url": "https://repo.sourcify.dev/84532/0xDc8B77A9E3A2e56D1d98ECCb0EE1b2d2C0A537E5",
+        "submittedBy": "already verified when submitted at 2:57 PM ET (Sourcify matched it at 12:35 PM ET, minutes after deploy; same sources/metadata as the verified USDC-stack contract)"
+      }
     },
     "JobEscrowAGC": {
       "address": "0x627A6838BC35C01Fb074f4ADCc66e06371995734",
       "deployTx": "0x5072010923a293c0d6cecd95ee5935bd3417e16fa8de93fc580ffc61cd0ccab7",
       "block": 59211015,
       "gasUsed": 4045779,
-      "status": "success"
+      "status": "success",
+      "sourcify": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "verifiedAt": "2026-11-15T17:35:27Z",
+        "url": "https://repo.sourcify.dev/84532/0x627A6838BC35C01Fb074f4ADCc66e06371995734",
+        "submittedBy": "already verified when submitted at 2:57 PM ET (Sourcify matched it at 12:35 PM ET, minutes after deploy; same sources/metadata as the verified USDC-stack contract)"
+      }
     },
     "EscrowDepositRouteFactoryAGC": {
       "address": "0x5025fB79Afe335647364871a4A98Cc1421e0f43c",
       "deployTx": "0xbde00b4cabee44b95df7b8885e998b408c0556c6b3ef9e0e9ebb4278e1d4d055",
       "block": 59211025,
       "gasUsed": 4426293,
-      "status": "success"
+      "status": "success",
+      "sourcify": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "verifiedAt": "2026-11-15T17:35:30Z",
+        "url": "https://repo.sourcify.dev/84532/0x5025fB79Afe335647364871a4A98Cc1421e0f43c",
+        "submittedBy": "already verified when submitted at 2:57 PM ET (Sourcify matched it at 12:35 PM ET, minutes after deploy; same sources/metadata as the verified USDC-stack contract)"
+      }
     },
     "AGCSettlerAdapter": {
       "address": "0x030d00bF0Befdef2C06a3f555084baFE0805469B",
       "deployTx": "0x6ecaa08df216c6e58ff11337403363ab6f154579698d03c5e9c9745c7998c013",
       "block": 59211034,
       "gasUsed": 435047,
-      "status": "success"
+      "status": "success",
+      "sourcify": {
+        "match": "exact_match",
+        "creationMatch": "exact_match",
+        "runtimeMatch": "exact_match",
+        "verifiedAt": "2026-11-15T19:57:37Z",
+        "url": "https://repo.sourcify.dev/84532/0x030d00bF0Befdef2C06a3f555084baFE0805469B",
+        "submittedBy": "forge verify-contract --verifier sourcify (approved by Carter 2:54 PM ET)"
+      }
     }
   },
-  "sourcify": "not submitted (publishing source needs separate approval)",
+  "sourcify": "all 5 exact_match (creation + runtime); see contracts.*.sourcify",
   "evaluatorFunding": {
     "evaluator": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
     "minStake": "2000000",
@@ -254,5 +294,10 @@
         }
       }
     ]
+  },
+  "serviceEntry": {
+    "attempt1": "2026-11-15 ~12:36 PM ET, about 1 minute, rolled back: header drops USDC agentcoin-escrow entry (spec 6.2); Carter later accepted this layout",
+    "attempt2": "2026-11-15 2:55 PM ET, about 15 seconds, rolled back: UltravioletaDAO discovery returned 0 items for q=agentcoin (payTo 0x6A32...A84f no longer listed); still absent after rollback; USDC exact entry was byte-identical in header and body, escrow entry byte-identical in body, headers 5,494 B",
+    "state": "off (AGC_* env unset)"
   }
 }

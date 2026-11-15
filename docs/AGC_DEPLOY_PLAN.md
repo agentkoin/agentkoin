@@ -6,7 +6,11 @@ staked on the AGC registry; addresses and txs in `deployments/base-sepolia-agc.j
 (EURC->AGC job + forced refund). Sourcify NOT submitted (publishing source needs separate approval). Step 6 (402
 entry): enabled for about 1 minute at ~12:36 PM ET and rolled back, because with AGC on the header carries
 [exact USDC, exact AGC] and drops the USDC agentcoin-escrow entry (spec 6.2 by design), which fails the condition
-"USDC exact/escrow entries byte-identical". Headers were 5,494 B. Needs a decision before re-enabling.
+"USDC exact/escrow entries byte-identical". Headers were 5,494 B. Carter accepted the 6.2 layout at 2:54 PM ET; a
+second enable at 2:55 PM ET was rolled back after ~15 s because UltravioletaDAO discovery no longer listed the USDC
+route (q=agentcoin returned 0 items; still 0 after rollback, so the cause is unconfirmed). Sourcify: all five
+contracts exact_match (AGC and AGCSettlerAdapter submitted 2:57 PM ET; registry, escrow and factory were matched by
+Sourcify itself at 12:35 PM ET). AGC 402 entry: OFF.
 Testnet only: chain 84532, $0 real money.
 
 ## What is built (local)
