@@ -5,7 +5,7 @@ import path from "node:path";
 import { getAddress } from "viem";
 import { publicClient, contracts, read } from "./chain.mjs";
 import { ROOT, CHAIN_ID, PUBLIC_BASE_URL, NETWORK, NET, VALUE_LABEL } from "./config.mjs";
-import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts } from "./protocol.mjs";
+import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts, NO_ARBITRATOR_TEXT } from "./protocol.mjs";
 import { sha256Hex } from "./canonical.mjs";
 import { signEip191, signAgentCard, jwksFor } from "./sign.mjs";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
@@ -40,13 +40,16 @@ export async function attestation(claim, privateKey) {
   return signEip191({ v: "agentcoin-attestation/0.1", chainId: CHAIN_ID, ...claim }, privateKey);
 }
 
+// keccak256 of empty bytecode: the code hash an address with no code has (EIP-1052 semantics aside).
+export const EMPTY_CODE_HASH = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+
+/** evaluators: [address] or [{ address, label, operator, role, default }]. Labels go to limitations (the 0.1 schema has no label fields). */
 export async function buildTrustManifest({ operator, agentId, evaluators }) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
-  const [adapterCfgVersion, adapterCfg, arbFee, slasherTimelock] = await Promise.all([
+  const [adapterCfgVersion, adapterCfg, slasherTimelock] = await Promise.all([
     read(c.adapter, "currentConfigVersion"),
     read(c.adapter, "currentConfig"),
-    read(c.arbitrator, "arbitrationCost", [0n, 0n]),
     read(c.registry, "slasherTimelock"),
   ]);
   const adapterRequired = await read(c.adapter, "requiredExpiryDuration", [adapterCfgVersion]);
@@ -57,10 +60,14 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     read(c.escrow, "treasury"),
     read(c.escrow, "arbitrator"),
   ]);
-  const hashes = await codeHashes(c);
+  const noArb = BigInt(arbitrator) === 0n;
+  // the arbitrator listed is the escrow's live arbitrator(), not the deployment record
+  const arbFee = noArb ? null : await publicClient.readContract({ ...c.arbitrator, address: arbitrator, functionName: "arbitrationCost", args: [0n, 0n] });
+  const hashes = await codeHashes({ ...c, arbitrator: { ...c.arbitrator, address: noArb ? null : arbitrator } });
   const evs = [];
   const atts = [];
-  for (const e of evaluators) {
+  const labeled = evaluators.map((e) => (typeof e === "string" ? { address: e } : e));
+  for (const { address: e } of labeled) {
     const snap = await evaluatorSnapshot(c, e);
     evs.push({ ...snap, snapshotBlock: blockNumber.toString() });
     atts.push(
@@ -87,7 +94,9 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       token: LOCAL
         ? { address: c.usdc.address, codeHash: hashes.token, symbol: "mUSDC", decimals: 6, note: "MockUSDC test token, not Circle USDC" }
         : { address: c.usdc.address, codeHash: hashes.token, symbol: "USDC", decimals: 6, note: "Circle test USDC on Base Sepolia (testnet, no value); proxy contract, codeHash is of the proxy" },
-      arbitrator: { address: arbitrator, codeHash: hashes.arbitrator, kind: "MockArbitrator (owner-ruled stub for Kleros/UMA)" },
+      arbitrator: noArb
+        ? { address: arbitrator, codeHash: EMPTY_CODE_HASH, kind: NO_ARBITRATOR_TEXT }
+        : { address: arbitrator, codeHash: hashes.arbitrator, kind: "MockArbitrator (owner-ruled stub for Kleros/UMA)" },
       ...(c.identity.address ? { identityRegistry: { address: c.identity.address, codeHash: hashes.identityRegistry, kind: LOCAL ? "MockIdentityRegistry (ERC-8004 subset, local)" : "ERC-8004 IdentityRegistry (official erc-8004-contracts deployment; upgradeable proxy, codeHash is of the proxy)" } } : {}),
       evaluatorAdapter: { address: c.adapter.address, codeHash: hashes.evaluatorAdapter, kind: "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)" },
       depositRouteFactory: { address: c.routeFactory.address, codeHash: hashes.depositRouteFactory, kind: "EscrowDepositRouteFactory (x402 exact payTo routes)" },
@@ -98,8 +107,12 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       chargedOn: "provider payout (settlement or instant release); 0 on reject or refund",
       evaluatorFeeBps: Number(escrowCfg.evaluatorFeeBps),
       evaluatorFeeChargedOn: "provider gross on settled Complete/Partial when the verdict stands",
-      arbitrationFee: arbFee.toString(),
-      arbitrationFeeModel: "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
+      ...(noArb
+        ? { arbitrationFeeModel: NO_ARBITRATOR_TEXT }
+        : {
+            arbitrationFee: arbFee.toString(),
+            arbitrationFeeModel: "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
+          }),
       buyerBond: "none",
     },
     escrowConfig: { version: Number(cfgVersion), ...configToJson(escrowCfg) },
@@ -118,7 +131,9 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       LOCAL ? "local Anvil prototype (chainId 31337); not deployed to any public network" : `${NET.name} (chainId ${CHAIN_ID}) TESTNET deployment only; no mainnet deployment; test USDC has no value`,
       ...(LOCAL ? [] : [HOSTED ? `HTTP endpoints hosted at ${URLS.base} (testnet service; may move or stop)` : `HTTP endpoints (x402, A2A, MCP over HTTP) are not publicly hosted; URLs above are the service's local default (${URLS.base})`, "single keeper (k=1, deployer)"]),
       "contracts unaudited",
-      "arbitrator is an owner-controlled mock",
+      noArb ? `escrow arbitrator: ${NO_ARBITRATOR_TEXT}` : "arbitrator is an owner-controlled mock",
+      ...(BigInt(treasury) === 0xdeadn ? ["escrow treasury is 0x000000000000000000000000000000000000dEaD (no fee or bond recipient; fees are 0)"] : []),
+      ...labeled.filter((e) => e.label).map((e) => `evaluator ${getAddress(e.address)}: ${e.label}; operator ${e.operator ?? "unknown"}${e.default ? "; default evaluator of this service" : ""}`),
       "throwaway operator key",
     ],
   };

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://agentcoin.143-244-167-51.sslip.io/schemas/trust-manifest-0.1.json",
+  "$schema": "https://agentcoinhq.com/schemas/trust-manifest-0.1.json",
   "v": "agentcoin-trust/0.1",
   "issuer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
   "agent": {
@@ -8,8 +8,8 @@
   },
   "chainId": 84532,
   "network": "eip155:84532",
-  "issuedAt": "2026-11-01T04:41:12.500Z",
-  "snapshotBlock": "52931011",
+  "issuedAt": "2026-11-15T17:27:43.673Z",
+  "snapshotBlock": "59208971",
   "contracts": {
     "escrow": {
       "address": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
@@ -27,9 +27,9 @@
       "note": "Circle test USDC on Base Sepolia (testnet, no value); proxy contract, codeHash is of the proxy"
     },
     "arbitrator": {
-      "address": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
-      "codeHash": "0x64d8fb9958a0f36a2716c5cf96f7f248b4b4a9d930fe02f56c587a22fe8b1328",
-      "kind": "MockArbitrator (owner-ruled stub for Kleros/UMA)"
+      "address": "0x0000000000000000000000000000000000000000",
+      "codeHash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+      "kind": "none: JobEscrow.arbitrator() is address(0); challenge() reverts NoArbitrator, so a verdict cannot be overturned and finalize(jobId) executes it after challengeWindow"
     },
     "identityRegistry": {
       "address": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
@@ -46,15 +46,14 @@
       "codeHash": "0xe9f11acdd45c84aa23d6625d5892f0a4f0abf7155eb99c65adacc083f6d7f1d8",
       "kind": "EscrowDepositRouteFactory (x402 exact payTo routes)"
     },
-    "treasury": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e"
+    "treasury": "0x000000000000000000000000000000000000dEaD"
   },
   "fees": {
     "feeBps": 0,
     "chargedOn": "provider payout (settlement or instant release); 0 on reject or refund",
     "evaluatorFeeBps": 0,
     "evaluatorFeeChargedOn": "provider gross on settled Complete/Partial when the verdict stands",
-    "arbitrationFee": "500000",
-    "arbitrationFeeModel": "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
+    "arbitrationFeeModel": "none: JobEscrow.arbitrator() is address(0); challenge() reverts NoArbitrator, so a verdict cannot be overturned and finalize(jobId) executes it after challengeWindow",
     "buyerBond": "none"
   },
   "escrowConfig": {
@@ -105,7 +104,29 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "1000000",
-      "snapshotBlock": "52931011"
+      "snapshotBlock": "59208971"
+    },
+    {
+      "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+      "active": true,
+      "stake": "2000000",
+      "exposure": "0",
+      "availableExposure": "10000000",
+      "openJobs": 0,
+      "unbondingEndsAt": "0",
+      "slashedTotal": "0",
+      "snapshotBlock": "59208971"
+    },
+    {
+      "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
+      "active": true,
+      "stake": "2000000",
+      "exposure": "0",
+      "availableExposure": "10000000",
+      "openJobs": 0,
+      "unbondingEndsAt": "0",
+      "slashedTotal": "0",
+      "snapshotBlock": "59208971"
     }
   ],
   "sla": {
@@ -130,7 +151,7 @@
       "type": "evaluator-stake",
       "subject": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "stake": "3000000",
         "active": true,
@@ -141,8 +162,50 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x0eb6bd227650cfbc96c661fc7c3bfe56213849dc939faf6ad5ace046492794a2",
-        "value": "0xa6ba3f209b026e6f6562b943d6bfbfcc1e6049896ca04eda54ecfd65593f9ed222c64b4b1cd71b70e3a5d14294e6ea1f0fa678a73d75253b7d119f40c80552f21b"
+        "signedDigest": "0x2759a243ef3927520c1052f92f506a1f5dc3f2b0138d257df86b56129e1ea2f2",
+        "value": "0xb9955fe679f42c5698f926b48d60e19c7ed58fac2cf3329cc387af939415b80653883a404e55ae3c6cc9eb8ff2c545415235c93f46a2aa6fccad8ef79cb7d4db1c"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 84532,
+      "type": "evaluator-stake",
+      "subject": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
+      "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+      "blockNumber": "59208971",
+      "claim": {
+        "stake": "2000000",
+        "active": true,
+        "slashedTotal": "0"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0xe7097ec4e00105aefb7c6b165dc09b39991632f37e32d683b50fc321556d04c9",
+        "value": "0x0593461eb88743d1973c9e358fe7832e07a13a2357e2476d059c20f5c4719306014b4c528f14b35247ca385876660adfddaf306536d55e30842edf344dead7171b"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 84532,
+      "type": "evaluator-stake",
+      "subject": "0x1164586D557a45e5234ed882506E205b2C00C298",
+      "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+      "blockNumber": "59208971",
+      "claim": {
+        "stake": "2000000",
+        "active": true,
+        "slashedTotal": "0"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0x91e26226375f3f8c6fe124314bda71c52d9a991f98de74a00ab4f569f0d394e6",
+        "value": "0xe0563c042ede0a2818fd2561d744d0b7531b98caa897336799d57bedf42d27a6409ded6b4ce21017d15f268cf70174c3e8a7c56c451a79a20b4b9031e42783fb1b"
       }
     },
     {
@@ -150,7 +213,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "escrow",
         "codeHash": "0x11bc5beacc8dca74745956ea8993ea5541cfe9533ae45ea0902fb755fe3641ee"
@@ -160,8 +223,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xd15f24cf0a1a401120e12663da6fd6e608d2ca6d3bcfbc60cade99ac7069c506",
-        "value": "0xaa54e53bfb5f1b7306b55f6546714f8b5aead9a93b4564adc2b1ad860dd8311271d926e707e8cf50169302b4f5e21ef718894eadfe9e3e585383e319ca48bbd71b"
+        "signedDigest": "0xbcbb9562d8759fc253cd76bbe17cd5178d037dc5b79b0bfc3aa51e5e73599feb",
+        "value": "0x7d6e71379c5486e4dc45300603aecd113960de71ba3c8f8b87595ac46232e6c422497856e9935dfaea4d18882ccc59f182717e098ad1a3e709ed87a8bee260c41c"
       }
     },
     {
@@ -169,7 +232,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0xc248c0e267e26f05aac6b885fd584c4813d7f55966fe9c3686809f212e565b8f"
@@ -179,8 +242,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xd81441d6bd5315cf353e54246d1359ef4bd582d852ec352e7f42bad41deeb3cb",
-        "value": "0xc01a059f952ace88e8879f60736ba92a3e9492aaa61ac17e5e4b181720e3ab18325cee7346dfb1980c8f57b1eb1ef631252df9e047f6b73492c6db45981fcea11c"
+        "signedDigest": "0x7441868df34c98826dde08674e58a7522279d55c7d1c658670f86de1c16e576a",
+        "value": "0x0771691632e03e2d0a4bffa647611105998ee6bf27735a9d9879d65c0bd4275036939d907353b96332df601977c1fe9b3b31e14db2f840a919e3d9e6442c1d8a1b"
       }
     },
     {
@@ -188,7 +251,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "token",
         "codeHash": "0xedc5281a85c0efecd49999a1ef668390c59b88702f2d4a07029d7f5d63059d6c"
@@ -198,27 +261,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xd64abe1687fee9661c0fa56205fd4287d9b20e66747b50b68205dc82aa331cf7",
-        "value": "0x74ea9fbdd015bd3168f57ca3aba92db193e4d4daa9d0fdfc44657045f226eb3931031bb892ec6e69fb04de1e7a05cd91d6bccd220853fe3c50771a1f4e6354cc1c"
-      }
-    },
-    {
-      "v": "agentcoin-attestation/0.1",
-      "chainId": 84532,
-      "type": "contract-code",
-      "subject": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
-      "blockNumber": "52931011",
-      "claim": {
-        "name": "arbitrator",
-        "codeHash": "0x64d8fb9958a0f36a2716c5cf96f7f248b4b4a9d930fe02f56c587a22fe8b1328"
-      },
-      "signature": {
-        "scheme": "eip191",
-        "canonicalization": "RFC8785",
-        "digest": "keccak256",
-        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xaf40b151b418b981c7eb9b9258084c65eb52d3cf93af234654bd43dd40b64f54",
-        "value": "0xe9be0368be1035f66ece6f860b09cf745008dfb2da8892e8d5c797f6af3721627d7e9ec44db77b910e401ded58bb615147b78ed99a7331032ea53b9af34356621c"
+        "signedDigest": "0x229b2632944137bcda4c51eab8e9f946b687837bfd18afbe9e89d20457db7eaf",
+        "value": "0x222006dc461c2c85344694368908a3c7842a589a747cde0bbdf3b023a81d78ba52872716c564b5c196601438cd653f0992cbe4ec09ca6303461c18a3da1bc6d11b"
       }
     },
     {
@@ -226,7 +270,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0xd0e45b1d89fa9b6cc7e97c1f155d64180e5c232aaccf9900ef9d4fd738c02b41"
@@ -236,8 +280,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x511ff64c6b0ce799eff22364046f1ae6db4bd76bddd57766d4c95bcce3e4f046",
-        "value": "0x1c0484fb751f6981da6de0ec658f5471d4afccd9a191c793bd80f9b85618e64a1c2477cf2ac3dad20efbc58dec3be4a312e2db82b255a36f7813c1ee9e2aac131b"
+        "signedDigest": "0x96046703d7a0f9f07d34e69e43eeb2eacf50bb9e62da2bcabdc067a755d96628",
+        "value": "0xbc5d3fb3e7e5acd47ab6ff43c754928c37d4ae272a37197bfabb73ba1a4c69d55fa4202dabf81d7952b6c24ba02861d0f1e2766a494d76589967aa3b8abc1af51b"
       }
     },
     {
@@ -245,7 +289,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "evaluatorAdapter",
         "codeHash": "0x02e928f2c75a55986909c6b473412182e2ed7c7b77d0c0abdd8af1fcb5568e80"
@@ -255,8 +299,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x16c22ee6e720698b537de42a6b1cbcc5e13878603b989d20546c5ba7f93d5efc",
-        "value": "0x206dd3f831f4e6f9d536770322a760af47c2734418d52f55a022c8d47fd3e0044d21760c7073aa8a7db0f27b475e62760570696080232a18bbe217f0a1ed38f71c"
+        "signedDigest": "0x7aa9a3f51ff84c45368e796e06d4515916ffe73fdc4ed7482666084fc6271057",
+        "value": "0xf2620e8aad0c058a4e7786e4ebaa54f88ecfa1e3b8102ec4e3bba87ce4a72eff7a2dcf684054850880a66fe1bc9a7ec8da0f72785df1a23ac104603b38197eb61c"
       }
     },
     {
@@ -264,7 +308,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
-      "blockNumber": "52931011",
+      "blockNumber": "59208971",
       "claim": {
         "name": "depositRouteFactory",
         "codeHash": "0xe9f11acdd45c84aa23d6625d5892f0a4f0abf7155eb99c65adacc083f6d7f1d8"
@@ -274,30 +318,35 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xf593732c2544717e1df53063455b0b030e0b95e35c4db8cfe412b6b3e1a3648d",
-        "value": "0x18570262a7f4a3d515e08bffe4afba4bea8475c448f6ab5d85e99e849465eb6335a3db21d93a730b2a6b59fdf433d5b7308f8ecee71ad60fa0498d056cb888921c"
+        "signedDigest": "0xf2abfe3ac01ed169668aaa14044387542e165630350a852ed85ef548a5c5085a",
+        "value": "0x8a2d9ac3182fa139492375956c4fb4d018709676c0237f6a9ef574d7302895196226354239bd8577757c2df9a4fc034a116b451bad6b7547c021659b317805341b"
       }
     }
   ],
   "testnet": true,
   "realValue": false,
   "endpoints": {
-    "agentRegistration": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-registration.json",
-    "agentCard": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-card.json",
-    "quote": "https://agentcoin.143-244-167-51.sslip.io/v1/quote",
-    "mcp": "https://agentcoin.143-244-167-51.sslip.io/mcp",
+    "agentRegistration": "https://agentcoinhq.com/.well-known/agent-registration.json",
+    "agentCard": "https://agentcoinhq.com/.well-known/agent-card.json",
+    "quote": "https://agentcoinhq.com/v1/quote",
+    "mcp": "https://agentcoinhq.com/mcp",
     "mcpStdio": "stdio:node agent/mcp/server.mjs",
-    "notarize": "https://agentcoin.143-244-167-51.sslip.io/v1/notarize",
-    "quickstart": "https://agentcoin.143-244-167-51.sslip.io/QUICKSTART-AGENTS.md",
-    "llms": "https://agentcoin.143-244-167-51.sslip.io/llms.txt",
-    "stats": "https://agentcoin.143-244-167-51.sslip.io/v1/stats"
+    "notarize": "https://agentcoinhq.com/v1/notarize",
+    "quickstart": "https://agentcoinhq.com/QUICKSTART-AGENTS.md",
+    "llms": "https://agentcoinhq.com/llms.txt",
+    "stats": "https://agentcoinhq.com/v1/stats",
+    "repository": "https://github.com/stos-technologies/agentcoin"
   },
   "limitations": [
     "Base Sepolia (testnet) (chainId 84532) TESTNET deployment only; no mainnet deployment; test USDC has no value",
-    "HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io (testnet service; may move or stop)",
+    "HTTP endpoints hosted at https://agentcoinhq.com (testnet service; may move or stop)",
     "single keeper (k=1, deployer)",
     "contracts unaudited",
-    "arbitrator is an owner-controlled mock",
+    "escrow arbitrator: none: JobEscrow.arbitrator() is address(0); challenge() reverts NoArbitrator, so a verdict cannot be overturned and finalize(jobId) executes it after challengeWindow",
+    "escrow treasury is 0x000000000000000000000000000000000000dEaD (no fee or bond recipient; fees are 0)",
+    "evaluator 0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a: reference evaluator (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC; default evaluator of this service",
+    "evaluator 0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A: test evaluator A (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC",
+    "evaluator 0x1164586D557a45e5234ed882506E205b2C00C298: test evaluator B (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC",
     "throwaway operator key"
   ],
   "signature": {
@@ -305,7 +354,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x31d445b23e2208699396d886826dd333fe220988c261951eac7fe4ebd20fba41",
-    "value": "0x45b93f7adaeea35d72c88d5290a79589510722ac2ebd3bc6c5b0538256c0655f4dc725cea55b902501a75558eee5bf221668805a757643d71864995fd03e74b01b"
+    "signedDigest": "0x2c7446b0e6fce1dd22607c293e3191794de5e1a931c2308385eed22ffaf605b5",
+    "value": "0x87af596ba3879d6b888f49699f104041f7e7c0061459e68845184d009c013014443a5388e310770d47f3056079b9414bd130064df2bf971cea7f16377dda1eae1c"
   }
 }

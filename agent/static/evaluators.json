@@ -14,18 +14,18 @@
       {
         "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
         "role": "test",
-        "label": "test evaluator A (testnet demo)",
+        "label": "test evaluator A (operated by STOS Technologies, testnet demo)",
         "operator": "STOS Technologies LLC",
-        "process": "separate process and key (agent/evaluator/run.mjs)",
-        "processStatus": "not running on Base Sepolia yet; a job naming it gets no verdict and is refunded to the client by timeoutRelease after evalWindow"
+        "process": "separate process and key (agent/evaluator/run.mjs) in container agentcoin-evaluator-a",
+        "processStatus": "running in container agentcoin-evaluator-a on the AgentCoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
       },
       {
         "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
         "role": "test",
-        "label": "test evaluator B (testnet demo)",
+        "label": "test evaluator B (operated by STOS Technologies, testnet demo)",
         "operator": "STOS Technologies LLC",
-        "process": "separate process and key (agent/evaluator/run.mjs)",
-        "processStatus": "not running on Base Sepolia yet; a job naming it gets no verdict and is refunded to the client by timeoutRelease after evalWindow"
+        "process": "separate process and key (agent/evaluator/run.mjs) in container agentcoin-evaluator-b",
+        "processStatus": "running in container agentcoin-evaluator-b on the AgentCoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
       }
     ]
   }

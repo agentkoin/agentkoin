@@ -82,5 +82,72 @@
       "gasUsed": "75016",
       "status": "success"
     }
-  ]
+  ],
+  "adminLevers": {
+    "task": "AD-011 (b): arbitrator -> address(0), treasury -> 0x...dEaD on deployer-owned escrows",
+    "escrows": {
+      "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D": {
+        "name": "JobEscrow (USDC)",
+        "before": {
+          "owner": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "treasury": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "arbitrator": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+          "jobCount": "26"
+        },
+        "txs": [
+          {
+            "fn": "setArbitrator",
+            "arg": "0x0000000000000000000000000000000000000000",
+            "hash": "0xa9ebab53e6a30ae873bcf0017bb4b744a82904e0fcc3af884d65247f4200ee34",
+            "block": "59208192",
+            "status": "success"
+          },
+          {
+            "fn": "setTreasury",
+            "arg": "0x000000000000000000000000000000000000dEaD",
+            "hash": "0xaf12f7f72bbe4911a3379278d4ce286f9e71e72ebae249294de9e6b5ce26197e",
+            "block": "59208196",
+            "status": "success"
+          }
+        ],
+        "after": {
+          "owner": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "treasury": "0x000000000000000000000000000000000000dEaD",
+          "arbitrator": "0x0000000000000000000000000000000000000000",
+          "jobCount": "26"
+        }
+      },
+      "0x17349D60efD6469Fd399F807c644Ce0a92798516": {
+        "name": "JobEscrow (EURC)",
+        "before": {
+          "owner": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "treasury": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "arbitrator": "0x3C4587eD99B1969581cA4f041FD9535a0D269736",
+          "jobCount": "0"
+        },
+        "txs": [
+          {
+            "fn": "setArbitrator",
+            "arg": "0x0000000000000000000000000000000000000000",
+            "hash": "0xccce8a44c5d002e9530157547428a2f372f32568588b9312a38b5050bb7c56f8",
+            "block": "59208203",
+            "status": "success"
+          },
+          {
+            "fn": "setTreasury",
+            "arg": "0x000000000000000000000000000000000000dEaD",
+            "hash": "0x682fefc9c4bfc5a08bbe79bee868c97132dba2c1edc63a4064118ffc4a34cd39",
+            "block": "59208207",
+            "status": "success"
+          }
+        ],
+        "after": {
+          "owner": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+          "treasury": "0x000000000000000000000000000000000000dEaD",
+          "arbitrator": "0x0000000000000000000000000000000000000000",
+          "jobCount": "0"
+        }
+      }
+    }
+  }
 }

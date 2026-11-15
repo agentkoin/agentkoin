@@ -36,6 +36,23 @@ if (NETWORK !== "local") {
   agentId = parseEventLogs({ abi: c.identity.abi, logs: receipt.logs, eventName: "Registered" })[0].args.agentId;
 }
 
+// ONLY=trust-manifest re-signs the trust manifest alone (registration, card and jwks are left untouched).
+const only = process.env.ONLY ?? null;
+if (only && only !== "trust-manifest") throw new Error(`ONLY=${only}: only "trust-manifest" is supported`);
+if (only === "trust-manifest") {
+  const { knownEvaluators } = await import("../lib/evaluators.mjs");
+  const { AGENT_DIR, CHAIN_ID } = await import("../lib/config.mjs");
+  const ref = privateKeyToAccount(roleKey("evaluator")).address; // address only
+  const labels = knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID });
+  const evaluators = [ref, ...labels.map((l) => l.address).filter((a) => a.toLowerCase() !== ref.toLowerCase())].map((a) => {
+    const l = labels.find((x) => x.address.toLowerCase() === a.toLowerCase()) ?? {};
+    return { address: a, label: l.label, operator: l.operator, default: a.toLowerCase() === ref.toLowerCase() };
+  });
+  write("trust-manifest.json", await buildTrustManifest({ operator, agentId, evaluators }));
+  console.log(JSON.stringify({ operator: operator.address, network: NETWORK, evaluators: evaluators.map((e) => e.address), files: [path.relative(ROOT, path.join(outDir, "trust-manifest.json"))] }, null, 2));
+  process.exit(0);
+}
+
 // 2. Registration JSON + sidecar signature.
 const registration = await buildRegistration({ agentId });
 const signedReg = await signEip191(registration, operator.privateKey);

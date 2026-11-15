@@ -26,6 +26,17 @@ const defaultEvidenceMaxBlocks = () => {
 };
 
 
+// JobEscrow.arbitrator() as last read from chain (AD-011: set to address(0) on Base Sepolia, 2026-11-15).
+// envelope() is synchronous, so it reports the cached value and falls back to the deployment record until first read.
+let LIVE_ARBITRATOR = null;
+export const NO_ARBITRATOR_TEXT = "none: JobEscrow.arbitrator() is address(0); challenge() reverts NoArbitrator, so a verdict cannot be overturned and finalize(jobId) executes it after challengeWindow";
+export async function refreshEscrowArbitrator(c = contracts()) {
+  LIVE_ARBITRATOR = getAddress(await read(c.escrow, "arbitrator"));
+  return LIVE_ARBITRATOR;
+}
+export const escrowArbitratorCached = () => LIVE_ARBITRATOR;
+const ZERO = "0x0000000000000000000000000000000000000000";
+
 export function envelope(c, blockNumber) {
   return {
     chainId: CHAIN_ID,
@@ -37,7 +48,7 @@ export function envelope(c, blockNumber) {
       escrow: c.escrow.address,
       evaluatorRegistry: c.registry.address,
       token: c.usdc.address,
-      arbitrator: c.arbitrator.address,
+      arbitrator: LIVE_ARBITRATOR ?? c.arbitrator.address,
       identityRegistry: c.identity.address,
       evaluatorAdapter: c.adapter.address,
       depositRouteFactory: c.routeFactory.address,
@@ -72,11 +83,13 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
   const blockNumber = await publicClient.getBlockNumber();
   const a = BigInt(amount);
   const b = BigInt(providerBond);
-  const [q, cfg, regCfg] = await Promise.all([
+  const [q, cfg, regCfg, arb] = await Promise.all([
     read(c.escrow, "quote", [a, b]),
     read(c.escrow, "currentConfig"),
     read(c.registry, "config"),
+    refreshEscrowArbitrator(c),
   ]);
+  const noArb = arb === ZERO;
   const aq = await read(c.adapter, "quote", [a]);
   const [fee, evaluatorFee, net, challengeBond, arbitrationFee, instantEligible, configVersion] = q;
   const out = {
@@ -94,7 +107,8 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     challengeBond: s(challengeBond),
     arbitrationFee: s(arbitrationFee),
     challengeUpfrontTotal: s(challengeBond + arbitrationFee),
-    arbitrationFeeModel: "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
+    arbitrationFeeModel: noArb ? NO_ARBITRATOR_TEXT : "challenger pays bond + quoted arbitration cost; both held by the contract until the ruling; on a ruling the cost goes to the arbitrator and the losing side reimburses it if the ruling is material; on a stale dispute both are refunded to the challenger",
+    challengeAvailable: !noArb,
     instantThreshold: s(cfg.instantThreshold),
     instantBondCoverBps: Number(cfg.instantBondCoverBps),
     instantEligible,

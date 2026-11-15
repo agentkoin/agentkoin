@@ -18,7 +18,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT } from "../lib/evaluators.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
-import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
+import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { jcs } from "../lib/canonical.mjs";
@@ -40,7 +40,7 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.16";
+export const VERSION = "0.5.17";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -223,6 +223,7 @@ export const receiptHash = (receipt) => keccak256(toBytes(jcs(receipt)));
 export function createApp(opts = {}) {
   const cfg = { ...CONFIG, ...opts, caps: { ...CONFIG.caps, ...(opts.caps ?? {}) } };
   mkdirSync(cfg.stateDir, { recursive: true });
+  refreshEscrowArbitrator().catch(() => {}); // envelope() reports the live JobEscrow.arbitrator()
   const caps = opts.capsInstance ?? new Caps(cfg.caps);
   const stats = opts.statsInstance ?? new Stats({ file: path.join(cfg.stateDir, "stats.json") });
   const jobs = new JobStore(path.join(cfg.stateDir, "jobs.json"));

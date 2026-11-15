@@ -75,7 +75,7 @@ export async function verifyDocument(doc, opts = {}) {
     for (const [name, entry] of Object.entries(doc.contracts ?? {})) {
       if (!entry || typeof entry !== "object") continue;
       const code = await publicClient.getCode({ address: entry.address });
-      const h = code ? keccak256(code) : null;
+      const h = code ? keccak256(code) : keccak256("0x"); // no code -> hash of empty bytecode
       checks.push({ check: `contract ${name} codeHash`, pass: eq(h, entry.codeHash), detail: `${entry.address} chain ${h}` });
     }
     const cfg = await read(c.escrow, "config", [doc.escrowConfig.version]);
