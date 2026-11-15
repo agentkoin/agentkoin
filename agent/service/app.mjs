@@ -36,6 +36,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 import { headerCopy } from "../lib/header402.mjs";
+import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
 export const VERSION = "0.5.15";
@@ -220,6 +221,14 @@ export function createApp(opts = {}) {
   const reservations = new Map(); // jobId -> remaining reserved gas for that admitted paid call (in memory)
   const URL_ = (p) => cfg.publicUrl + p;
   const ma = opts.multiAsset ?? multiAssetConfig(env); // AD-009: swap entry only when MULTIASSET_SETTLER is set
+  // AD-010: AGC entries, GET /v1/agc and AGC jobs only when AGC_ADDRESS/AGC_ESCROW/AGC_ROUTE_FACTORY/AGC_ADAPTER are set.
+  const agc = opts.agc ?? agcConfig(env);
+  const AGC_KEY = "agc-"; // job-store key prefix for AGC JobEscrow jobs (their ids restart at 1)
+  const agcEscrowRef = () => ({ address: agc.escrow, abi: ABI.escrow });
+  const isAgcEscrow = (a) => !!agc.enabled && !!a && getAddress(a) === agc.escrow;
+  const jobKey = (escrowAddr, id) => (isAgcEscrow(escrowAddr) ? AGC_KEY + String(id) : String(id));
+  const keyRef = (k) => (String(k).startsWith(AGC_KEY) ? { escrow: agcEscrowRef(), id: BigInt(String(k).slice(AGC_KEY.length)) } : { escrow: contracts().escrow, id: BigInt(k) });
+  const escrowByAddress = (a) => (isAgcEscrow(a) ? agcEscrowRef() : contracts().escrow);
   const quoteBook = new QuoteBook();
   const chainCall = (a) => publicClient.readContract(a);
   const links = {
@@ -482,14 +491,23 @@ export function createApp(opts = {}) {
     const o = notaryOffer();
     return { provider: o.provider, evaluator: o.evaluator, specHash: SPEC_HASH, deadlineSeconds: cfg.deadlineSeconds, ...(notarySeedId ? { serviceId: notarySeedId } : {}), deployment: { routerUrl: cfg.publicUrl, escrowContract: c.escrow.address, token: c.usdc.address } };
   };
+  // AD-010: AGC exact entry, derived from the unchanged USDC exact entry; payTo = AGC factory.routeFor(same offer).
+  async function agcExactEntry() {
+    if (!agc.enabled) return null;
+    const o = notaryOffer();
+    const factory = { address: agc.routeFactory, abi: ABI.routeFactory };
+    const [usdcExact, payTo, cfgOnchain, registry] = await Promise.all([exactRequirements(), read(factory, "routeFor", [o]), read(agcEscrowRef(), "currentConfig"), read(agcEscrowRef(), "registry")]);
+    const ev = await evaluatorSnapshot({ registry: { address: registry, abi: ABI.registry } }, o.evaluator);
+    return agcExactRequirements(usdcExact, { cfg: agc, payTo, feeBps: Number(cfgOnchain.feeBps), evaluatorFeeBps: Number(cfgOnchain.evaluatorFeeBps), evaluatorStake: ev.stake, evaluatorActive: ev.active, reserveUrl: URL_("/v1/agc") });
+  }
   // PAYMENT-REQUIRED header copy (agent/lib/header402.mjs): no inline bazaar output.example, no agentcoin-escrow extension,
   // no agentcoin-swap entry (all listed in bodyOnly). The JSON body keeps the full challenge.
-  const headerPR = headerCopy;
+  const headerPR = (pr) => headerCopy(pr, agc);
   // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
   let swapCache = null;
   const swapOffer = () => {
     const o = notaryOffer();
-    return { escrow: contracts().escrow.address, provider: o.provider, evaluator: o.evaluator, deadlineSeconds: cfg.deadlineSeconds, specHash: SPEC_HASH };
+    return { escrow: agc.swapOut ? agc.adapter : contracts().escrow.address, provider: o.provider, evaluator: o.evaluator, deadlineSeconds: cfg.deadlineSeconds, specHash: SPEC_HASH };
   };
   async function swapAccepts() {
     if (!ma.enabled || CHAIN_ID !== BASE_SEPOLIA.chainId) return [];
@@ -499,7 +517,8 @@ export function createApp(opts = {}) {
         const q = await fxQuote({ from: BASE_SEPOLIA.assets.EURC, to: resolveAsset(contracts().usdc.address), amount: cfg.price, side: "exactOut" }, { call: chainCall, cfg: ma, nowSec: now });
         swapCache = { at: now, q: quoteBook.put(q) };
       }
-      return [swapRequirements(swapCache.q, { cfg: ma, offer: swapOffer(), links, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH })];
+      const e = swapRequirements(swapCache.q, { cfg: ma, offer: swapOffer(), links, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH });
+      return [agc.swapOut ? agcSwapEntry(e, agc) : e];
     } catch {
       return []; // no quote (e.g. no liquidity): the USDC entries are served alone
     }
@@ -511,10 +530,12 @@ export function createApp(opts = {}) {
     if (!r) throw new Error(`settle produced no settlement event (${hash})`);
     if (!r.swapped) return { refunded: true, transaction: hash, payer: v.payer, reason: r.reason };
     stats.inc("jobsOpened");
-    return { transaction: hash, jobId: r.jobId, blockNumber: receipt.blockNumber, payer: v.payer, payment: paymentRecord(v.quote, r, { transaction: hash, settler: ma.settler }) };
+    const payment = paymentRecord(v.quote, r, { transaction: hash, settler: ma.settler });
+    const toAgc = agc.swapOut && getAddress(v.struct.escrow) === agc.adapter;
+    return { transaction: hash, jobId: r.jobId, blockNumber: receipt.blockNumber, payer: v.payer, ...(toAgc ? { escrow: agc.escrow } : {}), payment: toAgc ? agcSwapPaymentRecord(payment, agc) : payment };
   }
   const paymentRequired = async (error) => {
-    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements(), ...(await swapAccepts())], extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
+    const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: orderAccepts({ usdcExact: await exactRequirements(), agcExact: await agcExactEntry(), escrow: await escrowRequirements(), swap: await swapAccepts() }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -543,7 +564,7 @@ export function createApp(opts = {}) {
     const checks = { onchainSource: "JobEscrow.getJob read in this response" };
     let chainOk = false;
     try {
-      const j = await read(contracts().escrow, "getJob", [BigInt(jobId)]);
+      const j = await read(escrowByAddress(receipt?.escrow), "getJob", [BigInt(receipt?.jobId ?? jobId)]);
       chainOk = !!receipt && String(j.deliverableHash).toLowerCase() === receiptHash(receipt).toLowerCase();
     } catch {}
     checks.onchainDeliverableHashMatches = chainOk;
@@ -558,8 +579,8 @@ export function createApp(opts = {}) {
   }
 
   // ---- settle (exact): verify + caps + factory.settle by the relayer ----
-  async function verifyExactFull(paymentPayload, requirements) {
-    const c = contracts();
+  async function verifyExactFull(paymentPayload, requirements, token = contracts().usdc) {
+    const c = { usdc: token };
     const now = (await publicClient.getBlock()).timestamp;
     const r = await checkExactAuthorization(paymentPayload, requirements, now);
     if (!r.ok) return { isValid: false, invalidReason: r.reason, payer: r.msg?.from };
@@ -567,15 +588,14 @@ export function createApp(opts = {}) {
     if ((await read(c.usdc, "balanceOf", [r.msg.from])) < r.msg.value) return { isValid: false, invalidReason: "insufficient_funds", payer: r.msg.from };
     return { isValid: true, payer: r.msg.from };
   }
-  async function relayedSettle(o, paymentPayload, reservation) {
-    const c = contracts();
+  async function relayedSettle(o, paymentPayload, reservation, c = contracts()) {
     const au = paymentPayload.payload.authorization;
     const { hash, receipt, costWei } = await serial("relayer", () => send(wallets().relayer, c.routeFactory, "settle", [o, getAddress(au.from), BigInt(au.value), BigInt(au.validAfter), BigInt(au.validBefore), au.nonce, paymentPayload.payload.signature]));
     caps.spend(costWei, reservation);
     const created = parseEventLogs({ abi: ABI.escrow, logs: receipt.logs, eventName: "JobCreated" })[0];
     if (!created) throw new Error(`settle produced no escrow job (${hash})`);
     stats.inc("jobsOpened");
-    return { transaction: hash, jobId: created.args.jobId, blockNumber: receipt.blockNumber, payer: getAddress(au.from) };
+    return { transaction: hash, jobId: created.args.jobId, blockNumber: receipt.blockNumber, payer: getAddress(au.from), ...(c.escrow.address !== contracts().escrow.address ? { escrow: c.escrow.address } : {}) };
   }
 
   // After a third-party facilitator (e.g. Dexter) has already submitted the EIP-3009
@@ -631,12 +651,13 @@ export function createApp(opts = {}) {
   }
 
   async function deliver(input, s, reservation) {
-    const c = contracts();
+    const key = jobKey(s.escrow, s.jobId);
+    const c = { escrow: keyRef(key).escrow };
     const blk = await publicClient.getBlock({ blockNumber: s.blockNumber });
     const receipt = { v: "agentcoin-notary/v1", chainId: CHAIN_ID, escrow: c.escrow.address, jobId: s.jobId.toString(), client: s.payer, digest: input.digest, digestKind: input.digestKind, note: input.note, settleTx: s.transaction, settleBlock: s.blockNumber.toString(), notarizedAt: Number(blk.timestamp), notarizedAtIso: new Date(Number(blk.timestamp) * 1000).toISOString(), ...VALUE_LABEL };
     const deliverableHash = receiptHash(receipt);
     const sig = wallets().operatorKey ? (await signEip191(receipt, wallets().operatorKey)).signature : null;
-    jobs.put(s.jobId, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now(), ...(s.payment ? { payment: s.payment } : {}) });
+    jobs.put(key, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now(), ...(s.payment ? { payment: s.payment } : {}) });
     const deadline = s.deadline ?? Number(blk.timestamp) + CONFIG.deadlineSeconds;
     let sub;
     try {
@@ -658,9 +679,9 @@ export function createApp(opts = {}) {
     if (sub.skipped && !sub.ours) throw new Error(`submit skipped: job is ${sub.state} on chain with a different deliverable`);
     caps.spend(sub.costWei, reservation);
     stats.inc("jobsSubmitted");
-    if (reservation) reservations.set(s.jobId.toString(), reservation);
-    jobs.put(s.jobId, { status: "submitted", submitTx: sub.hash });
-    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: VERIFY_TEXT, status: links.notarize + "/" + s.jobId.toString() };
+    if (reservation) reservations.set(key, reservation);
+    jobs.put(key, { status: "submitted", submitTx: sub.hash });
+    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: VERIFY_TEXT, status: links.notarize + "/" + key };
   }
 
   // ---- background evaluator + finalizer ----
@@ -670,10 +691,11 @@ export function createApp(opts = {}) {
     if (loopBusy) return;
     loopBusy = true;
     try {
-      const c = contracts();
       const now = Number((await publicClient.getBlock()).timestamp);
       for (const [id, j] of jobs.pending()) {
-        const onchain = await read(c.escrow, "getJob", [BigInt(id)]).catch(() => null);
+        const { escrow: jobEscrow, id: onchainId } = keyRef(id);
+        const c = { escrow: jobEscrow };
+        const onchain = await read(c.escrow, "getJob", [onchainId]).catch(() => null);
         if (!onchain) continue;
         const st = STATES[onchain.state];
         if (st === "Settled" || st === "Disputed") {
@@ -712,11 +734,11 @@ export function createApp(opts = {}) {
           }
           const ecfgV = await read(c.escrow, "config", [onchain.configVersion]).catch(() => null);
           const v = await serial("evaluator", () =>
-            txWrite(wallets().evaluator, c.escrow, "verdict", [BigInt(id), 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))], {
+            txWrite(wallets().evaluator, c.escrow, "verdict", [onchainId, 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))], {
               label: `verdict job ${id}`,
               deadline: ecfgV ? Number(onchain.submittedAt) + Number(ecfgV.evalWindow) : undefined,
               isDone: async () => {
-                const st = STATES[(await read(c.escrow, "getJob", [BigInt(id)])).state];
+                const st = STATES[(await read(c.escrow, "getJob", [onchainId])).state];
                 return { done: st !== "Submitted", state: st, ours: ["Completed", "Rejected", "Partial", "Settled", "Disputed"].includes(st) };
               },
             }),
@@ -735,7 +757,7 @@ export function createApp(opts = {}) {
             continue;
           }
           try {
-            const f = await serial("relayer", () => send(wallets().relayer, c.escrow, "finalize", [BigInt(id)]));
+            const f = await serial("relayer", () => send(wallets().relayer, c.escrow, "finalize", [onchainId]));
             caps.spend(f.costWei, reservations.get(String(id)));
             caps.finish(reservations.get(String(id)));
             reservations.delete(String(id));
@@ -1011,12 +1033,20 @@ export function createApp(opts = {}) {
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
+        if (p === "/v1/agc" && agc.enabled) {
+          // AD-010 reserve proof (free): reserve and supply read at one block
+          const blockNumber = await publicClient.getBlockNumber();
+          const readAt = (address, functionName, args, bn) => publicClient.readContract({ address, abi: AGC_ABI, functionName, args, blockNumber: bn });
+          return json(res, 200, await agcReserve({ cfg: agc, usdc: contracts().usdc.address, readAt, blockNumber }));
+        }
         if (p === "/v1/quote" && (u.searchParams.has("from") || u.searchParams.has("to"))) {
           // AD-009 FX quote (free). Without from/to the existing escrow fee quote below is served unchanged.
-          const qp = parseQuoteParams(u.searchParams, ma);
+          const toAgc = agcQuoteParams(u.searchParams, agc, contracts().usdc.address); // AD-010: to=AGC quotes to USDC, then wrap 1:1
+          const qp = parseQuoteParams(toAgc ? toAgc.params : u.searchParams, ma);
           if (qp.error) return json(res, 400, { error: qp.error });
           try {
-            return json(res, 200, quoteBook.put(await fxQuote(qp, { call: chainCall, cfg: ma })));
+            const q = await fxQuote(qp, { call: chainCall, cfg: ma });
+            return json(res, 200, toAgc ? toAgc.decorate(quoteBook.put(q)) : quoteBook.put(q));
           } catch (e) {
             return json(res, e instanceof QuoteError ? 422 : 502, { error: "no quote", detail: String(e.shortMessage ?? e.message).slice(0, 200) });
           }
@@ -1106,7 +1136,30 @@ export function createApp(opts = {}) {
           const scheme = pp?.accepted?.scheme;
           let settled, reservation;
           let payaiHdr = {};
-          if (scheme === "exact") {
+          if (scheme === "exact" && agc.enabled && pp?.accepted?.asset && getAddress(pp.accepted.asset) === agc.address) {
+            // AD-010 AGC exact: same verify/settle path, AGC token, AGC route factory and AGC JobEscrow
+            const reqs = await agcExactEntry();
+            const v = await verifyExactFull(pp, reqs, { address: agc.address, abi: AGC_ABI });
+            if (!v.isValid) {
+              stats.inc("paidCallsRejected");
+              stats.inc("paymentRequired402");
+              const pr = await paymentRequired(v.invalidReason);
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
+            }
+            const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
+            if (!adm.ok) {
+              stats.inc("capRejections");
+              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+            }
+            reservation = adm.reservation;
+            try {
+              settled = await relayedSettle(notaryOffer(), pp, reservation, { routeFactory: { address: agc.routeFactory, abi: ABI.routeFactory }, escrow: agcEscrowRef() });
+              settled.payment = agcExactPaymentRecord({ cfg: agc, amount: reqs.amount, transaction: settled.transaction, jobId: settled.jobId });
+            } catch (e) {
+              caps.release(reservation, { ip, payer: v.payer });
+              return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
+            }
+          } else if (scheme === "exact") {
             const reqs = await exactRequirements();
             const v = await verifyExactFull(pp, reqs);
             if (!v.isValid && v.invalidReason === "authorization nonce already used") {

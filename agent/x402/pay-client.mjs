@@ -14,6 +14,13 @@ import { randomBytes } from "node:crypto";
 import { CHAIN_ID, roleKey, isLoopback } from "../lib/config.mjs";
 import { contracts, read, publicClient } from "../lib/chain.mjs";
 import { swapStructFromEntry, quoteHash, resolveAsset, SETTLER_ABI, RECEIVE_AUTH_TYPES } from "../lib/multiasset.mjs";
+import { selectPayableExact } from "./select.mjs";
+import { ABI } from "../lib/config.mjs";
+import { parseAbi } from "viem";
+
+const ERC20_BAL = parseAbi(["function balanceOf(address) view returns (uint256)"]);
+const AGC_VIEWS = parseAbi(["function USDC() view returns (address)"]);
+const FACTORY_VIEWS = parseAbi(["function token() view returns (address)", "function escrow() view returns (address)"]);
 
 const AUTH_TYPES = {
   TransferWithAuthorization: [
@@ -39,19 +46,28 @@ export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "10
   const r1 = await fetch(url, init());
   if (r1.status !== 402) throw new Error(`expected 402, got ${r1.status}`);
   const pr = unb64(r1.headers.get("payment-required"));
-  const req = pr.accepts.find((a) => a.scheme === "exact");
-  if (!req) throw new Error("no exact scheme offered");
-  if (req.network !== `eip155:${CHAIN_ID}`) throw new Error(`network ${req.network} != eip155:${CHAIN_ID}`);
-  if (BigInt(req.amount) > maxPay) throw new Error(`amount ${req.amount} > MAX_PAY ${maxPay}`);
+  if (!pr.accepts.some((a) => a.scheme === "exact")) throw new Error("no exact scheme offered");
   const c = contracts();
-  if (getAddress(req.asset) !== getAddress(c.usdc.address)) throw new Error("asset != deployment token");
+  // AD-010: pick the first exact entry (server order) whose asset the payer holds enough of: USDC, or AGC backed by it
+  const sel = await selectPayableExact(pr.accepts, (asset) => read({ address: asset, abi: ERC20_BAL }, "balanceOf", [payer.address]), { network: `eip155:${CHAIN_ID}` });
+  if (!sel.entry) throw new Error(`${sel.reason} (balances ${JSON.stringify(sel.balances, (_, v) => (typeof v === "bigint" ? v.toString() : v))})`);
+  const req = sel.entry;
+  if (BigInt(req.amount) > maxPay) throw new Error(`amount ${req.amount} > MAX_PAY ${maxPay}`);
   const ag = req.extra.agentcoin;
-  if (getAddress(ag.depositRouteFactory) !== getAddress(c.routeFactory.address)) throw new Error("factory != deployment factory");
+  const isUsdc = getAddress(req.asset) === getAddress(c.usdc.address);
+  if (isUsdc && getAddress(ag.depositRouteFactory) !== getAddress(c.routeFactory.address)) throw new Error("factory != deployment factory");
+  if (!isUsdc) {
+    // AGC: the token must wrap this deployment's USDC, and the factory must be bound to that token and the named escrow
+    if (getAddress(await read({ address: req.asset, abi: AGC_VIEWS }, "USDC")) !== getAddress(c.usdc.address)) throw new Error("asset is neither the deployment token nor AGC over it");
+    const fv = { address: getAddress(ag.depositRouteFactory), abi: FACTORY_VIEWS };
+    if (getAddress(await read(fv, "token")) !== getAddress(req.asset) || getAddress(await read(fv, "escrow")) !== getAddress(ag.escrowContract)) throw new Error("factory not bound to asset/escrow");
+  }
+  const factory = { address: getAddress(ag.depositRouteFactory), abi: ABI.routeFactory };
   const o = { ...ag.offer, amount: BigInt(ag.offer.amount), deadlineSeconds: BigInt(ag.offer.deadlineSeconds) };
-  const route = await read(c.routeFactory, "routeFor", [o]);
+  const route = await read(factory, "routeFor", [o]);
   if (getAddress(route) !== getAddress(req.payTo)) throw new Error(`payTo ${req.payTo} != routeFor(offer) ${route}`);
   if (BigInt(ag.offer.amount) !== BigInt(req.amount)) throw new Error("offer amount != requirement amount");
-  log({ step: "402", payTo: req.payTo, amount: req.amount, offer: ag.offer, evaluatorActive: ag.evaluatorActive });
+  log({ step: "402", payTo: req.payTo, amount: req.amount, asset: req.asset, acceptIndex: sel.index, offer: ag.offer, evaluatorActive: ag.evaluatorActive });
   const now = (await publicClient.getBlock()).timestamp;
   const authorization = { from: payer.address, to: getAddress(req.payTo), value: req.amount, validAfter: String(now - 60n), validBefore: String(now + BigInt(req.maxTimeoutSeconds)), nonce: toHex(randomBytes(32)) };
   const signature = await payer.signTypedData({
@@ -65,8 +81,8 @@ export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "10
   const r2 = await fetch(url, init({ "PAYMENT-SIGNATURE": b64(payload) }));
   const out = await r2.json();
   const resp = r2.headers.get("payment-response");
-  if (r2.status !== 200) throw new Error(`payment rejected (${r2.status}): ${out.error ?? JSON.stringify(out).slice(0, 300)}`);
-  return { status: r2.status, payer: payer.address, authorizationNonce: authorization.nonce, resource: out, paymentResponse: resp ? unb64(resp) : null };
+  if (r2.status !== 200) throw new Error(`payment rejected (${r2.status}): ${out.error ? out.error + (out.detail ? `: ${out.detail}` : "") : JSON.stringify(out).slice(0, 300)}`);
+  return { status: r2.status, payer: payer.address, asset: getAddress(req.asset), authorizationNonce: authorization.nonce, resource: out, paymentResponse: resp ? unb64(resp) : null };
 }
 
 /**

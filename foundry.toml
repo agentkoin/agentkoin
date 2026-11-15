@@ -12,7 +12,7 @@ remappings = [
   "forge-std/=lib/forge-std/src/",
 ]
 
-fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./.secrets" }]
+fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./.secrets" }, { access = "read", path = "./out" }, { access = "read", path = "./src" }]
 
 [fuzz]
 runs = 512
