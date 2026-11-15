@@ -106,8 +106,22 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
     const out = pr.extensions.bazaar.info.output.example;
     for (const k of POST_KEYS) assert.ok(k in out, k);
     assert.ok(validate(out), JSON.stringify(validate.errors));
-    const hdr = JSON.parse(Buffer.from(r.headers.get("payment-required"), "base64").toString("utf8"));
+    assert.ok(pr.extensions["agentcoin-escrow"], "body keeps the escrow hint");
+    const raw = r.headers.get("payment-required");
+    const hdr = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
     assert.equal(hdr.exampleUrl, pr.exampleUrl);
+    assert.equal(hdr.responseSchemaUrl, pr.responseSchemaUrl);
+    // header budget: PAYMENT-REQUIRED and all response headers under 6 KB (8 KB proxy limits)
+    assert.ok(raw.length < 6144, `PAYMENT-REQUIRED is ${raw.length} bytes`);
+    let total = 0;
+    r.headers.forEach((v, k) => (total += k.length + 2 + v.length + 2));
+    assert.ok(total < 6144, `response headers are ${total} bytes`);
+    assert.equal(parsePaymentRequired(hdr).success, true);
+    assert.equal(validateDiscoveryExtension(hdr.extensions.bazaar).valid, true);
+    assert.equal(hdr.extensions.bazaar.info.output.example, undefined);
+    assert.equal(hdr.extensions["agentcoin-escrow"], undefined);
+    assert.deepEqual(hdr.accepts, pr.accepts);
+    assert.deepEqual(hdr.resource, pr.resource);
   });
 });
 

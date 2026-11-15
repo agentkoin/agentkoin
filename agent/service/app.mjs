@@ -36,7 +36,7 @@ import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES } from "../lib/config.mjs";
 
-export const VERSION = "0.5.11";
+export const VERSION = "0.5.12";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -453,6 +453,14 @@ export function createApp(opts = {}) {
     const c = contracts();
     const o = notaryOffer();
     return { provider: o.provider, evaluator: o.evaluator, specHash: SPEC_HASH, deadlineSeconds: cfg.deadlineSeconds, ...(notarySeedId ? { serviceId: notarySeedId } : {}), deployment: { routerUrl: cfg.publicUrl, escrowContract: c.escrow.address, token: c.usdc.address } };
+  };
+  // PAYMENT-REQUIRED header copy, kept under 6 KB for proxies with 8 KB header limits: same x402Version/error/resource/accepts,
+  // bazaar declaration without the inline output.example, no agentcoin-escrow extension. The JSON body keeps the full challenge.
+  const headerPR = (pr) => {
+    const ext = { ...(pr.extensions ?? {}) };
+    delete ext["agentcoin-escrow"];
+    if (ext.bazaar?.info?.output) ext.bazaar = { ...ext.bazaar, info: { ...ext.bazaar.info, output: { type: ext.bazaar.info.output.type ?? "json" } } };
+    return { ...pr, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow"] };
   };
   const paymentRequired = async (error) => {
     const pr = { x402Version: 2, error, resource: resourceInfo(), accepts: [await exactRequirements(), await escrowRequirements()], extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema };
@@ -909,7 +917,7 @@ export function createApp(opts = {}) {
       stats.inc("paymentRequired402");
       stats.ref(ref, "paymentRequired402");
       const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
-      return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+      return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
@@ -933,7 +941,7 @@ export function createApp(opts = {}) {
           stats.inc("paymentRequired402");
           stats.ref(ref, "paymentRequired402");
           const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
-          return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+          return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
@@ -1022,7 +1030,7 @@ export function createApp(opts = {}) {
             stats.inc("paymentRequired402");
             stats.ref(ref, "paymentRequired402");
             const pr = await paymentRequired("PAYMENT-SIGNATURE header is required");
-            return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+            return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
           }
           const input = parseNotarizeInput(body);
           if (input.error) return json(res, 400, { error: input.error });
@@ -1054,13 +1062,13 @@ export function createApp(opts = {}) {
                 stats.inc("paidCallsRejected");
                 stats.inc("paymentRequired402");
                 const pr = await paymentRequired(v.invalidReason);
-                return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+                return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
               }
             } else if (!v.isValid) {
               stats.inc("paidCallsRejected");
               stats.inc("paymentRequired402");
               const pr = await paymentRequired(v.invalidReason);
-              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
             } else {
             payaiHdr = await alongPayaiVerify(pp, reqs);
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
@@ -1081,7 +1089,7 @@ export function createApp(opts = {}) {
             if (!v.isValid) {
               stats.inc("paidCallsRejected");
               const pr = await paymentRequired(v.invalidReason);
-              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(pr)) });
+              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei - cfg.estSettleWei);
             if (!adm.ok) {
