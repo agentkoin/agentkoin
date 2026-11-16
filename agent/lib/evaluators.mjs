@@ -47,6 +47,10 @@ export function evaluatorRow(k, { snapshot, exactPayTo, trackRecord, links, isDe
     operator: k.operator ?? null,
     process: k.process ?? null,
     processStatus: k.processStatus ?? null,
+    // optional factual tags for evaluators not operated by STOS (present only when set in the label file)
+    ...(k.independent != null ? { independent: !!k.independent } : {}),
+    ...(k.source ? { source: k.source } : {}),
+    ...(Array.isArray(k.funding) ? { funding: k.funding } : {}),
     default: !!isDefault,
     active: snapshot.active,
     stake: snapshot.stake,

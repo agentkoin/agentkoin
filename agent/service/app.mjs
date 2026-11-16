@@ -40,7 +40,7 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.17";
+export const VERSION = "0.5.18";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);

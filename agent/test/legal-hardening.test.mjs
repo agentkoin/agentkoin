@@ -36,11 +36,19 @@ test("evaluator listing: labels win, reference always present and labeled, index
   assert.equal(row.select, `https://x/v1/notarize?evaluator=${getAddress(A)}`);
 });
 
-test("bundled labels (84532): reference + 2 test evaluators with distinct addresses, none equal to service role addresses", () => {
+test("bundled labels (84532): reference + 2 test evaluators + 1 independent with distinct addresses, none equal to service role addresses", () => {
   const k = knownEvaluators({ agentDir: AGENT, chainId: 84532, env: {} });
   assert.equal(k.filter((e) => e.role === "test").length, 2);
   assert.equal(k.find((e) => e.role === "reference").address, REF);
-  assert.equal(new Set(k.map((e) => e.address)).size, 3);
+  assert.equal(new Set(k.map((e) => e.address)).size, 4);
+  const ind = k.filter((e) => e.independent === true);
+  assert.equal(ind.length, 1);
+  assert.equal(ind[0].address, getAddress("0xB87b0d6AD3B17A8a1795d6640317c7997140d140"));
+  assert.notEqual(ind[0].operator, "STOS Technologies LLC");
+  assert.ok(ind[0].funding.every((f) => /^0x[0-9a-f]{64}$/.test(f.tx)));
+  const row = evaluatorRow(ind[0], { snapshot: { active: true, stake: "2000000", availableExposure: "0", openJobs: 0, slashedTotal: "0" }, exactPayTo: REF, trackRecord: null, links: { evaluators: "e", notarize: "n" }, isDefault: false });
+  assert.equal(row.independent, true);
+  assert.equal(row.source.keysFile, "https://api.babyblueviper.com/.well-known/invinoveritas-checker-keys.json");
   const roles = JSON.parse(readFileSync(path.join(ROOT, "deployments/base-sepolia.json"), "utf8"));
   for (const e of k.filter((x) => x.role === "test")) assert.notEqual(e.address, getAddress(roles.deployer));
 });

@@ -1,0 +1,28 @@
+{
+  "chainId": 84532,
+  "evaluators": {
+    "0xB87b0d6AD3B17A8a1795d6640317c7997140d140": {
+      "funding": [
+        {
+          "label": "USDC deployer -> evaluator",
+          "hash": "0x03c016872bffa5e1abd8c2aeb5d6b4d9a316a52a0aca17ffc139668ae29153da",
+          "block": "59360585",
+          "status": "success",
+          "amount": "2000000"
+        },
+        {
+          "label": "ETH deployer -> evaluator",
+          "hash": "0x30201b12dc14fa8bb3eafa9cbc9fa9599d40187fbd754479fc51f95d84ee78ef",
+          "block": "59360588",
+          "status": "success",
+          "amountWei": "30000000000000"
+        }
+      ],
+      "fundedFrom": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+      "balancesAfter": {
+        "eth": "30000000000000",
+        "usdc": "2000000"
+      }
+    }
+  }
+}
