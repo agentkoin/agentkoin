@@ -6,6 +6,7 @@ import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 import {MockArbitrator} from "../../src/mocks/MockArbitrator.sol";
 import {EvaluatorRegistry} from "../../src/EvaluatorRegistry.sol";
 import {JobEscrow} from "../../src/JobEscrow.sol";
+import {PayoutScheduleLib} from "../../src/PayoutScheduleLib.sol";
 import {EscrowDepositRoute, EscrowDepositRouteFactory} from "../../src/EscrowDepositRoute.sol";
 import {RecoveryVault} from "../../src/RecoveryVault.sol";
 
@@ -939,5 +940,53 @@ contract EscrowHandler is Test {
 
     function payerCount() external view returns (uint256) {
         return payers.length;
+    }
+
+    function _linearSchedule() internal pure returns (JobEscrow.PayoutSchedule memory s) {
+        uint16[] memory xs = new uint16[](5);
+        xs[0] = 0;
+        xs[1] = 2500;
+        xs[2] = 5000;
+        xs[3] = 7500;
+        xs[4] = 10_000;
+        s.docHash = keccak256("inv-schedule");
+        s.requiredTotal = 4;
+        s.bpsTable = PayoutScheduleLib.packTable(xs);
+    }
+
+    /// @notice AD-014: open a scheduled job so verdictScheduled / constrained rule are in the invariant set.
+    function createAndFundScheduled(uint256 cs, uint256 ps, uint256 es, uint256 amount, uint256 dl) external {
+        _c("createAndFundScheduled");
+        amount = bound(amount, 1e5, 400e6);
+        dl = bound(dl, 1 hours, 5 days);
+        address c = clients[cs % clients.length];
+        address p = providers[ps % providers.length];
+        address e = evaluators[es % evaluators.length];
+        _begin();
+        vm.prank(c);
+        try escrow.createAndFundScheduled(
+            p, e, amount, uint64(block.timestamp + dl), keccak256(abi.encode(cs, amount, "s")), _linearSchedule()
+        ) {
+            _end(true);
+        } catch {
+            _end(false);
+        }
+    }
+
+    function verdictScheduled(uint256 js, uint16 mask) external {
+        _c("verdictScheduled");
+        (uint256 id, bool ok) = _pickLive(js, 1);
+        if (!ok) return;
+        JobEscrow.PayoutSchedule memory s = escrow.getSchedule(id);
+        if (s.docHash == bytes32(0)) return;
+        mask = mask & PayoutScheduleLib.requiredBits(s.requiredTotal);
+        uint8 pass = PayoutScheduleLib.requiredPassFromMask(mask, s.requiredTotal);
+        _begin();
+        vm.prank(escrow.getJob(id).evaluator);
+        try escrow.verdictScheduled(id, mask, s.requiredTotal, pass, keccak256("r")) {
+            _end(true);
+        } catch {
+            _end(false);
+        }
     }
 }

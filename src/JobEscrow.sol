@@ -7,12 +7,15 @@ import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IEvaluatorRegistry} from "./interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator, IArbitrable} from "./interfaces/IArbitrator.sol";
+import {PayoutScheduleLib} from "./PayoutScheduleLib.sol";
 
 /// @title JobEscrow
 /// @notice USDC job escrow with a staked evaluator (ERC-8183 evaluator role), split verdicts,
 ///         an instant-release path for small amounts, an optimistic challenge window and an
 ///         external arbitrator. No buyer-side bond. Optional provider bond.
-/// @dev Spec: specs/SPEC-v0.md section 2. Assumptions: docs/ASSUMPTIONS.md (E-*).
+/// @dev Spec: specs/SPEC-v0.md section 2. v0.6 payout schedules: specs/AD-014-payout-schedule.md
+///      and docs/AD-014-amendments.md. Unscheduled jobs keep v0.5 behaviour.
+///      Assumptions: docs/ASSUMPTIONS.md (E-*).
 ///      Lifecycle naming follows ERC-8183 where it overlaps (createJob, fund, submit, complete,
 ///      reject, claimRefund, JobCreated/JobFunded/JobSubmitted/JobExpired/PaymentReleased/Refunded).
 contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
@@ -89,6 +92,16 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         bytes32 reasonHash;
     }
 
+    /// @notice Per-job payout schedule. Absent (docHash == 0) means an unscheduled v0.5 job.
+    ///         requiredTotal is committed at funding and must equal the number of required
+    ///         criteria in the criteria document whose sha256 is specHash (enforced off-chain
+    ///         at funding; enforced on-chain at verdictScheduled).
+    struct PayoutSchedule {
+        bytes32 docHash; // sha256 of the JCS schedule JSON; opaque on-chain
+        uint8 requiredTotal; // n = required criteria in the committed criteria doc, 1..15
+        uint256 bpsTable; // entry k (k = 0..n) = payoutBps when required_pass == k; 16 bits each, at bits [16k, 16k+16)
+    }
+
     IERC20 public immutable token;
     IEvaluatorRegistry public immutable registry;
     address public treasury;
@@ -99,6 +112,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     mapping(uint32 => Config) internal _configs;
     mapping(uint256 => Job) internal _jobs;
     mapping(uint256 => Dispute) internal _disputes;
+    mapping(uint256 => PayoutSchedule) internal _schedules; // docHash == 0 => unscheduled
 
     // ---------------- events ----------------
     event ConfigUpdated(uint32 indexed version, Config config);
@@ -170,6 +184,9 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     event JobExpired(uint256 indexed jobId);
     event JobCancelled(uint256 indexed jobId);
 
+    event ScheduleCommitted(uint256 indexed jobId, bytes32 docHash, uint8 requiredTotal, uint256 bpsTable);
+    event ScheduledVerdict(uint256 indexed jobId, uint16 passMask, uint8 passCount, uint16 payoutBps);
+
     // ---------------- errors ----------------
     error ZeroAddress();
     error ZeroAmount();
@@ -191,6 +208,12 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     error InvalidPayout();
     error NoArbitrator();
     error ZeroHash();
+    error ScheduledJob(uint256 jobId);
+    error NotScheduled(uint256 jobId);
+    error InvalidSchedule();
+    error InvalidPassMask();
+    error RequiredTotalMismatch();
+    error RequiredPassMismatch();
 
     constructor(
         IERC20 token_,
@@ -280,6 +303,33 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         _fund(jobId, msg.sender);
     }
 
+    /// @notice Create an unfunded job with an immutable payout schedule (AD-014).
+    function createJobScheduled(
+        address provider,
+        address evaluator,
+        uint256 amount,
+        uint64 deadline,
+        bytes32 specHash,
+        PayoutSchedule calldata s
+    ) external nonReentrant returns (uint256 jobId) {
+        jobId = _create(msg.sender, provider, evaluator, amount, deadline, specHash);
+        _commitSchedule(jobId, s);
+    }
+
+    /// @notice createJobScheduled + fund in one call.
+    function createAndFundScheduled(
+        address provider,
+        address evaluator,
+        uint256 amount,
+        uint64 deadline,
+        bytes32 specHash,
+        PayoutSchedule calldata s
+    ) external nonReentrant returns (uint256 jobId) {
+        jobId = _create(msg.sender, provider, evaluator, amount, deadline, specHash);
+        _commitSchedule(jobId, s);
+        _fund(jobId, msg.sender);
+    }
+
     function fund(uint256 jobId) external nonReentrant {
         Job storage j = _job(jobId);
         if (msg.sender != j.client) revert Unauthorized();
@@ -353,7 +403,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         j.accepted = true;
         emit JobSubmitted(jobId, msg.sender, deliverableHash);
 
-        if (_instantEligible(j)) {
+        if (_schedules[jobId].docHash == 0 && _instantEligible(j)) {
             j.instant = true;
             j.state = State.Completed;
             j.outcome = Outcome.Complete;
@@ -384,6 +434,45 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     /// @notice ERC-8183 alias for verdict(Reject, 0, reason). Only from Submitted in v0.
     function reject(uint256 jobId, bytes32 reason) external nonReentrant {
         _verdict(jobId, Outcome.Reject, 0, reason);
+    }
+
+    /// @notice Scheduled-job verdict. Outcome and payoutBps are derived from the committed
+    ///         table at required_pass. requiredTotal must match the value committed at funding;
+    ///         requiredPass must equal popcount(passMask restricted to required criteria).
+    function verdictScheduled(
+        uint256 jobId,
+        uint16 passMask,
+        uint8 requiredTotal,
+        uint8 requiredPass,
+        bytes32 reasonHash
+    ) external nonReentrant {
+        Job storage j = _job(jobId);
+        PayoutSchedule storage s = _schedules[jobId];
+        if (s.docHash == 0) revert NotScheduled(jobId);
+        if (msg.sender != j.evaluator) revert Unauthorized();
+        if (j.state != State.Submitted) revert WrongState(j.state);
+        Config storage c = _configs[j.configVersion];
+        if (block.timestamp > uint256(j.submittedAt) + c.evalWindow) revert EvalWindowClosed();
+        if (reasonHash == bytes32(0)) revert ZeroHash();
+        if (requiredTotal != s.requiredTotal) revert RequiredTotalMismatch();
+        if (uint256(passMask) >> s.requiredTotal != 0) revert InvalidPassMask();
+        uint8 passCount = PayoutScheduleLib.requiredPassFromMask(passMask, s.requiredTotal);
+        if (requiredPass != passCount) revert RequiredPassMismatch();
+
+        uint16 bps = PayoutScheduleLib.entryAt(s.bpsTable, passCount);
+        Outcome outcome = _outcomeFromBps(bps);
+        State next;
+        if (outcome == Outcome.Complete) next = State.Completed;
+        else if (outcome == Outcome.Reject) next = State.Rejected;
+        else next = State.Partial;
+
+        j.state = next;
+        j.outcome = outcome;
+        j.payoutBps = bps;
+        j.reasonHash = reasonHash;
+        j.verdictAt = uint64(block.timestamp);
+        emit Verdict(jobId, msg.sender, outcome, bps, reasonHash);
+        emit ScheduledVerdict(jobId, passMask, passCount, bps);
     }
 
     /// @notice Anyone, after evalWindow with no verdict: evaluator slashed, client refunded.
@@ -444,6 +533,14 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         Dispute storage d = _disputes[jobId];
         if (msg.sender != d.arbitrator) revert Unauthorized();
         if (payoutBps > BPS) revert InvalidPayout();
+        if (
+            _schedules[jobId].docHash != 0
+                && !PayoutScheduleLib.tableContains(
+                    _schedules[jobId].bpsTable, _schedules[jobId].requiredTotal, payoutBps
+                )
+        ) {
+            revert InvalidPayout();
+        }
 
         Config storage c = _configs[j.configVersion];
         uint16 verdictBps = j.payoutBps;
@@ -509,6 +606,20 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     function getJob(uint256 jobId) external view returns (Job memory) {
         return _jobs[jobId];
+    }
+
+    function getSchedule(uint256 jobId) external view returns (PayoutSchedule memory) {
+        return _schedules[jobId];
+    }
+
+    /// @notice Dry-run helper: outcome and payoutBps for a pass mask on a scheduled job.
+    function scheduledPayout(uint256 jobId, uint16 passMask) external view returns (Outcome outcome, uint16 payoutBps) {
+        PayoutSchedule storage s = _schedules[jobId];
+        if (s.docHash == 0) revert NotScheduled(jobId);
+        if (uint256(passMask) >> s.requiredTotal != 0) revert InvalidPassMask();
+        uint8 passCount = PayoutScheduleLib.requiredPassFromMask(passMask, s.requiredTotal);
+        payoutBps = PayoutScheduleLib.entryAt(s.bpsTable, passCount);
+        outcome = _outcomeFromBps(payoutBps);
     }
 
     function getDispute(uint256 jobId) external view returns (Dispute memory) {
@@ -591,6 +702,18 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         emit JobCreated(jobId, client, provider, evaluator, amount, deadline, specHash, j.configVersion);
     }
 
+    function _commitSchedule(uint256 jobId, PayoutSchedule calldata s) internal {
+        if (!PayoutScheduleLib.scheduleValid(s.docHash, s.requiredTotal, s.bpsTable)) revert InvalidSchedule();
+        _schedules[jobId] = s;
+        emit ScheduleCommitted(jobId, s.docHash, s.requiredTotal, s.bpsTable);
+    }
+
+    function _outcomeFromBps(uint16 bps) internal pure returns (Outcome) {
+        if (bps == BPS) return Outcome.Complete;
+        if (bps == 0) return Outcome.Reject;
+        return Outcome.Partial;
+    }
+
     function _fund(uint256 jobId, address payer) internal {
         Job storage j = _jobs[jobId];
         if (j.state != State.Open) revert WrongState(j.state);
@@ -604,6 +727,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     function _verdict(uint256 jobId, Outcome outcome, uint16 payoutBps, bytes32 reasonHash) internal {
         Job storage j = _job(jobId);
+        if (_schedules[jobId].docHash != 0) revert ScheduledJob(jobId);
         if (msg.sender != j.evaluator) revert Unauthorized();
         if (j.state != State.Submitted) revert WrongState(j.state);
         Config storage c = _configs[j.configVersion];
