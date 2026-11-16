@@ -17,6 +17,7 @@ import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT } from "../lib/evaluators.mjs";
+import { wantsHtml, landingHtml, readBrand, BRAND_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
@@ -40,7 +41,8 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.18";
+export const VERSION = "0.5.19";
+const BRAND_ALT = "AgentCoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
@@ -1114,6 +1116,12 @@ export function createApp(opts = {}) {
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
+    if ((req.method === "GET" || req.method === "HEAD") && BRAND_FILES[p]) {
+      // AD-012 brand assets (static whitelist)
+      const b = readBrand(AGENT_DIR, p);
+      res.writeHead(200, { "content-type": b.type, "cache-control": "public, max-age=3600", "access-control-allow-origin": "*", ...LABEL_HEADER, "content-length": String(b.buf.length) });
+      return res.end(b.buf);
+    }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
       if (req.method === "HEAD") {
         const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
@@ -1128,8 +1136,13 @@ export function createApp(opts = {}) {
       return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
     }
     try {
+      if ((req.method === "GET" || req.method === "HEAD") && p === "/") {
+        // AD-012: browsers (Accept prefers text/html) get the landing page; everything else the unchanged JSON index.
+        // HEAD gets the same headers as GET (Node drops the body on HEAD).
+        if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { vary: "Accept" });
+        return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] }, { vary: "Accept" });
+      }
       if (req.method === "GET") {
-        if (p === "/") return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] });
         if (p === "/healthz") return json(res, 200, { ok: true });
         if (p === "/v1/notarize") {
           const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
@@ -1157,7 +1170,7 @@ export function createApp(opts = {}) {
         if (p === "/.well-known/mcp/server-card.json") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
+          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });

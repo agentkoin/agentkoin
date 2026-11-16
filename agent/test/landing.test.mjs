@@ -1,0 +1,70 @@
+// AD-012: "/" content negotiation (JSON for agents, byte-identical across non-HTML Accepts), HEAD /, brand assets.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { wantsHtml, landingHtml, BRAND_FILES } from "../service/landing.mjs";
+
+const AGENT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+
+test("negotiation: HTML only when Accept prefers text/html; JSON for */*, none, JSON, ties and ?format=json", () => {
+  assert.equal(wantsHtml(BROWSER), true);
+  assert.equal(wantsHtml("text/html"), true);
+  for (const a of [undefined, "", "*/*", "application/json", "application/json, text/html", "text/html;q=0.5, application/json", "text/*", "text/html;q=0", "application/json, */*;q=0.1"]) assert.equal(wantsHtml(a), false, String(a));
+  assert.equal(wantsHtml(BROWSER, "json"), false);
+});
+
+test("brand assets exist; brand.json URLs resolve to served paths; page copy rules", () => {
+  for (const [p, [f]] of Object.entries(BRAND_FILES)) assert.ok(existsSync(path.join(AGENT, "static", f)), p);
+  const brand = readFileSync(path.join(AGENT, "static", "agentcoin-brand.json"), "utf8");
+  for (const u of brand.match(/https:\/\/agentcoinhq\.com[^",]*/g)) assert.ok(BRAND_FILES[new URL(u).pathname], u);
+  const html = landingHtml({ links: { quickstart: "/q", llms: "/llms.txt", openapi: "/o", evaluators: "/e", agentCard: "/.well-known/agent-card.json", mcpServerCard: "/m" }, version: "x", alt: "AgentCoin mark" });
+  assert.match(html, /<link rel="alternate" type="application\/json" href="\/\?format=json">/);
+  assert.match(html, /href="\/llms\.txt"/);
+  assert.match(html, /href="\/\.well-known\/agent-card\.json"/);
+  assert.match(html, /TESTNET: no real value/);
+  assert.match(html, /© 2026 STOS Technologies LLC/);
+  assert.doesNotMatch(html, /<script|dollar|yield|invest|price/i);
+  for (const img of html.match(/<img [^>]*>/g)) assert.match(img, /alt="[^"]+"/);
+});
+
+test("HTTP: / JSON identical for every non-HTML Accept, HTML for browsers, Vary: Accept, HEAD / 200, favicon 200", async () => {
+  const { createApp } = await import("../service/app.mjs");
+  const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "aclanding-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
+  await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const bodies = [];
+    for (const accept of [null, "*/*", "application/json", "application/json, text/html"]) {
+      const r = await fetch(base + "/", { headers: accept ? { accept } : {} });
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get("content-type"), /^application\/json/);
+      assert.equal(r.headers.get("vary"), "Accept");
+      bodies.push(await r.text());
+    }
+    bodies.push(await (await fetch(base + "/?format=json", { headers: { accept: BROWSER } })).text());
+    assert.equal(new Set(bodies).size, 1);
+    assert.deepEqual(Object.keys(JSON.parse(bodies[0])).slice(0, 7), ["service", "version", "network", "chainId", "links", "index", "paidEndpoints"]);
+    const h = await fetch(base + "/", { headers: { accept: BROWSER } });
+    assert.equal(h.status, 200);
+    assert.match(h.headers.get("content-type"), /^text\/html/);
+    assert.equal(h.headers.get("vary"), "Accept");
+    assert.match(await h.text(), /<!doctype html>/);
+    const hd = await fetch(base + "/", { method: "HEAD" });
+    assert.equal(hd.status, 200);
+    assert.match(hd.headers.get("content-type"), /^application\/json/);
+    for (const p of ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/icon-512.png", "/.well-known/agentcoin-brand.json", "/brand/symbol.svg"]) {
+      const r = await fetch(base + p);
+      assert.equal(r.status, 200, p);
+      assert.equal(Number(r.headers.get("content-length")), readFileSync(path.join(AGENT, "static", BRAND_FILES[p][0])).length, p);
+      await r.arrayBuffer();
+    }
+    assert.equal((await fetch(base + "/favicon.ico", { method: "HEAD" })).status, 200);
+  } finally {
+    app.close?.();
+    app.server.close();
+  }
+});
