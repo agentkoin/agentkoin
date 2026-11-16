@@ -1,0 +1,30 @@
+{
+  "error": "not found",
+  "links": {
+    "quote": "https://agentcoinhq.com/v1/quote",
+    "quickstart": "https://agentcoinhq.com/QUICKSTART-AGENTS.md",
+    "llms": "https://agentcoinhq.com/llms.txt",
+    "openapi": "https://agentcoinhq.com/openapi.json",
+    "agentCard": "https://agentcoinhq.com/.well-known/agent-card.json",
+    "trustManifest": "https://agentcoinhq.com/.well-known/agentcoin-trust.json",
+    "registration": "https://agentcoinhq.com/.well-known/agent-registration.json",
+    "mcp": "https://agentcoinhq.com/mcp",
+    "mcpServerCard": "https://agentcoinhq.com/.well-known/mcp/server-card.json",
+    "optOut": "https://agentcoinhq.com/v1/optout",
+    "notarize": "https://agentcoinhq.com/v1/notarize",
+    "evaluators": "https://agentcoinhq.com/v1/evaluators",
+    "notarizeExample": "https://agentcoinhq.com/v1/notarize/example",
+    "notarizeSchema": "https://agentcoinhq.com/v1/notarize/schema.json",
+    "faucets": "https://agentcoinhq.com/v1/faucets",
+    "stats": "https://agentcoinhq.com/v1/stats",
+    "facilitator": "https://agentcoinhq.com/facilitator",
+    "discovery": "https://agentcoinhq.com/discovery/resources",
+    "services": "https://agentcoinhq.com/v1/services",
+    "route": "https://agentcoinhq.com/v1/route",
+    "orders": "https://agentcoinhq.com/v1/orders",
+    "index": "https://agentcoinhq.com/.well-known/agentcoin-index.json",
+    "repository": "https://github.com/stos-technologies/agentcoin"
+  },
+  "testnet": true,
+  "realValue": false
+}

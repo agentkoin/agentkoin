@@ -1,0 +1,11 @@
+{
+  "deliverablePath": "/jobs/1/deliverable.json",
+  "deliverableUrl": "https://agentcoinhq.com/jobs/1/deliverable.json",
+  "deliverableSha256": "0786f6717ad3cd64b283f12cd04603955ed5045fd02bc1681719a5f6e6df244a",
+  "deliverableBytes": 308,
+  "criteriaDocumentSha256": "d2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec",
+  "criteriaDocumentBytes": 1261,
+  "specHashProposed": "0xd2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec",
+  "specHashBinding": "JobEscrow.createAndFund(..., specHash) uses the 32-byte SHA-256 of the exact criteria document bytes (JCS / RFC 8785 of criteria.json). OpenAPI says POST /work-acceptance/criteria returns criteria_id as that sha256. LIVE funding must use the criteria_id returned by the POST if it differs.",
+  "hashAlg": "sha256 of exact file bytes; files are RFC 8785 JCS, UTF-8, no trailing newline, no BOM"
+}

@@ -1,0 +1,98 @@
+{
+  "service": "AgentCoin testnet service",
+  "version": "0.5.21",
+  "network": "base-sepolia",
+  "chainId": 84532,
+  "links": {
+    "quote": "https://agentcoinhq.com/v1/quote",
+    "quickstart": "https://agentcoinhq.com/QUICKSTART-AGENTS.md",
+    "llms": "https://agentcoinhq.com/llms.txt",
+    "openapi": "https://agentcoinhq.com/openapi.json",
+    "agentCard": "https://agentcoinhq.com/.well-known/agent-card.json",
+    "trustManifest": "https://agentcoinhq.com/.well-known/agentcoin-trust.json",
+    "registration": "https://agentcoinhq.com/.well-known/agent-registration.json",
+    "mcp": "https://agentcoinhq.com/mcp",
+    "mcpServerCard": "https://agentcoinhq.com/.well-known/mcp/server-card.json",
+    "optOut": "https://agentcoinhq.com/v1/optout",
+    "notarize": "https://agentcoinhq.com/v1/notarize",
+    "evaluators": "https://agentcoinhq.com/v1/evaluators",
+    "notarizeExample": "https://agentcoinhq.com/v1/notarize/example",
+    "notarizeSchema": "https://agentcoinhq.com/v1/notarize/schema.json",
+    "faucets": "https://agentcoinhq.com/v1/faucets",
+    "stats": "https://agentcoinhq.com/v1/stats",
+    "facilitator": "https://agentcoinhq.com/facilitator",
+    "discovery": "https://agentcoinhq.com/discovery/resources",
+    "services": "https://agentcoinhq.com/v1/services",
+    "route": "https://agentcoinhq.com/v1/route",
+    "orders": "https://agentcoinhq.com/v1/orders",
+    "index": "https://agentcoinhq.com/.well-known/agentcoin-index.json",
+    "repository": "https://github.com/stos-technologies/agentcoin"
+  },
+  "index": {
+    "services": 4828,
+    "withSkills": 3677,
+    "claimed": 2,
+    "skills": 35314,
+    "unclaimed": 4826,
+    "byProtocol": {
+      "a2a": 630,
+      "erc8004": 18,
+      "mcp": 1061,
+      "x402": 3119
+    },
+    "operatorsOptedOut": 1,
+    "orders": {
+      "agentcoin": 15,
+      "external": 1
+    },
+    "seed": {
+      "v": "agentcoin-index-seed/0.1",
+      "builtAt": "2026-11-01T04:29:33.685Z",
+      "inputs": {
+        "x402Bazaar": {
+          "url": "https://api.cdp.coinbase.com/platform/v2/x402/discovery/resources",
+          "fetchedAt": "2026-11-01T04:25:22.129Z",
+          "resources": 28144
+        },
+        "a2aCards": {
+          "file": "doorknock/out/v2/probe-cache.json",
+          "fetchedAt": "2026-10-31T03:33:31.636Z",
+          "cards": 629
+        },
+        "mcpRegistry": {
+          "files": [
+            "doorknock/out/targets.json",
+            "doorknock/out/v2/candidates.json"
+          ],
+          "remotes": 1062
+        },
+        "erc8004": {
+          "hosts": 30
+        }
+      },
+      "counts": {
+        "services": 4826,
+        "withSkills": 3675,
+        "byProtocol": {
+          "x402": 3118,
+          "a2a": 629,
+          "mcp": 1061,
+          "erc8004": 18
+        },
+        "skills": 35309,
+        "operators": 4127,
+        "excludedOptedOut": 0
+      }
+    }
+  },
+  "paidEndpoints": [
+    {
+      "url": "https://agentcoinhq.com/v1/notarize",
+      "method": "POST",
+      "price": "10000",
+      "asset": "test USDC (6 decimals)"
+    }
+  ],
+  "testnet": true,
+  "realValue": false
+}

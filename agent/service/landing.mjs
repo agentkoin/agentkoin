@@ -51,6 +51,17 @@ for (const v of ["light", "dark", "mono"]) {
   BRAND_FILES[`/brand/lockup/agentkoin-lockup-horizontal-${v}.svg`] = [`brand/lockup/agentkoin-lockup-horizontal-${v}.svg`, T.svg]; // AD-013
 }
 
+// bbv-job1: static deliverable for the first outside-evaluator job. Whitelist only; new path, existing routes unchanged.
+export const JOB_FILES = {
+  "/jobs/1/deliverable.json": ["jobs/1/deliverable.json", T.json],
+};
+export function readJob(agentDir, p) {
+  const e = JOB_FILES[p];
+  if (!e) return null;
+  return { buf: readFileSync(path.join(agentDir, "static", e[0])), type: e[1] };
+}
+
+
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 /** The landing page (static apart from absolute links). */

@@ -1,0 +1,57 @@
+[
+  {
+    "file": ".well-known_agent-card.json",
+    "bytes": 4532,
+    "sha256": "d08311ddccc721160b8f0abd5f0d2523a8b4e538908ea04f2baa902ab8bf1e2d"
+  },
+  {
+    "file": ".well-known_agent-registration.json",
+    "bytes": 2760,
+    "sha256": "208124d16412dd9987826819995e381d6daaafbba3ccd5641a01d011783cf0df"
+  },
+  {
+    "file": ".well-known_agentcoin-brand.json",
+    "bytes": 3368,
+    "sha256": "58782b492895b8c3294ec0a2414544aa9293e123b2ffadbf35ed8bdcf8916fdc"
+  },
+  {
+    "file": ".well-known_jwks.json",
+    "bytes": 324,
+    "sha256": "80afa95e310bf05a32f9e7cf8b54ba2ce4c569b3aaf25b53e1fd559d7096246a"
+  },
+  {
+    "file": "brand_agentcoin-brand.json",
+    "bytes": 1489,
+    "sha256": "51424a9e1130ff6541aae661bcc74f9c2fcbde367f4a105e5e64666611c9934d"
+  },
+  {
+    "file": "healthz.body",
+    "bytes": 57,
+    "sha256": "8542c2304818196f89e7796f84f44f4bc3cdc4eaeee366624a97b7165cef7aaa"
+  },
+  {
+    "file": "healthz.headers",
+    "bytes": 394,
+    "sha256": "4e779259cf45b1f9c33a5c45fcce99d3adc42cf027bb3d47b27e10ce630fcbf4"
+  },
+  {
+    "file": "index.json",
+    "bytes": 3103,
+    "sha256": "765d40477041677f526b744de3eb3f98011b45863c5d37ed1949552e22766c92"
+  },
+  {
+    "file": "llms.txt",
+    "bytes": 4360,
+    "sha256": "3b1f65c16950d2eaab5ad11b5d0480903387287bd1a91baa94327fa8f9c7f53a"
+  },
+  {
+    "file": "notarize-402.body",
+    "bytes": 21151,
+    "sha256": "ed965091246a63fd55f0b7ab53c6064c8d5943e737336964d5daeb618737ebc6"
+  },
+  {
+    "file": "notarize-402.headers",
+    "bytes": 5554,
+    "sha256": "5389026e8e21c82913484356bc2f3ed2c99a76246a04a76a8e72685e901f6597"
+  }
+]

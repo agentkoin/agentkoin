@@ -1,0 +1,12 @@
+HTTP/2 200 
+access-control-allow-origin: *
+access-control-expose-headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet
+alt-svc: h3=":443"; ma=2592000
+content-type: application/json
+date: Mon, 16 Nov 2026 12:36:05 GMT
+referrer-policy: no-referrer
+via: 1.1 Caddy
+x-agentcoin-real-value: false
+x-agentcoin-testnet: true
+x-content-type-options: nosniff
+

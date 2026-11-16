@@ -1,0 +1,55 @@
+{
+  "network": "anvil fork of Base Sepolia (chainId 84532)",
+  "broadcast": false,
+  "liveBlock": 59552900,
+  "evaluatorIsActive": true,
+  "jobCountBefore": 28,
+  "jobId": 29,
+  "deadline": 1795437249,
+  "specHash": "0xd2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec",
+  "amount": 1000000,
+  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "escrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+  "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+  "evaluator": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+  "client": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+  "calldata": {
+    "usdcApprove": "0x095ea7b30000000000000000000000004eaf6d09f8c22980bb16e719779ace73a7b1cb3d00000000000000000000000000000000000000000000000000000000000f4240",
+    "createAndFund": "0x08a92ae1000000000000000000000000745528c4e0cbda5759175a660da06d0aaa72db7f000000000000000000000000b87b0d6ad3b17a8a1795d6640317c7997140d14000000000000000000000000000000000000000000000000000000000000f4240000000000000000000000000000000000000000000000000000000006b0432c1d2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec"
+  },
+  "forkTxs": {
+    "approve": {
+      "hash": "0x063e014c8e172e5ea0e45366cb11aa7a7defbc44502f1b7c7d59a97b6a93155f",
+      "status": "0x1",
+      "gasUsed": 55437
+    },
+    "createAndFund": {
+      "hash": "0x0bd39935840e3aba22c6bc4e3ae07f9b53f137577c854429423f980ae8685ee9",
+      "status": "0x1",
+      "gasUsed": 301538
+    }
+  },
+  "gas": {
+    "approveGasUsed": 55437,
+    "createAndFundGasUsed": 301538,
+    "totalGasUsed": 356975,
+    "liveGasPriceWei": 6037934,
+    "liveBaseFeeWei": 5037934,
+    "conservativeCostWei": 4310782979300,
+    "conservativeCostEth": 4.3107829793e-06
+  },
+  "balancesLiveBefore": {
+    "ethWei": 102317336482043,
+    "eth": 0.000102317336482043,
+    "usdc": 1537000,
+    "usdcTokens": 1.537
+  },
+  "balancesForkAfter": {
+    "ethWei": 100517447942473,
+    "eth": 0.000100517447942473,
+    "usdc": 537000
+  },
+  "enoughEthForConservativeGas": true,
+  "enoughUsdc": true,
+  "ok": true
+}
