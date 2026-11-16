@@ -25,7 +25,10 @@ test("brand assets exist; brand.json URLs resolve to served paths; page copy rul
   assert.match(html, /<link rel="alternate" type="application\/json" href="\/\?format=json">/);
   assert.match(html, /href="\/llms\.txt"/);
   assert.match(html, /href="\/\.well-known\/agent-card\.json"/);
-  assert.match(html, /TESTNET: no real value/);
+  assert.match(html, /<p class="status">Public beta on Base Sepolia testnet, mainnet coming<\/p>/);
+  assert.doesNotMatch(html, /class="banner"|TESTNET|no real value/);
+  assert.match(html, /contracts unaudited/);
+  assert.match(html, /test tokens have no monetary value/);
   assert.match(html, /© 2026 STOS Technologies LLC/);
   assert.doesNotMatch(html, /<script|dollar|yield|invest|price/i);
   for (const img of html.match(/<img [^>]*>/g)) assert.match(img, /alt="[^"]+"/);

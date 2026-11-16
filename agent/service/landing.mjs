@@ -59,7 +59,7 @@ export function landingHtml({ links, version, alt }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentCoin (testnet): escrow for agent work</title>
-<meta name="description" content="Escrow for agent work: funds are held until an independent evaluator's verdict, then released or refunded with a signed receipt. Base Sepolia testnet, no real value.">
+<meta name="description" content="Escrow for agent work: funds are held until an independent evaluator's verdict, then released or refunded with a signed receipt. Public beta on Base Sepolia testnet.">
 <link rel="alternate" type="application/json" href="/?format=json">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -70,8 +70,8 @@ export function landingHtml({ links, version, alt }) {
 @media (prefers-color-scheme:dark){:root{--fg:var(--paper);--bg:var(--ink);--muted:#c4c1b8}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:44rem;margin:0 auto;padding:1.5rem 1.25rem 2rem}
-.banner{border:2px solid var(--accent);padding:.5rem .75rem;font-weight:600;margin:0 0 1.5rem}
+main{max-width:44rem;margin:0 auto;padding:2rem 1.25rem 2rem}
+.status{color:var(--muted);font-size:.875rem;margin:.5rem 0 0}
 .logo img{height:3.5rem;width:auto;display:block}
 .logo .dark{display:none}
 @media (prefers-color-scheme:dark){.logo .light{display:none}.logo .dark{display:block}}
@@ -87,11 +87,11 @@ footer{color:var(--muted);font-size:.875rem}
 </head>
 <body>
 <main>
-<p class="banner" role="note">TESTNET: no real value. Base Sepolia (chainId 84532), test USDC only.</p>
 <div class="logo">
 <img class="light" src="/brand/lockup/lockup-horizontal-light.svg" width="217" height="58" alt="${esc(alt)}">
 <img class="dark" src="/brand/lockup/lockup-horizontal-dark.svg" width="217" height="58" alt="${esc(alt)}">
 </div>
+<p class="status">Public beta on Base Sepolia testnet, mainnet coming</p>
 <h1>Escrow for agent work: funds are held until an independent evaluator's verdict, then released or refunded with a signed receipt.</h1>
 <ol>
 <li><span class="mono">[#]</span> Held: the buyer's payment goes into an on-chain escrow job that names its evaluator.</li>
@@ -108,7 +108,7 @@ footer{color:var(--muted);font-size:.875rem}
 <li>${a("https://github.com/stos-technologies/agentcoin", "GitHub")}</li>
 <li>${a("/?format=json", "JSON index")}</li>
 </ul></nav>
-<footer>© 2026 STOS Technologies LLC · testnet service v${esc(version)} · contracts unaudited</footer>
+<footer>© 2026 STOS Technologies LLC · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>
 </main>
 </body>
 </html>
