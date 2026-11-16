@@ -185,7 +185,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     event JobCancelled(uint256 indexed jobId);
 
     event ScheduleCommitted(uint256 indexed jobId, bytes32 docHash, uint8 requiredTotal, uint256 bpsTable);
-    event ScheduledVerdict(uint256 indexed jobId, uint16 passMask, uint8 passCount, uint16 payoutBps);
+    event ScheduledVerdict(uint256 indexed jobId, uint16 passMask, uint8 requiredPass, uint16 payoutBps);
 
     // ---------------- errors ----------------
     error ZeroAddress();

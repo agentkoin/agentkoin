@@ -23,19 +23,18 @@ contract PayoutScheduleForkTest is Test {
     address constant EVAL = 0xB87b0d6AD3B17A8a1795d6640317c7997140d140;
     address constant ARBITRATOR = 0x3C4587eD99B1969581cA4f041FD9535a0D269736;
 
-    bool enabled;
     JobEscrow v06;
 
     function setUp() public {
         string memory rpc = vm.envOr("FORK_BASE_SEPOLIA_RPC", string(""));
-        if (bytes(rpc).length == 0) return;
-        enabled = true;
+        if (bytes(rpc).length == 0) {
+            vm.skip(true);
+            return;
+        }
         vm.createSelectFork(rpc);
     }
 
     function testFork_CreateSubmitVerdictFinalize_Job2Shape() public {
-        if (!enabled) return;
-
         JobEscrow live = JobEscrow(LIVE_ESCROW);
         JobEscrow.Config memory cfg = live.config(2);
         assertEq(cfg.feeBps, 0);

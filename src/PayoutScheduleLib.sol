@@ -60,7 +60,7 @@ library PayoutScheduleLib {
         uint8 bit;
         for (uint256 i = 0; i < required.length; i++) {
             if (!required[i]) continue;
-            require(bit < 16, "too many required");
+            require(bit < MAX_REQUIRED, "too many required");
             requiredTotal++;
             if (results[i] == CriterionResult.Pass) {
                 requiredPass++;

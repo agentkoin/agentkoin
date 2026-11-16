@@ -69,3 +69,9 @@ The amendment makes a *lying or sloppy count* revert on-chain when the caller ac
 1. Confirm that `verdictScheduled` may use the five-argument form above (counts + mask), rather than the three-argument form in the original spec.
 2. Confirm the default that `rule` may only return a `payoutBps` that appears in the committed table.
 3. All live-network steps in the spec (deploy v0.6, `proposeSlasher` / `executeSlasher`, criteria POST, GitHub post, job 2 funding, `/jobs/2/` deploy, any faucet top-up) still need a typed yes. This work is local only.
+
+## materialDiffBps and one-step rulings
+
+Live (and v0.6) config pins `materialDiffBps` at 2000. A ruling is "overturned" only when `|rulingBps - verdictBps| > 2000`.
+
+That means a ruling that is off by a single criterion is **not** treated as an overturn when the table steps are `<= 2000` bps (for example a linear 5-criterion table with 2000-bps steps, or any flatter table). The 4-criterion linear table in the spec (`[0, 2500, 5000, 7500, 10000]`) has 2500-bps steps, so a one-criterion miss *is* overturned (`2500 > 2000`). If a later job commits smaller steps, a one-criterion miss would stand and the evaluator would not be slashed for a wrong verdict. Clients should pick step size with this threshold in mind.

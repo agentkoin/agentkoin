@@ -84,6 +84,14 @@ contract PayoutScheduleTest is BaseTest {
         vm.warp(block.timestamp + 600 + 1);
     }
 
+    function counts(bool[] calldata required, PayoutScheduleLib.CriterionResult[] calldata results)
+        external
+        pure
+        returns (uint8, uint8, uint16)
+    {
+        return PayoutScheduleLib.requiredCounts(required, results);
+    }
+
     // ---------------- packing / counting (amendments 1–2) ----------------
 
     function test_PackTable_LinearFour_MatchesSpecConstant() public pure {
@@ -114,6 +122,28 @@ contract PayoutScheduleTest is BaseTest {
         assertEq(pass, 1); // only the first required row
         assertEq(mask, uint16(1)); // bit 0 only; optional does not occupy a bit
         assertEq(PayoutScheduleLib.requiredPassFromMask(mask, total), 1);
+    }
+
+    function test_RequiredCounts_CapsAt15() public {
+        bool[] memory req = new bool[](16);
+        PayoutScheduleLib.CriterionResult[] memory r = new PayoutScheduleLib.CriterionResult[](16);
+        for (uint256 i = 0; i < 16; i++) {
+            req[i] = true;
+            r[i] = PayoutScheduleLib.CriterionResult.Pass;
+        }
+        vm.expectRevert(bytes("too many required"));
+        this.counts(req, r);
+
+        bool[] memory req15 = new bool[](15);
+        PayoutScheduleLib.CriterionResult[] memory r15 = new PayoutScheduleLib.CriterionResult[](15);
+        for (uint256 i = 0; i < 15; i++) {
+            req15[i] = true;
+            r15[i] = PayoutScheduleLib.CriterionResult.Pass;
+        }
+        (uint8 pass, uint8 total, uint16 mask) = PayoutScheduleLib.requiredCounts(req15, r15);
+        assertEq(total, 15);
+        assertEq(pass, 15);
+        assertEq(mask, uint16((uint256(1) << 15) - 1));
     }
 
     function test_RequiredPass_AllPass_And_ZeroPass() public pure {
