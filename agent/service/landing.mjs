@@ -46,7 +46,10 @@ for (const s of ["held", "released", "refunded", "partial"]) {
   BRAND_FILES[`/brand/states/state-${s}-dark.svg`] = [`brand/states/state-${s}-dark.svg`, T.svg];
   BRAND_FILES[`/brand/states/state-${s}-256.png`] = [`brand/states/state-${s}-256.png`, T.png];
 }
-for (const v of ["light", "dark", "mono"]) BRAND_FILES[`/brand/lockup/lockup-horizontal-${v}.svg`] = [`brand/lockup/lockup-horizontal-${v}.svg`, T.svg];
+for (const v of ["light", "dark", "mono"]) {
+  BRAND_FILES[`/brand/lockup/lockup-horizontal-${v}.svg`] = [`brand/lockup/lockup-horizontal-${v}.svg`, T.svg];
+  BRAND_FILES[`/brand/lockup/agentkoin-lockup-horizontal-${v}.svg`] = [`brand/lockup/agentkoin-lockup-horizontal-${v}.svg`, T.svg]; // AD-013
+}
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -58,7 +61,9 @@ export function landingHtml({ links, version, alt }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentCoin (testnet): escrow for agent work</title>
+<title>AgentKoin (testnet): escrow for agent work</title>
+<meta property="og:title" content="AgentKoin (testnet): escrow for agent work">
+<meta property="og:site_name" content="AgentKoin">
 <meta name="description" content="Escrow for agent work: funds are held until an independent evaluator's verdict, then released or refunded with a signed receipt. Public beta on Base Sepolia testnet.">
 <link rel="alternate" type="application/json" href="/?format=json">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
@@ -88,10 +93,11 @@ footer{color:var(--muted);font-size:.875rem}
 <body>
 <main>
 <div class="logo">
-<img class="light" src="/brand/lockup/lockup-horizontal-light.svg" width="217" height="58" alt="${esc(alt)}">
-<img class="dark" src="/brand/lockup/lockup-horizontal-dark.svg" width="217" height="58" alt="${esc(alt)}">
+<img class="light" src="/brand/lockup/agentkoin-lockup-horizontal-light.svg" width="214" height="58" alt="${esc(alt)}">
+<img class="dark" src="/brand/lockup/agentkoin-lockup-horizontal-dark.svg" width="214" height="58" alt="${esc(alt)}">
 </div>
 <p class="status">Public beta on Base Sepolia testnet, mainnet coming</p>
+<p class="status">AgentKoin was formerly AgentCoin.</p>
 <h1>Escrow for agent work: funds are held until an independent evaluator's verdict, then released or refunded with a signed receipt.</h1>
 <ol>
 <li><span class="mono">[#]</span> Held: the buyer's payment goes into an on-chain escrow job that names its evaluator.</li>
