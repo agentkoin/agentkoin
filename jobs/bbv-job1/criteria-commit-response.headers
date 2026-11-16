@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Server: nginx
+Date: Mon, 16 Nov 2026 12:37:23 GMT
+Content-Type: application/json
+Content-Length: 16197
+Connection: keep-alive
+strict-transport-security: max-age=63072000; includeSubDomains
+x-content-type-options: nosniff
+x-verification-handshake: invinoveritas.verification.v1; verify=https://api.babyblueviper.com/verify-proof; handshake=https://api.babyblueviper.com/.well-known/agent-handshake; ledger=https://api.babyblueviper.com/ledger
+content-security-policy: default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data: https:; frame-ancestors 'self' https://chatgpt.com https://*.openai.com; base-uri 'self'
+Referrer-Policy: strict-origin-when-cross-origin
+

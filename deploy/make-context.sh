@@ -5,7 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-/tmp/agentcoin-context.tgz}
 LIST=$(mktemp)
-git ls-files | grep -v '^lib/' | grep -v '^\.secrets' | grep -v '^agent/\.keys' | grep -v '^agent/\.state' > "$LIST"
+git ls-files | grep -v '^lib/' | grep -v '^\.secrets' | grep -v '^agent/\.keys' | grep -v '^agent/\.state' | while IFS= read -r f; do
+  [ -e "$f" ] && printf '%s
+' "$f"
+done > "$LIST"
 for c in JobEscrow EvaluatorRegistry MockUSDC MockArbitrator MockIdentityRegistry ERC8183EvaluatorAdapter MockERC8183Kernel RecoveryVault CrossCurrencySettler; do
   echo "out/$c.sol/$c.json" >> "$LIST"; done
 echo "out/EscrowDepositRoute.sol/EscrowDepositRoute.json" >> "$LIST"

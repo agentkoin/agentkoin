@@ -1,0 +1,37 @@
+{
+  "chainId": 84532,
+  "jobId": "29",
+  "client": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+  "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+  "evaluator": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+  "amount": "1000000",
+  "deadline": "1795437471",
+  "specHash": "0xd2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec",
+  "criteriaIdMatchedProposed": true,
+  "txs": {
+    "approve": {
+      "hash": "0x386196d5ff057d3a85e33a79b4c5663a34cea8561935d327ea637c0ff6dc25b0",
+      "block": "59554014",
+      "status": "success",
+      "gasUsed": "55437"
+    },
+    "createAndFund": {
+      "hash": "0xe11fa7544fdba18c994f101c8f6a1527a9b34595a89909f1e96b6116a24e0360",
+      "block": "59554017",
+      "status": "success",
+      "gasUsed": "301538"
+    }
+  },
+  "jobState": {
+    "client": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+    "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+    "evaluator": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+    "state": 2,
+    "amount": "1000000",
+    "specHash": "0xd2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec"
+  },
+  "balancesAfter": {
+    "eth": "99740794118908",
+    "usdc": "537000"
+  }
+}

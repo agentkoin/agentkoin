@@ -161,3 +161,20 @@ docker rm -f agentcoin-testnet && docker rename agentcoin-testnet-0.5.21 agentco
 - `JobEscrow.submit` from the provider (needed before they can `verdict`; 1-hour evalWindow).
 - Any GitHub comment; send criteria response, job id, funding txs, and deliverable URL to AgentCoin Research.
 - Re-signing, npm/PyPI, AGC on, Caddy, host-wide docker prune.
+
+
+## Live results (Nov 16, 2026, ~7:39 AM ET)
+
+- Criteria POST HTTP 200, `existing: false`, `document_given: true`.
+  `criteria_id` = `d2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec` (matches `criteria.json` sha256).
+  Committed at 7:37:19 AM ET. Fetch: https://api.babyblueviper.com/work-acceptance/criteria/d2443e89c9b17a10111f68c6c649698bc41e65c67798e0de7d03cdc3502c4dec
+  Full body: `criteria-commit-response.json`.
+- Job id **29** on USDC JobEscrow, state Funded, deadline 7:37:51 AM ET on Nov 23, 2026.
+  Approve: https://sepolia.basescan.org/tx/0x386196d5ff057d3a85e33a79b4c5663a34cea8561935d327ea637c0ff6dc25b0 (block 59554014, gas 55437)
+  createAndFund: https://sepolia.basescan.org/tx/0xe11fa7544fdba18c994f101c8f6a1527a9b34595a89909f1e96b6116a24e0360 (block 59554017, gas 301538)
+  `specHash` = the criteria_id above.
+- Deliverable live at https://agentcoinhq.com/jobs/1/deliverable.json (HTTP 200, content-type application/json, sha256 match).
+- Version 0.5.22, image `sha256:5c81c91a86534923e115c73760d06f852838adb4683427664da3524dfc9da25f`.
+  Rollback: `docker rm -f agentcoin-testnet && docker rename agentcoin-testnet-0.5.21 agentcoin-testnet && docker start agentcoin-testnet`.
+- Deployer balances after funding: 0.000099740794118908 ETH, 0.537 USDC.
+- `submit()` was not sent. Live fund runner: `agent/scripts/bbv-job1-live-fund.mjs` (needs `CONFIRM=1 AGENTCOIN_NETWORK=base-sepolia`).
