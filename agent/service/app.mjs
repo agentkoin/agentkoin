@@ -16,7 +16,7 @@ import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
-import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT } from "../lib/evaluators.mjs";
+import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { wantsHtml, landingHtml, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -388,49 +388,47 @@ export function createApp(opts = {}) {
   const repCache = new Map(); // evaluator -> counts
   const TERMINAL = ["Settled", "Expired", "Cancelled"];
   const evCandidates = () => evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...stakers] }).filter((k) => k.address !== wallets().provider.account.address);
+  let evIndexReady = false;
+  let evIndexInFlight = null;
   async function refreshEvaluatorIndex(force = false) {
-    if (!force && Date.now() - evIndexAt < 600_000) return;
-    evIndexAt = Date.now();
-    const c = contracts();
-    try {
-      // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
-      // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
-      const head = await publicClient.getBlockNumber();
-      const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
-      if (head >= from) {
-        const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
-        for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
-        stakerCursor = head + 1n;
-      }
-    } catch {}
-    try {
-      const n = await read(c.escrow, "jobCount", []);
-      for (let i = 1n; i <= n; i++) {
-        const k = String(i);
-        if (TERMINAL.includes(jobIndex.get(k)?.state)) continue;
-        const j = await read(c.escrow, "getJob", [i]);
-        jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
-      }
-      repCache.clear();
-      for (const j of jobIndex.values()) {
-        const r = repCache.get(j.evaluator) ?? { jobsAssigned: 0, verdicts: 0, verdictsByOutcome: { Complete: 0, Reject: 0, Partial: 0 }, settled: 0, disputed: 0, missedVerdicts: 0, refundedBeforeSubmission: 0, open: 0, indexedJobs: Number(n) };
-        r.jobsAssigned++;
-        if (j.verdictAt > 0 && !j.instant && r.verdictsByOutcome[j.outcome] !== undefined) {
-          r.verdicts++;
-          r.verdictsByOutcome[j.outcome]++;
+    if (evIndexInFlight) return evIndexInFlight;
+    // Throttle only after a successful pass. A failed first pass must retry on the next tick
+    // (previously evIndexAt was set up front, which could stall retries for 10 min).
+    if (!force && evIndexReady && Date.now() - evIndexAt < 600_000) return;
+    evIndexInFlight = (async () => {
+      const c = contracts();
+      try {
+        // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
+        // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
+        const head = await publicClient.getBlockNumber();
+        const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
+        if (head >= from) {
+          const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
+          for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
+          stakerCursor = head + 1n;
         }
-        if (j.state === "Settled") r.settled++;
-        else if (j.state === "Disputed") r.disputed++;
-        else if (j.state === "Expired" && j.submittedAt > 0 && j.verdictAt === 0) r.missedVerdicts++;
-        else if (j.state === "Expired" || j.state === "Cancelled") r.refundedBeforeSubmission++;
-        else r.open++;
-        repCache.set(j.evaluator, r);
-      }
-    } catch {}
-    evList = null;
+      } catch {}
+      try {
+        const n = await read(c.escrow, "jobCount", []);
+        for (let i = 1n; i <= n; i++) {
+          const k = String(i);
+          if (TERMINAL.includes(jobIndex.get(k)?.state)) continue;
+          const j = await read(c.escrow, "getJob", [i]);
+          jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
+        }
+        const next = accumulateTrackRecords([...jobIndex.values()], n);
+        repCache.clear();
+        for (const [addr, r] of next) repCache.set(addr, r);
+        evIndexReady = true;
+        evIndexAt = Date.now();
+        evList = null; // drop any pre-index snapshot so the next list includes track records
+      } catch {}
+    })().finally(() => { evIndexInFlight = null; });
+    return evIndexInFlight;
   }
   async function evaluatorList() {
-    if (evList && Date.now() - evList.at < 60_000) return evList.v;
+    if (shouldAwaitJobIndex(evIndexReady, evIndexInFlight)) await evIndexInFlight.catch(() => {});
+    if (shouldCacheEvaluatorList(evIndexReady) && evList && Date.now() - evList.at < 60_000) return evList.v;
     const c = contracts();
     const def = defaultEvaluator();
     const rows = await Promise.all(
@@ -440,7 +438,7 @@ export function createApp(opts = {}) {
       }),
     );
     const v = rows.filter((r) => r.active);
-    evList = { at: Date.now(), v };
+    if (shouldCacheEvaluatorList(evIndexReady)) evList = { at: Date.now(), v };
     return v;
   }
   async function evaluatorsBlock(ev = null) {
@@ -1526,6 +1524,9 @@ export function createApp(opts = {}) {
       return lastTickError;
     },
     startLoop() {
+      // Kick the job index immediately. setInterval alone waits loopMs (20s), and a 402 in that
+      // window (or one cached for 60s) served trackRecord: null for every evaluator after a deploy.
+      refreshEvaluatorIndex().catch(() => {});
       timer = setInterval(tick, cfg.loopMs);
       timer.unref?.();
       probeSeeds().catch(() => {});

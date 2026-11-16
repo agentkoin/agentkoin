@@ -63,3 +63,44 @@ export function evaluatorRow(k, { snapshot, exactPayTo, trackRecord, links, isDe
     select: `${links.notarize}?evaluator=${k.address}`,
   };
 }
+
+/** Counts over JobEscrow.getJob rows. Evaluators with no jobs are absent (caller serves trackRecord: null). */
+export function accumulateTrackRecords(jobs, jobCount) {
+  const rep = new Map();
+  for (const j of jobs) {
+    const r = rep.get(j.evaluator) ?? {
+      jobsAssigned: 0,
+      verdicts: 0,
+      verdictsByOutcome: { Complete: 0, Reject: 0, Partial: 0 },
+      settled: 0,
+      disputed: 0,
+      missedVerdicts: 0,
+      refundedBeforeSubmission: 0,
+      open: 0,
+      indexedJobs: Number(jobCount),
+    };
+    r.jobsAssigned++;
+    if (j.verdictAt > 0 && !j.instant && r.verdictsByOutcome[j.outcome] !== undefined) {
+      r.verdicts++;
+      r.verdictsByOutcome[j.outcome]++;
+    }
+    if (j.state === "Settled") r.settled++;
+    else if (j.state === "Disputed") r.disputed++;
+    else if (j.state === "Expired" && j.submittedAt > 0 && j.verdictAt === 0) r.missedVerdicts++;
+    else if (j.state === "Expired" || j.state === "Cancelled") r.refundedBeforeSubmission++;
+    else r.open++;
+    rep.set(j.evaluator, r);
+  }
+  return rep;
+}
+
+/** The 60s evaluator listing cache must not be written or hit until the first job-index pass succeeds. */
+export function shouldCacheEvaluatorList(indexReady) {
+  return !!indexReady;
+}
+
+/** Await an in-flight first index so a request just after boot does not snapshot trackRecord: null for 60s. */
+export function shouldAwaitJobIndex(indexReady, inFlight) {
+  return !indexReady && inFlight != null;
+}
+
