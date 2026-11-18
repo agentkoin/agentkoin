@@ -38,6 +38,7 @@ export const BRAND_FILES = {
   "/icon-512.png": ["brand/favicon/icon-512.png", T.png],
   "/icon-512-maskable.png": ["brand/favicon/icon-512-maskable.png", T.png],
   "/.well-known/agentcoin-brand.json": ["agentcoin-brand.json", T.json],
+  "/.well-known/agentkoin-brand.json": ["agentcoin-brand.json", T.json],
 };
 for (const f of ["symbol.svg", "symbol-on-dark.svg", "symbol-mono.svg", "symbol-mono-black.svg", "symbol-mono-white.svg", "symbol-1024.png", "token-icon.svg", "token-icon-256.png"])
   BRAND_FILES[`/brand/${f}`] = [`brand/${f}`, T[f.split(".").pop()]];

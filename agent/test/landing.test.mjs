@@ -74,7 +74,7 @@ test("HTTP: / JSON identical for every non-HTML Accept, HTML for browsers, Vary:
     const hd = await fetch(base + "/", { method: "HEAD" });
     assert.equal(hd.status, 200);
     assert.match(hd.headers.get("content-type"), /^application\/json/);
-    for (const p of ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/icon-512.png", "/.well-known/agentcoin-brand.json", "/brand/symbol.svg"]) {
+    for (const p of ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png", "/icon-512.png", "/.well-known/agentcoin-brand.json", "/.well-known/agentkoin-brand.json", "/brand/symbol.svg"]) {
       const r = await fetch(base + p);
       assert.equal(r.status, 200, p);
       assert.equal(Number(r.headers.get("content-length")), readFileSync(path.join(AGENT, "static", BRAND_FILES[p][0])).length, p);

@@ -41,7 +41,7 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.23";
+export const VERSION = "0.5.24";
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
@@ -900,9 +900,9 @@ export function createApp(opts = {}) {
   // ---- static docs ----
   const artifact = (f) => JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, f), "utf8"));
   const fileText = (p) => readFileSync(path.join(ROOT, p), "utf8");
-  const llms = () => `# AgentCoin (Base Sepolia testnet)
+  const llms = () => `# AgentKoin (Base Sepolia testnet)
 
-> Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: true. No real value.
+> Formerly AgentCoin. Ticker AGK. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: true. No real value.
 
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
@@ -911,7 +911,7 @@ export function createApp(opts = {}) {
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
-- Hosted x402 facilitator (AgentCoin escrow routes only): ${links.facilitator}/supported
+- Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
 - OpenAPI: ${links.openapi}
 - A2A agent card: ${links.agentCard}
@@ -930,7 +930,7 @@ export function createApp(opts = {}) {
 - Orders: POST ${links.orders} {"serviceId", "skillId", "mode": "direct" | "escrow", "buyer"}; receipt: POST ${links.orders}/{id}/receipt
 - Evaluators: GET ${links.evaluators} (active EvaluatorRegistry evaluators; choose per job with ?evaluator=<address> on ${links.notarize}; default = reference evaluator operated by STOS Technologies, testnet demo)
 - Self-submit: the relayer only pays gas; a payer may call routeFactory.settle itself and send {jobId, txHash} under agentcoin-escrow (QUICKSTART 4.3a)
-- Scores: GET ${URL_("/v1/reputation/{id}")} (EIP-191 signed; AgentCoin-originated orders excluded)
+- Scores: GET ${URL_("/v1/reputation/{id}")} (EIP-191 signed; orders originated by this service are excluded)
 - Dump: GET ${links.index}
 - Response footer: order, receipt, verdict and score responses carry an additive "agentcoin" object (agentcoin-footer/v1) outside any signed payload; agentcoin.verified is true only when the signature and on-chain checks listed in agentcoin.checks passed in that response
 - Seller-side 402 extension: extensions["agentcoin-escrow"] (agentcoin-escrow-hint/v1) on the notary's own 402; reference helper @agentcoin/x402-escrow-hint (local, unpublished). The router does not add it to third-party responses.
@@ -960,11 +960,11 @@ export function createApp(opts = {}) {
     return {
     openapi: "3.1.0",
     info: {
-      title: "AgentCoin testnet service: index, router, escrow",
+      title: "AgentKoin testnet service: index, router, escrow",
       version: VERSION,
-      description: "Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
+      description: "Formerly AgentCoin. Ticker AGK. Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
       contact: { url: "https://github.com/stos-technologies/agentcoin" },
-      "x-logo": { url: "https://agentcoinhq.com/icon.png", altText: "AgentCoin" },
+      "x-logo": { url: "https://agentcoinhq.com/icon.png", altText: "AgentKoin" },
       "x-icon": "https://agentcoinhq.com/icon.png",
       externalDocs: { description: "Source repository", url: "https://github.com/stos-technologies/agentcoin" },
     },
@@ -1144,7 +1144,7 @@ export function createApp(opts = {}) {
         // AD-012: browsers (Accept prefers text/html) get the landing page; everything else the unchanged JSON index.
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { vary: "Accept" });
-        return json(res, 200, { service: "AgentCoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }] }, { vary: "Accept" });
+        return json(res, 200, { service: "AgentKoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept" });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
@@ -1168,13 +1168,13 @@ export function createApp(opts = {}) {
         if (p === "/openapi.json") return json(res, 200, await openapi());
         if (p === "/.well-known/agent-card.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
-        if (p === "/.well-known/agentcoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"));
+        if (p === "/.well-known/agentcoin-trust.json" || p === "/.well-known/agentkoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"));
         if (p === "/.well-known/agent-registration.json") return rawJson(res, 200, artifact("agent-registration.json"));
         if (p === "/.well-known/agent-registration.json.sig") return rawJson(res, 200, artifact("agent-registration.sig.json"));
         if (p === "/.well-known/mcp/server-card.json") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentCoin router + escrow (Base Sepolia testnet)", version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
+          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [`agentcoin-${NETWORK}`], version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
@@ -1220,7 +1220,7 @@ export function createApp(opts = {}) {
         if ((m = p.match(/^\/v1\/services\/(svc_[0-9a-f]{16})$/))) return json(res, 200, { ...router.get(m[1], { skillsOffset: u.searchParams.get("skillsOffset"), skillsLimit: u.searchParams.get("skillsLimit") }), agentcoin: router.footer({ serviceId: m[1], verified: false, checks: {} }) });
         if ((m = p.match(/^\/v1\/reputation\/(svc_[0-9a-f]{16})$/))) return json(res, 200, await router.reputationWithFooter(m[1]));
         if ((m = p.match(/^\/v1\/orders\/(ord_[0-9a-f]{16})$/))) return json(res, 200, await router.getOrder(m[1]));
-        if (p === "/.well-known/agentcoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
+        if (p === "/.well-known/agentcoin-index.json" || p === "/.well-known/agentkoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
         return json(res, 404, { error: "not found", links });
       }
       if (req.method === "POST") {
@@ -1551,7 +1551,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`router: ${JSON.stringify(seed)}; ${JSON.stringify(app.router.stats()).slice(0, 300)}`);
   const host = process.env.SERVICE_HOST ?? "127.0.0.1"; // containers: SERVICE_HOST=0.0.0.0 behind the platform proxy
   app.server.listen(CONFIG.port, host, () => {
-    console.log(`AgentCoin ${NETWORK} service v${VERSION} on http://${host}:${CONFIG.port} (public URL ${CONFIG.publicUrl}); relayer ${wallets().relayer.account.address}`);
+    console.log(`AgentKoin ${NETWORK} service v${VERSION} on http://${host}:${CONFIG.port} (public URL ${CONFIG.publicUrl}); relayer ${wallets().relayer.account.address}`);
   });
   app.startLoop();
   const bye = async () => {

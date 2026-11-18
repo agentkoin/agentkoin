@@ -1,13 +1,16 @@
 {
   "v": "agentcoin-brand/v1",
-  "status": "draft; served by the AgentCoin testnet service at https://agentcoinhq.com/.well-known/agentcoin-brand.json, not published elsewhere",
-  "name": "AgentCoin",
-  "namePlaceholder": true,
+  "vAlias": "agentkoin-brand/v1",
+  "status": "draft; served by the AgentKoin testnet service at https://agentcoinhq.com/.well-known/agentcoin-brand.json, alias https://agentcoinhq.com/.well-known/agentkoin-brand.json, not published elsewhere",
+  "name": "AgentKoin",
+  "ticker": "AGK",
+  "formerly": "AgentCoin",
+  "namePlaceholder": false,
   "owner": "STOS Technologies LLC",
   "mark": {
     "text": "[#]",
     "unicode": "[■]",
-    "alt": "AgentCoin mark: two heavy corner brackets, top-left and bottom-right, whose ends angle inward to grip a solid square at the center. The square is the payment; the brackets are the escrow holding it until a verdict.",
+    "alt": "AgentKoin mark: two heavy corner brackets, top-left and bottom-right, whose ends angle inward to grip a solid square at the center. The square is the payment; the brackets are the escrow holding it until a verdict.",
     "description": "Geometry on a 256 grid: two L-brackets 32 units thick with 96-unit arms, outer corner radius 10, arm ends cut 18 units inward; centered 68-unit square, corner radius 3. Colors: brackets ink or paper, square accent.",
     "svg": "https://agentcoinhq.com/brand/symbol.svg",
     "svgMono": "https://agentcoinhq.com/brand/symbol-mono.svg"
@@ -97,6 +100,11 @@
     "Minimum size 16 px (use favicon-16 pixel redraw); clear space = one square width on all sides."
   ],
   "lockup": {
+    "light": "https://agentcoinhq.com/brand/lockup/agentkoin-lockup-horizontal-light.svg",
+    "dark": "https://agentcoinhq.com/brand/lockup/agentkoin-lockup-horizontal-dark.svg",
+    "mono": "https://agentcoinhq.com/brand/lockup/agentkoin-lockup-horizontal-mono.svg"
+  },
+  "lockupLegacy": {
     "light": "https://agentcoinhq.com/brand/lockup/lockup-horizontal-light.svg",
     "dark": "https://agentcoinhq.com/brand/lockup/lockup-horizontal-dark.svg",
     "mono": "https://agentcoinhq.com/brand/lockup/lockup-horizontal-mono.svg"
