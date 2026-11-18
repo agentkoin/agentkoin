@@ -1,0 +1,45 @@
+{
+  "mode": "rehearsal",
+  "chainId": 84532,
+  "escrow": "0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c",
+  "jobId": "1",
+  "client": "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e",
+  "provider": "0x745528C4E0CBdA5759175A660da06d0aaA72db7F",
+  "evaluator": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+  "amount": "500000",
+  "deadline": "1795641900",
+  "specHash": "0xa7ec237d3e26b98191fd481ec050965b3c04561468864a8be785a86f67c2e96c",
+  "schedule": {
+    "docHash": "0xfeeab6c9b0cbf75d1d1b6ecc88a935d237695c54da6e57eff659d06de5960b40",
+    "requiredTotal": 4,
+    "bpsTable": "0x27101d4c138809c40000"
+  },
+  "txs": {
+    "approve": {
+      "hash": "0xfb5992c68e3917f460eca77b6dff1c4fae99bf2d4f108567ba32476d3438e88d",
+      "block": "60243799",
+      "gasUsed": "55437",
+      "costWei": "330423479454"
+    },
+    "createAndFundScheduled": {
+      "hash": "0xa0630b8debf8d0ed68c1106378d57f300502f55c7cad9b3c75395254e562b94d",
+      "block": "60243800",
+      "gasUsed": "390930",
+      "costWei": "2322341557080"
+    }
+  },
+  "checks": {
+    "docHash_eq_sha256_schedule_json": true,
+    "requiredTotal_eq_4": true,
+    "bpsTable_eq_packed": true,
+    "specHash_eq_criteria_sha256": true,
+    "evaluator_eq_bbv": true,
+    "provider_eq": true,
+    "amount_eq": true,
+    "state_Funded": true
+  },
+  "balancesAfter": {
+    "eth": "72993407041977",
+    "usdc": "37000"
+  }
+}

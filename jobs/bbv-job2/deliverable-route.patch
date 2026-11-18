@@ -1,0 +1,20 @@
+diff --git a/agent/service/landing.mjs b/agent/service/landing.mjs
+index 4c517e9..87618e8 100644
+--- a/agent/service/landing.mjs
++++ b/agent/service/landing.mjs
+@@ -55,6 +55,7 @@ for (const v of ["light", "dark", "mono"]) {
+ // bbv-job1: static deliverable for the first outside-evaluator job. Whitelist only; new path, existing routes unchanged.
+ export const JOB_FILES = {
+   "/jobs/1/deliverable.json": ["jobs/1/deliverable.json", T.json],
++  "/jobs/2/deliverable.json": ["jobs/2/deliverable.json", T.json], // bbv-job2 (AD-014)
+ };
+ export function readJob(agentDir, p) {
+   const e = JOB_FILES[p];
+diff --git a/agent/static/jobs/2/deliverable.json b/agent/static/jobs/2/deliverable.json
+new file mode 100644
+index 0000000..001cb13
+--- /dev/null
++++ b/agent/static/jobs/2/deliverable.json
+@@ -0,0 +1 @@
++{"amount":"500000","asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","chainId":84532,"escrow":"0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c","evaluator":"0xB87b0d6AD3B17A8a1795d6640317c7997140d140","jobLabel":"bbv-job2","network":"eip155:84532","note":"No schedule hash. Body padded above the 256-byte max-size threshold.","provider":"0x745528C4E0CBdA5759175A660da06d0aaA72db7F","schema":"agentcoin.job-deliverable/v1"}
+\ No newline at end of file
