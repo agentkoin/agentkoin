@@ -154,3 +154,10 @@ What each step needs:
 3. executeSlasher must actually run (Developer's routine, 4:25 PM ET). Verify with (d).
 4. The client only has one job's worth of USDC (0.537). A redo would need the provider to send USDC back.
 5. This is still not an outside payer (the deployer pays).
+
+## 6. Done Tue Nov 17 2026 (Carter's yes, card t177s887, 10:00 PM ET)
+
+- Site: `agentcoin-testnet:0.5.24-job2` (image `sha256:1260956a5ff1…`), built from `/root/agentcoin-build-0.5.24` + only `agent/service/landing.mjs` (route) and `agent/static/jobs/2/deliverable.json`. VERSION stays 0.5.24. Rollback: `docker rm -f agentcoin-testnet && docker rename agentcoin-testnet-0.5.24 agentcoin-testnet && docker start agentcoin-testnet`. Backups `*.bak-pre-0.5.24-job2`. `/jobs/2/deliverable.json` → 200, application/json, 420 B, sha256 0ffe1e73…2d74 (byte-identical). Signed files, llms, OpenAPI, MCP card, x402 well-known, `/jobs/1/` unchanged; the 402 PAYMENT-REQUIRED header is unchanged (its body carries a live EURC swap quote, so it differs per request).
+- Criteria POST: HTTP 200, `criteria_id` = a7ec237d3e26b98191fd481ec050965b3c04561468864a8be785a86f67c2e96c (matches), RFC 3161 genTime 2026-11-18 03:06:40Z (10:06:40 PM ET), freetsa + digicert, OTS pending.
+- #2887 post: https://github.com/x402-foundation/x402/issues/2887#issuecomment-6967798118 (10:07 PM ET). Text = §3(c), with two sentences updated to past tense (criteria committed, deliverable live). Exact text: `post-2887-docs.md`.
+- Not done: funding, submit, finalize.
