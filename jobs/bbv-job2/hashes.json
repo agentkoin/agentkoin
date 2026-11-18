@@ -1,0 +1,21 @@
+{
+  "deliverablePath": "/jobs/2/deliverable.json",
+  "deliverableUrl": "https://agentcoinhq.com/jobs/2/deliverable.json",
+  "deliverableSha256": "0ffe1e736a820be339047399a28f365eccec6b423024c1865ed13a3b7c302d74",
+  "deliverableBytes": 420,
+  "criteriaDocumentSha256": "a7ec237d3e26b98191fd481ec050965b3c04561468864a8be785a86f67c2e96c",
+  "criteriaDocumentBytes": 887,
+  "specHashProposed": "0xa7ec237d3e26b98191fd481ec050965b3c04561468864a8be785a86f67c2e96c",
+  "scheduleDocSha256": "feeab6c9b0cbf75d1d1b6ecc88a935d237695c54da6e57eff659d06de5960b40",
+  "scheduleDocBytes": 1288,
+  "scheduleDocHash": "0xfeeab6c9b0cbf75d1d1b6ecc88a935d237695c54da6e57eff659d06de5960b40",
+  "required": [
+    "http-200",
+    "content-type-json",
+    "body-sha256",
+    "max-size"
+  ],
+  "requiredIdsRule": "required = the ids with required: true in the criteria document, in its order.",
+  "specHashBinding": "JobEscrow.createAndFundScheduled(..., specHash, schedule) uses the 32-byte SHA-256 of the exact criteria document bytes (JCS / RFC 8785 of criteria.json) as specHash, and sha256 of the exact schedule document bytes as PayoutSchedule.docHash. LIVE funding must use the criteria_id returned by POST /work-acceptance/criteria if it differs, and must rebuild the schedule in that case. Not funded.",
+  "hashAlg": "sha256 of exact file bytes; files are RFC 8785 JCS, UTF-8, no trailing newline, no BOM"
+}
