@@ -55,6 +55,7 @@ for (const v of ["light", "dark", "mono"]) {
 // bbv-job1: static deliverable for the first outside-evaluator job. Whitelist only; new path, existing routes unchanged.
 export const JOB_FILES = {
   "/jobs/1/deliverable.json": ["jobs/1/deliverable.json", T.json],
+  "/jobs/2/deliverable.json": ["jobs/2/deliverable.json", T.json], // bbv-job2 (AD-014)
 };
 export function readJob(agentDir, p) {
   const e = JOB_FILES[p];
