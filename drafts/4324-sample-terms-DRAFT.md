@@ -2,7 +2,7 @@
 
 Sample terms object and corrections to the draft text above.
 
-**Sample terms (Base Sepolia, 84532):** [terms.base-sepolia.json](TBD-NOT-HOSTED-YET) (local path: `examples/authcapture/terms.base-sepolia.json`). The criteria document it commits to (sha256 `0x7d8c12562de007ddb6b631031b22719aa45d560fb14f3ada92b4b15d0844d49d`) is not hosted yet either; `criteria.uri` is `null` until it is.
+**Sample terms (Base Sepolia, 84532):** [terms.base-sepolia.json](https://github.com/stos-technologies/agentcoin/blob/main/examples/authcapture/terms.base-sepolia.json). It commits to [criteria.json](https://github.com/stos-technologies/agentcoin/blob/main/examples/authcapture/criteria.json) (sha256 `0x7d8c12562de007ddb6b631031b22719aa45d560fb14f3ada92b4b15d0844d49d`). Its `criteria.uri` is the raw URL `https://raw.githubusercontent.com/stos-technologies/agentcoin/main/examples/authcapture/criteria.json`.
 
 **Deployed operator is v0.1.** `0x8b4B3A8c6389a17AA7f66e18F59Afb36Cc9C453A` (source commit `5981d9e`, Sourcify exact match). Its `termsHash` and salt are computed like this:
 
