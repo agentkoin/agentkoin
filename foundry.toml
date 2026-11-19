@@ -10,6 +10,8 @@ via_ir = false
 remappings = [
   "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
   "forge-std/=lib/forge-std/src/",
+  # test-only vendored Base commerce-payments deps (see test/arbiter/vendor/README.md)
+  "solady/=test/arbiter/vendor/solady/",
 ]
 
 fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./.secrets" }, { access = "read", path = "./out" }, { access = "read", path = "./src" }]
