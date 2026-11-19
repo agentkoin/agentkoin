@@ -4,14 +4,16 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {EvaluatorRegistry} from "../../src/EvaluatorRegistry.sol";
 import {IEvaluatorRegistry} from "../../src/interfaces/IEvaluatorRegistry.sol";
+import {IArbitrator} from "../../src/interfaces/IArbitrator.sol";
+import {MockArbitrator} from "../../src/mocks/MockArbitrator.sol";
 import {IAuthCaptureEscrow} from "../../src/arbiter/IAuthCaptureEscrow.sol";
-import {AgentKoinAuthCaptureArbiter} from "../../src/arbiter/AgentKoinAuthCaptureArbiter.sol";
+import {AgentKoinAuthCaptureArbiter as Arb} from "../../src/arbiter/AgentKoinAuthCaptureArbiter.sol";
 import {ArbiterTestBase} from "../arbiter/ArbiterTestLib.sol";
 
 /// Local Anvil fork of Base Sepolia (read-only RPC; nothing is broadcast).
 ///   FORK_BASE_SEPOLIA_RPC=https://sepolia.base.org forge test --match-path test/fork/AuthCaptureArbiterFork.t.sol -vv
 /// Uses the LIVE canonical commerce-payments v1.1 AuthCaptureEscrow + ERC3009PaymentCollector, Circle test
-/// USDC (real EIP-3009 receiveWithAuthorization), and the live AgentKoin EvaluatorRegistry. The arbiter is
+/// USDC (real EIP-3009 receiveWithAuthorization) and the live AgentKoin EvaluatorRegistry. Arbiters are
 /// deployed only inside the fork; the registry owner is impersonated in the fork for propose/executeSlasher.
 /// Keys are anvil defaults (well-known, never funded on a real network).
 contract AuthCaptureArbiterForkTest is ArbiterTestBase {
@@ -21,16 +23,30 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
     address constant REGISTRY = 0x30576DE005df028D1947C56dEcc85a2a5612036a;
     address constant OWNER = 0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e;
 
-    // anvil default accounts #1 (payer) and #2 (evaluator)
-    uint256 constant PAYER_KEY = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
-    address constant EVALUATOR = 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC;
+    uint256 constant PAYER_KEY = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d; // anvil #1
+    address constant EVALUATOR = 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC; // anvil #2
 
     IAuthCaptureEscrow escrow = IAuthCaptureEscrow(AC_ESCROW);
     EvaluatorRegistry registry = EvaluatorRegistry(REGISTRY);
-    AgentKoinAuthCaptureArbiter arbiter;
+    MockArbitrator arb;
+    Arb arbiter;
     address payer;
     address receiver = makeAddr("fork-receiver");
-    uint120 constant AMOUNT = 2e6;
+    uint120 constant AMOUNT = 1e6;
+    uint32 constant EVAL = 6 hours;
+
+    function _cfg() internal pure returns (Arb.Config memory) {
+        return Arb.Config({
+            evalWindow: 1 hours,
+            challengeWindow: 10 minutes,
+            rulingWindow: 1 days,
+            minMarginSeconds: 1 hours,
+            missedVerdictSlashBps: 1000,
+            wrongVerdictSlashBps: 2500,
+            materialDiffBps: 2000,
+            minChallengeBond: 0.5e6
+        });
+    }
 
     function setUp() public {
         string memory rpc = vm.envOr("FORK_BASE_SEPOLIA_RPC", string(""));
@@ -45,7 +61,8 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
         assertEq(address(registry.token()), USDC);
 
         payer = vm.addr(PAYER_KEY);
-        arbiter = new AgentKoinAuthCaptureArbiter(escrow, IEvaluatorRegistry(REGISTRY), USDC, 1000);
+        arb = new MockArbitrator(address(this), 0);
+        arbiter = new Arb(escrow, IEvaluatorRegistry(REGISTRY), IArbitrator(address(arb)), IERC20(USDC), AMOUNT, _cfg());
         vm.prank(OWNER);
         registry.proposeSlasher(address(arbiter), true);
         vm.warp(block.timestamp + registry.slasherTimelock());
@@ -60,16 +77,14 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
         registry.stake(minStake);
         vm.stopPrank();
         assertTrue(registry.isActive(EVALUATOR));
+        vm.prank(payer);
+        IERC20(USDC).approve(address(arbiter), type(uint256).max);
     }
 
-    function _open(uint256 nonce)
-        internal
-        returns (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h, uint48 verdictDl)
-    {
-        uint48 nowTs = uint48(block.timestamp);
-        verdictDl = nowTs + 1 days;
-        AgentKoinAuthCaptureArbiter.Terms memory t = _terms(EVALUATOR, 3, nowTs + 1 hours, verdictDl, nonce);
-        p = _paymentInfo(arbiter, payer, receiver, USDC, AMOUNT, nowTs + 10 minutes, nowTs + 2 days, t);
+    function _submitted(uint256 nonce) internal returns (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) {
+        uint48 t0 = uint48(block.timestamp);
+        Arb.Terms memory t = _terms(EVALUATOR, t0 + 1 hours, EVAL);
+        p = _paymentInfo(arbiter, payer, receiver, USDC, AMOUNT, t0 + 10 minutes, t0 + 3 days, t, nonce);
         bytes memory sig = _sign3009(escrow, USDC, PAYER_KEY, ERC3009_COLLECTOR, p);
         vm.prank(makeAddr("facilitator"));
         arbiter.authorize(p, AMOUNT, ERC3009_COLLECTOR, sig);
@@ -77,36 +92,62 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
         (, uint120 c,) = escrow.paymentState(h);
         assertEq(c, AMOUNT, "held in live AuthCaptureEscrow");
         vm.prank(EVALUATOR);
-        arbiter.accept(p, t);
+        arbiter.bindTerms(p, t, nonce);
+        vm.prank(receiver);
+        arbiter.submit(p, keccak256("deliverable"));
     }
 
-    function testFork_PassVerdict_CapturesOnLiveEscrow() public {
-        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h,) = _open(1);
+    function _verdictFinalize(IAuthCaptureEscrow.PaymentInfo memory p, uint16 mask, uint8 rp) internal {
         vm.prank(EVALUATOR);
-        arbiter.verdict(p, 0x7, 3, 3, keccak256("fork-pass"));
+        arbiter.verdictScheduled(p, mask, 4, rp, keccak256("fork-receipt"));
+        vm.warp(block.timestamp + 10 minutes + 1);
+        arbiter.finalize(p);
+    }
+
+    function testFork_Mask15_FullCapture() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _submitted(1);
+        _verdictFinalize(p, 0xF, 4);
         assertEq(IERC20(USDC).balanceOf(receiver), AMOUNT);
         assertEq(IERC20(USDC).balanceOf(payer), 10e6 - AMOUNT);
         (, uint120 c, uint120 r) = escrow.paymentState(h);
         assertEq(c, 0);
         assertEq(r, AMOUNT);
+        assertEq(IERC20(USDC).balanceOf(address(arbiter)), 0);
     }
 
-    function testFork_FailVerdict_VoidsOnLiveEscrow() public {
-        (IAuthCaptureEscrow.PaymentInfo memory p,,) = _open(2);
-        vm.prank(EVALUATOR);
-        arbiter.verdict(p, 0x3, 3, 2, keccak256("fork-fail"));
+    function testFork_Mask7_Partial7500_CaptureThenVoid() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p,) = _submitted(2);
+        _verdictFinalize(p, 0x7, 3);
+        assertEq(IERC20(USDC).balanceOf(receiver), 0.75e6);
+        assertEq(IERC20(USDC).balanceOf(payer), 10e6 - 0.75e6);
+    }
+
+    function testFork_Mask0_VoidOnly() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p,) = _submitted(3);
+        _verdictFinalize(p, 0, 0);
         assertEq(IERC20(USDC).balanceOf(receiver), 0);
         assertEq(IERC20(USDC).balanceOf(payer), 10e6);
     }
 
-    function testFork_Timeout_SlashesOnLiveRegistry_Voids() public {
-        (IAuthCaptureEscrow.PaymentInfo memory p,, uint48 verdictDl) = _open(3);
+    function testFork_MissedVerdict_SlashOnLiveRegistry_FullVoid() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p,) = _submitted(4);
         uint256 stakeBefore = registry.stakeOf(EVALUATOR);
-        vm.warp(verdictDl + 1);
-        arbiter.timeout(p);
-        uint256 expectedSlash = (registry.minStake() * 1000) / 10_000;
-        assertEq(registry.stakeOf(EVALUATOR), stakeBefore - expectedSlash);
+        vm.warp(block.timestamp + EVAL + 1);
+        arbiter.timeoutRelease(p);
+        assertEq(registry.stakeOf(EVALUATOR), stakeBefore - (registry.minStake() * 1000) / 10_000);
         assertEq(IERC20(USDC).balanceOf(payer), 10e6);
-        assertGt(IERC20(USDC).balanceOf(receiver), 0, "receiver gets harmed share of slash");
+    }
+
+    function testFork_Challenge_Overturn_RuledBps() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p,) = _submitted(5);
+        vm.prank(EVALUATOR);
+        arbiter.verdictScheduled(p, 0x7, 4, 3, keccak256("r")); // 7500
+        vm.prank(payer);
+        arbiter.challenge(p, keccak256("c"));
+        uint256 stakeBefore = registry.stakeOf(EVALUATOR);
+        arb.giveRuling(1, 2500);
+        assertEq(IERC20(USDC).balanceOf(receiver), 0.25e6);
+        assertEq(registry.stakeOf(EVALUATOR), stakeBefore - (registry.minStake() * 2500) / 10_000);
+        assertEq(IERC20(USDC).balanceOf(address(arbiter)), 0);
     }
 }

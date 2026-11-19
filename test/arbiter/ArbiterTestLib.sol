@@ -9,7 +9,7 @@ interface IERC3009Domain {
     function DOMAIN_SEPARATOR() external view returns (bytes32);
 }
 
-/// Shared helpers for the arbiter unit and fork tests: build a terms-bound PaymentInfo and sign the
+/// Shared helpers for the arbiter unit and fork tests: build a terms-committed PaymentInfo and sign the
 /// client's ERC-3009 ReceiveWithAuthorization exactly as the x402 auth-capture EVM client does
 /// (to = ERC3009PaymentCollector, value = maxAmount, validAfter = 0, validBefore = preApprovalExpiry,
 /// nonce = escrow.getHash(paymentInfo with payer = 0)).
@@ -17,21 +17,22 @@ abstract contract ArbiterTestBase is Test {
     bytes32 internal constant RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak256(
         "ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
     );
+    /// [0, 2500, 5000, 7500, 10000] for requiredTotal 4 (job 2 shape), JobEscrow v0.6 packing.
+    uint256 internal constant JOB2_TABLE = 0x27101d4c138809c40000;
 
-    function _terms(
-        address evaluator,
-        uint8 requiredTotal,
-        uint48 acceptDeadline,
-        uint48 verdictDeadline,
-        uint256 nonce
-    ) internal pure returns (AgentKoinAuthCaptureArbiter.Terms memory t) {
+    function _terms(address evaluator, uint48 submitBy, uint32 evalWindow)
+        internal
+        pure
+        returns (AgentKoinAuthCaptureArbiter.Terms memory t)
+    {
         t = AgentKoinAuthCaptureArbiter.Terms({
             evaluator: evaluator,
-            criteriaHash: keccak256("criteria-doc-v1"),
-            requiredTotal: requiredTotal,
-            acceptDeadline: acceptDeadline,
-            verdictDeadline: verdictDeadline,
-            saltNonce: nonce
+            criteriaHash: keccak256("criteria.json"),
+            scheduleHash: keccak256("schedule.json"),
+            requiredTotal: 4,
+            bpsTable: JOB2_TABLE,
+            submitBy: submitBy,
+            evalWindow: evalWindow
         });
     }
 
@@ -43,8 +44,9 @@ abstract contract ArbiterTestBase is Test {
         uint120 maxAmount,
         uint48 preApprovalExpiry,
         uint48 authorizationExpiry,
-        AgentKoinAuthCaptureArbiter.Terms memory t
-    ) internal pure returns (IAuthCaptureEscrow.PaymentInfo memory p) {
+        AgentKoinAuthCaptureArbiter.Terms memory t,
+        uint256 saltNonce
+    ) internal view returns (IAuthCaptureEscrow.PaymentInfo memory p) {
         p = IAuthCaptureEscrow.PaymentInfo({
             operator: address(arbiter),
             payer: payer,
@@ -57,8 +59,16 @@ abstract contract ArbiterTestBase is Test {
             minFeeBps: 0,
             maxFeeBps: 0,
             feeReceiver: address(0),
-            salt: arbiter.termsSalt(t)
+            salt: arbiter.termsSalt(_termsHashCalldata(arbiter, t), saltNonce)
         });
+    }
+
+    function _termsHashCalldata(AgentKoinAuthCaptureArbiter arbiter, AgentKoinAuthCaptureArbiter.Terms memory t)
+        internal
+        view
+        returns (bytes32)
+    {
+        return arbiter.termsHash(t);
     }
 
     function _sign3009(
@@ -68,11 +78,10 @@ abstract contract ArbiterTestBase is Test {
         address collector,
         IAuthCaptureEscrow.PaymentInfo memory p
     ) internal view returns (bytes memory) {
-        IAuthCaptureEscrow.PaymentInfo memory agnostic = p;
         address payer = p.payer;
-        agnostic.payer = address(0);
-        bytes32 nonce = escrow.getHash(agnostic);
-        agnostic.payer = payer;
+        p.payer = address(0);
+        bytes32 nonce = escrow.getHash(p);
+        p.payer = payer;
         bytes32 structHash = keccak256(
             abi.encode(
                 RECEIVE_WITH_AUTHORIZATION_TYPEHASH,

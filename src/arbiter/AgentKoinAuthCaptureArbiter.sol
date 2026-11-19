@@ -1,117 +1,170 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IEvaluatorRegistry} from "../interfaces/IEvaluatorRegistry.sol";
+import {IArbitrator, IArbitrable} from "../interfaces/IArbitrator.sol";
 import {PayoutScheduleLib} from "../PayoutScheduleLib.sol";
 import {IAuthCaptureEscrow} from "./IAuthCaptureEscrow.sol";
 
-/// @title AgentKoinAuthCaptureArbiter (PROTOTYPE, local tests only, not audited, not deployed)
-/// @notice x402 `auth-capture` operator of type "custom" (x402 specs/schemes/auth-capture, EVM binding v1.1).
-///         Funds stay in Base Commerce Payments `AuthCaptureEscrow`; this contract is `PaymentInfo.operator`
-///         (= x402 `extra.captureAuthorizer`) and decides capture vs void from a staked evaluator's verdict.
-/// @dev Flow (escrow payment flow only):
-///      1. A facilitator relays the client's collect call to the permissionless `authorize` wrapper, which
-///         forwards unchanged to the escrow. Funds are held in the escrow (this operator's TokenStore).
-///      2. The evaluator named in the client-signed terms calls `accept`. Terms are bound to the payment by
-///         `PaymentInfo.salt = uint256(keccak256(abi.encode(TERMS_TYPEHASH, evaluator, criteriaHash,
-///         requiredTotal, acceptDeadline, verdictDeadline, saltNonce)))`. The salt is inside the client's
-///         ERC-3009/Permit2 nonce, so the client's signature commits to the terms. `accept` locks exposure in
-///         EvaluatorRegistry (this contract must be an authorised slasher there).
-///      3. The evaluator calls `verdict` (AD-014 criteria counts) or `verdictPayout` (bps) before
-///         `verdictDeadline`. Pass (every required criterion is exactly `pass`) => full capture to receiver.
-///         Anything else (fail, not-evaluated, error) => void to payer. `verdictPayout` captures a bps share
-///         and voids the rest.
-///      4. No verdict by `verdictDeadline`: anyone calls `timeout`; the evaluator is slashed
-///         (SLASH_MISSED_VERDICT, harmed party = receiver, as JobEscrow E-12) and the hold is voided to the payer.
-///      5. Not accepted by `acceptDeadline`: anyone calls `voidUnaccepted`; hold voided, nobody slashed.
-///      6. Escrow-level escape hatch is unchanged: after `authorizationExpiry` the payer can `reclaim` on the
-///         escrow directly. `timeout` still slashes and releases exposure if the hold was reclaimed.
-///      No dispute/challenge path and no post-capture refund in this prototype. Operator fee is 0; the only fee
-///      ever taken is the payer-signed minimum (`amount * minFeeBps / 10000` to `PaymentInfo.feeReceiver`).
-contract AgentKoinAuthCaptureArbiter is ReentrancyGuard {
+/// @title AgentKoinAuthCaptureArbiter (PROTOTYPE, unaudited, testnet only)
+/// @notice Immutable x402 `auth-capture` operator of type "custom" for Base Commerce Payments
+///         `AuthCaptureEscrow` v1.1. Funds stay in the escrow; this contract is `PaymentInfo.operator` and is
+///         the only address that can capture/void them. It does so only after AgentKoin's lifecycle:
+///         authorize -> bindTerms (salt-committed terms, evaluator accepts) -> submit -> verdictScheduled
+///         (AD-014 pass count -> bps table) -> challenge window (optional arbitrator) -> finalize
+///         (capture bps share, void remainder). Missed verdict => full void + slash.
+///         No owner, no admin setters, no proxy. Spec: research/adoption-week1/arbiter-spec.md;
+///         compliance table: docs/AUTH-CAPTURE-ARBITER.md.
+contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
     uint16 public constant BPS = 10_000;
     uint8 public constant SLASH_MISSED_VERDICT = 1;
+    uint8 public constant SLASH_OVERTURNED_VERDICT = 2;
+    uint8 public constant BINDING_MODE_COMMITTED = 1;
+
+    uint8 public constant VOID_UNBOUND = 1;
+    uint8 public constant VOID_NO_SUBMIT = 2;
+    uint8 public constant VOID_MISSED_VERDICT = 3;
+    uint8 public constant VOID_AUTH_EXPIRED = 4; // settlement attempted at/after authorizationExpiry
+
+    /// @notice Commerce Payments v1.0 escrow (uint16 feeBps capture ABI). Rejected.
+    address public constant ESCROW_V1_0 = 0xBdEA0D1bcC5966192B070Fdf62aB4EF5b4420cff;
 
     bytes32 public constant TERMS_TYPEHASH = keccak256(
-        "AgentKoinArbiterTerms(address evaluator,bytes32 criteriaHash,uint8 requiredTotal,uint48 acceptDeadline,uint48 verdictDeadline,uint256 saltNonce)"
+        "AgentKoinTerms(address evaluator,bytes32 criteriaHash,bytes32 scheduleHash,uint8 requiredTotal,uint256 bpsTable,uint48 submitBy,uint32 evalWindow)"
     );
+    bytes32 public constant AGK_SALT_TYPEHASH = keccak256("AgentKoinTermsSalt(bytes32 termsHash,uint256 saltNonce)");
 
-    /// @notice Client-signed (via PaymentInfo.salt) judging terms.
+    /// @notice Judging terms. Committed by the buyer through PaymentInfo.salt (binding mode 1).
     struct Terms {
-        address evaluator; // staked evaluator in EvaluatorRegistry
-        bytes32 criteriaHash; // hash of the off-chain criteria document (e.g. JCS sha256)
-        uint8 requiredTotal; // number of required criteria (1..15), AD-014 counting
-        uint48 acceptDeadline; // last second the evaluator may accept
-        uint48 verdictDeadline; // last second a verdict may be recorded; must be < authorizationExpiry
-        uint256 saltNonce; // client randomness, keeps the escrow nonce fresh
+        address evaluator; // staked evaluator; must be REGISTRY.isActive at bind
+        bytes32 criteriaHash; // sha256 of criteria.json (as JobEscrow v0.6 docHash)
+        bytes32 scheduleHash; // sha256 of schedule.json
+        uint8 requiredTotal; // 1..15
+        uint256 bpsTable; // JobEscrow v0.6 packing: entry k = bps when k required pass, 16 bits at [16k, 16k+16)
+        uint48 submitBy; // absolute; receiver must submit by this time
+        uint32 evalWindow; // seconds after submit; >= CONFIG evalWindow floor
+    }
+
+    /// @notice Immutable configuration (constructor only).
+    struct Config {
+        uint32 evalWindow; // floor for Terms.evalWindow
+        uint32 challengeWindow; // seconds after verdict
+        uint32 rulingWindow; // seconds after challenge for the arbitrator to rule
+        uint32 minMarginSeconds; // safety gap before authorizationExpiry (> 0)
+        uint16 missedVerdictSlashBps; // of registry minStake pinned at bind
+        uint16 wrongVerdictSlashBps; // of registry minStake pinned at bind
+        uint16 materialDiffBps; // |ruling - verdict| > this => overturned (JobEscrow v0.6 rule)
+        uint256 minChallengeBond; // token units
     }
 
     enum State {
-        None, // authorized (or not) but not accepted by the evaluator
-        Active, // evaluator accepted; exposure locked; awaiting verdict
-        Settled, // verdict executed (capture and/or void)
-        TimedOut, // no verdict by verdictDeadline; evaluator slashed; hold voided (if still held)
-        Unaccepted // not accepted by acceptDeadline; hold voided; no slash
+        None,
+        Authorized,
+        Bound,
+        Submitted,
+        Verdict,
+        Challenged,
+        Finalized,
+        Voided
     }
 
-    struct Case {
+    struct Payment {
         State state;
-        address evaluator;
+        uint8 bindingMode;
         uint8 requiredTotal;
-        uint48 verdictDeadline;
+        uint16 passMask;
         uint16 payoutBps;
-        uint256 exposure; // amount locked in the registry at accept
-        uint256 slashBase; // registry.minStake() pinned at accept
-        bytes32 criteriaHash;
+        uint48 submitBy;
+        uint32 evalWindow;
+        uint48 submittedAt;
+        uint48 verdictAt;
+        uint48 disputedAt;
+        address evaluator;
+        uint256 amount;
+        uint256 bpsTable;
+        uint256 slashBase;
+        bytes32 termsHash;
+        bytes32 deliverableHash;
         bytes32 reasonHash;
     }
 
-    IAuthCaptureEscrow public immutable escrow;
-    IEvaluatorRegistry public immutable registry;
-    /// @notice Only payments in this token are accepted (the registry's stake token, so exposure units match).
-    address public immutable token;
-    /// @notice Missed-verdict slash in bps of the registry minStake pinned at accept.
-    uint16 public immutable missedVerdictSlashBps;
+    struct Dispute {
+        address challenger;
+        uint256 bond;
+        uint256 arbFee;
+        uint256 disputeId;
+    }
 
-    mapping(bytes32 paymentInfoHash => Case) internal _cases;
+    IAuthCaptureEscrow public immutable ESCROW;
+    IEvaluatorRegistry public immutable REGISTRY;
+    IArbitrator public immutable ARBITRATOR; // zero => challenges disabled
+    IERC20 public immutable TOKEN;
+    uint256 public immutable MAX_AMOUNT_PER_PAYMENT;
 
-    event Accepted(
-        bytes32 indexed paymentInfoHash,
-        address indexed evaluator,
-        bytes32 criteriaHash,
-        uint8 requiredTotal,
-        uint48 verdictDeadline,
-        uint256 exposure
+    uint32 internal immutable _evalWindow;
+    uint32 internal immutable _challengeWindow;
+    uint32 internal immutable _rulingWindow;
+    uint32 internal immutable _minMargin;
+    uint16 internal immutable _missedBps;
+    uint16 internal immutable _wrongBps;
+    uint16 internal immutable _materialDiffBps;
+    uint256 internal immutable _minChallengeBond;
+
+    mapping(bytes32 key => Payment) internal _payments;
+    mapping(bytes32 key => IAuthCaptureEscrow.PaymentInfo) internal _infos;
+    mapping(bytes32 key => Dispute) internal _disputes;
+
+    event PaymentAuthorized(bytes32 indexed key, address indexed payer, address indexed receiver, uint256 amount);
+    event TermsBound(bytes32 indexed key, bytes32 termsHash, uint8 bindingMode, address indexed evaluator);
+    event Submitted(bytes32 indexed key, bytes32 deliverableHash);
+    event Verdict(
+        bytes32 indexed key, address indexed evaluator, uint16 passMask, uint16 payoutBps, bytes32 reasonHash
     );
-    event VerdictExecuted(
-        bytes32 indexed paymentInfoHash,
-        address indexed evaluator,
-        uint16 payoutBps,
-        uint256 captured,
-        uint256 fee,
-        uint256 voided,
+    event Challenged(
+        bytes32 indexed key,
+        address indexed challenger,
+        uint256 bond,
+        uint256 arbFee,
+        uint256 disputeId,
         bytes32 reasonHash
     );
-    event CriteriaVerdict(bytes32 indexed paymentInfoHash, uint16 passMask, uint8 requiredTotal, uint8 requiredPass);
-    event TimedOut(bytes32 indexed paymentInfoHash, address indexed evaluator, uint256 slashed, uint256 voided);
-    event UnacceptedVoided(bytes32 indexed paymentInfoHash, uint256 voided);
+    event Ruled(bytes32 indexed key, uint16 verdictBps, uint16 rulingBps, bool overturned);
+    event DisputeTimedOut(bytes32 indexed key);
+    event Slashed(bytes32 indexed key, address indexed evaluator, uint8 reason, uint256 amount);
+    event Finalized(bytes32 indexed key, uint256 toReceiver, uint256 toPayer);
+    event TimedOut(bytes32 indexed key, uint256 slashed);
+    event Voided(bytes32 indexed key, uint8 reason, uint256 amount);
 
     error ZeroAddress();
     error InvalidConfig();
-    error WrongOperator(address operator);
-    error WrongToken(address token);
-    error FeeReceiverRequired();
+    error UnsupportedEscrow();
+    error WrongOperator();
     error ChargeNotSupported();
-    error TermsMismatch();
+    error TokenNotAllowed();
+    error FeeNotZero();
+    error RefundExpiryMismatch();
+    error AmountTooHigh();
+    error DeadlineTooShort();
+    error SaltMismatch();
     error InvalidTerms();
+    error EvaluatorInactive();
+    error EvaluatorConflict();
     error WrongState(State current);
     error Unauthorized();
-    error NotAuthorized(bytes32 paymentInfoHash);
-    error AcceptWindowClosed();
-    error AcceptWindowOpen();
-    error VerdictWindowClosed();
-    error VerdictWindowOpen();
+    error SubmitWindowClosed();
+    error SubmitWindowOpen();
+    error EvalWindowClosed();
+    error EvalWindowOpen();
+    error ChallengeWindowClosed();
+    error ChallengeWindowOpen();
+    error RulingWindowClosed();
+    error RulingWindowOpen();
+    error NoArbitrator();
     error RequiredTotalMismatch();
     error InvalidPassMask();
     error RequiredPassMismatch();
@@ -121,37 +174,67 @@ contract AgentKoinAuthCaptureArbiter is ReentrancyGuard {
     constructor(
         IAuthCaptureEscrow escrow_,
         IEvaluatorRegistry registry_,
-        address token_,
-        uint16 missedVerdictSlashBps_
+        IArbitrator arbitrator_,
+        IERC20 token_,
+        uint256 maxAmountPerPayment_,
+        Config memory c
     ) {
-        if (address(escrow_) == address(0) || address(registry_) == address(0) || token_ == address(0)) {
+        if (address(escrow_) == address(0) || address(registry_) == address(0) || address(token_) == address(0)) {
             revert ZeroAddress();
         }
-        if (missedVerdictSlashBps_ > BPS) revert InvalidConfig();
-        escrow = escrow_;
-        registry = registry_;
-        token = token_;
-        missedVerdictSlashBps = missedVerdictSlashBps_;
+        if (address(escrow_) == ESCROW_V1_0) revert UnsupportedEscrow();
+        if (
+            maxAmountPerPayment_ == 0 || c.evalWindow == 0 || c.challengeWindow == 0 || c.rulingWindow == 0
+                || c.minMarginSeconds == 0 || c.missedVerdictSlashBps > BPS || c.wrongVerdictSlashBps > BPS
+                || c.materialDiffBps > BPS
+        ) revert InvalidConfig();
+        ESCROW = escrow_;
+        REGISTRY = registry_;
+        ARBITRATOR = arbitrator_;
+        TOKEN = token_;
+        MAX_AMOUNT_PER_PAYMENT = maxAmountPerPayment_;
+        _evalWindow = c.evalWindow;
+        _challengeWindow = c.challengeWindow;
+        _rulingWindow = c.rulingWindow;
+        _minMargin = c.minMarginSeconds;
+        _missedBps = c.missedVerdictSlashBps;
+        _wrongBps = c.wrongVerdictSlashBps;
+        _materialDiffBps = c.materialDiffBps;
+        _minChallengeBond = c.minChallengeBond;
     }
 
-    // ---------------------------------------------------------------------
-    // x402 "custom" operator collect wrappers (permissionless)
-    // ---------------------------------------------------------------------
+    // =====================================================================
+    // x402 "custom" collect wrappers
+    // =====================================================================
 
-    /// @notice Escrow-ABI `authorize`, permissionless as x402 "custom" requires. Forwards unchanged.
-    ///         The client's ERC-3009/Permit2 signature in `collectorData` is the only authorization.
+    /// @notice Permissionless (x402 "custom"). Checks, forwards to the escrow unchanged, records the payment.
     function authorize(
-        IAuthCaptureEscrow.PaymentInfo calldata paymentInfo,
+        IAuthCaptureEscrow.PaymentInfo calldata info,
         uint256 amount,
         address tokenCollector,
         bytes calldata collectorData
     ) external nonReentrant {
-        _checkPaymentInfo(paymentInfo);
-        escrow.authorize(paymentInfo, amount, tokenCollector, collectorData);
+        if (info.operator != address(this)) revert WrongOperator();
+        if (info.token != address(TOKEN)) revert TokenNotAllowed();
+        if (amount > MAX_AMOUNT_PER_PAYMENT) revert AmountTooHigh();
+        if (info.minFeeBps != 0 || info.maxFeeBps != 0 || info.feeReceiver != address(0)) revert FeeNotZero();
+        if (info.refundExpiry != info.authorizationExpiry) revert RefundExpiryMismatch();
+        // Earliest possible fit: bind at now with the floor evalWindow. bindTerms re-checks with the real terms.
+        if (uint256(block.timestamp) + _lifecycleSpan(_evalWindow) > info.authorizationExpiry) {
+            revert DeadlineTooShort();
+        }
+
+        ESCROW.authorize(info, amount, tokenCollector, collectorData);
+
+        bytes32 key = ESCROW.getHash(info);
+        Payment storage p = _payments[key];
+        p.state = State.Authorized;
+        p.amount = amount;
+        _infos[key] = info;
+        emit PaymentAuthorized(key, info.payer, info.receiver, amount);
     }
 
-    /// @notice Escrow-ABI `charge` is exposed but always reverts: a charge pays the receiver immediately,
-    ///         so there is nothing left to judge. Routes using this operator must publish paymentFlow "escrow".
+    /// @notice Exposed as x402 "custom" requires; always reverts (AgentKoin needs a hold).
     function charge(IAuthCaptureEscrow.PaymentInfo calldata, uint256, address, bytes calldata, uint256, address)
         external
         pure
@@ -159,186 +242,285 @@ contract AgentKoinAuthCaptureArbiter is ReentrancyGuard {
         revert ChargeNotSupported();
     }
 
-    // ---------------------------------------------------------------------
-    // evaluator
-    // ---------------------------------------------------------------------
+    // =====================================================================
+    // binding and lifecycle
+    // =====================================================================
 
-    /// @notice Named evaluator accepts the job. Verifies the salt commitment, the hold, and the deadlines,
-    ///         then locks exposure in the registry.
-    function accept(IAuthCaptureEscrow.PaymentInfo calldata paymentInfo, Terms calldata terms) external nonReentrant {
+    /// @notice Binding mode 1. Called by the named evaluator (its acceptance). Recomputes the salt from
+    ///         (termsHash, saltNonce); the buyer's ERC-3009/Permit2 signature commits to that salt.
+    function bindTerms(IAuthCaptureEscrow.PaymentInfo calldata info, Terms calldata terms, uint256 saltNonce)
+        external
+        nonReentrant
+    {
+        (bytes32 key, Payment storage p) = _load(info, State.Authorized);
+        bytes32 th = termsHash(terms);
+        if (info.salt != termsSalt(th, saltNonce)) revert SaltMismatch();
         if (msg.sender != terms.evaluator) revert Unauthorized();
-        _checkTerms(paymentInfo, terms);
-        bytes32 h = escrow.getHash(paymentInfo);
-        Case storage c = _cases[h];
-        if (c.state != State.None) revert WrongState(c.state);
-        if (block.timestamp > terms.acceptDeadline) revert AcceptWindowClosed();
-        (, uint120 capturable, uint120 refundable) = escrow.paymentState(h);
-        if (capturable == 0 || refundable != 0) revert NotAuthorized(h);
+        if (terms.evaluator == info.payer || terms.evaluator == info.receiver) revert EvaluatorConflict();
+        if (!REGISTRY.isActive(terms.evaluator)) revert EvaluatorInactive();
+        if (
+            terms.evalWindow < _evalWindow || terms.scheduleHash == bytes32(0)
+                || !PayoutScheduleLib.scheduleValid(terms.criteriaHash, terms.requiredTotal, terms.bpsTable)
+        ) revert InvalidTerms();
+        if (block.timestamp > terms.submitBy) revert SubmitWindowClosed();
+        if (uint256(terms.submitBy) + _lifecycleSpan(terms.evalWindow) > info.authorizationExpiry) {
+            revert DeadlineTooShort();
+        }
 
-        c.state = State.Active;
-        c.evaluator = terms.evaluator;
-        c.requiredTotal = terms.requiredTotal;
-        c.verdictDeadline = terms.verdictDeadline;
-        c.criteriaHash = terms.criteriaHash;
-        c.exposure = capturable;
-        c.slashBase = registry.minStake();
-        registry.lockExposure(terms.evaluator, uint256(h), capturable);
-        emit Accepted(h, terms.evaluator, terms.criteriaHash, terms.requiredTotal, terms.verdictDeadline, capturable);
+        p.state = State.Bound;
+        p.bindingMode = BINDING_MODE_COMMITTED;
+        p.termsHash = th;
+        p.evaluator = terms.evaluator;
+        p.requiredTotal = terms.requiredTotal;
+        p.bpsTable = terms.bpsTable;
+        p.submitBy = terms.submitBy;
+        p.evalWindow = terms.evalWindow;
+        p.slashBase = REGISTRY.minStake();
+        REGISTRY.lockExposure(terms.evaluator, uint256(key), p.amount);
+        emit TermsBound(key, th, BINDING_MODE_COMMITTED, terms.evaluator);
     }
 
-    /// @notice AD-014-style criteria verdict. Pass iff every required criterion is exactly `pass`
-    ///         (requiredPass == requiredTotal) => full capture; otherwise full void. `error` and
-    ///         `not-evaluated` never set a mask bit, so they count as not-pass.
-    function verdict(
-        IAuthCaptureEscrow.PaymentInfo calldata paymentInfo,
+    function submit(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 deliverableHash) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Bound);
+        if (msg.sender != info.receiver) revert Unauthorized();
+        if (block.timestamp > p.submitBy) revert SubmitWindowClosed();
+        if (deliverableHash == bytes32(0)) revert ZeroHash();
+        p.state = State.Submitted;
+        p.submittedAt = uint48(block.timestamp);
+        p.deliverableHash = deliverableHash;
+        emit Submitted(key, deliverableHash);
+    }
+
+    /// @notice Same checks as JobEscrow v0.6 `verdictScheduled` (AD-014 + #2887 amendments).
+    function verdictScheduled(
+        IAuthCaptureEscrow.PaymentInfo calldata info,
         uint16 passMask,
         uint8 requiredTotal,
         uint8 requiredPass,
         bytes32 reasonHash
     ) external nonReentrant {
-        (bytes32 h, Case storage c) = _activeCaseForEvaluator(paymentInfo, reasonHash);
-        if (requiredTotal != c.requiredTotal) revert RequiredTotalMismatch();
+        (bytes32 key, Payment storage p) = _load(info, State.Submitted);
+        if (msg.sender != p.evaluator) revert Unauthorized();
+        if (block.timestamp > uint256(p.submittedAt) + p.evalWindow) revert EvalWindowClosed();
+        if (reasonHash == bytes32(0)) revert ZeroHash();
+        if (requiredTotal != p.requiredTotal) revert RequiredTotalMismatch();
         if (uint256(passMask) >> requiredTotal != 0) revert InvalidPassMask();
         uint8 passCount = PayoutScheduleLib.requiredPassFromMask(passMask, requiredTotal);
         if (requiredPass != passCount) revert RequiredPassMismatch();
-        emit CriteriaVerdict(h, passMask, requiredTotal, passCount);
-        _execute(paymentInfo, h, c, passCount == requiredTotal ? BPS : 0, reasonHash);
+
+        uint16 bps = PayoutScheduleLib.entryAt(p.bpsTable, passCount);
+        p.state = State.Verdict;
+        p.passMask = passMask;
+        p.payoutBps = bps;
+        p.reasonHash = reasonHash;
+        p.verdictAt = uint48(block.timestamp);
+        emit Verdict(key, msg.sender, passMask, bps, reasonHash);
     }
 
-    /// @notice Basis-point verdict: capture `capturable * payoutBps / 10000`, void the rest.
-    function verdictPayout(IAuthCaptureEscrow.PaymentInfo calldata paymentInfo, uint16 payoutBps, bytes32 reasonHash)
-        external
-        nonReentrant
-    {
-        if (payoutBps > BPS) revert InvalidPayout();
-        (bytes32 h, Case storage c) = _activeCaseForEvaluator(paymentInfo, reasonHash);
-        _execute(paymentInfo, h, c, payoutBps, reasonHash);
+    /// @notice Payer or receiver, within challengeWindow, when an arbitrator is configured. Pulls
+    ///         minChallengeBond + the arbitrator's quoted cost from the challenger (held here until ruling).
+    function challenge(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 reasonHash) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Verdict);
+        if (address(ARBITRATOR) == address(0)) revert NoArbitrator();
+        if (msg.sender != info.payer && msg.sender != info.receiver) revert Unauthorized();
+        if (block.timestamp > uint256(p.verdictAt) + _challengeWindow) revert ChallengeWindowClosed();
+        uint256 fee = ARBITRATOR.arbitrationCost(uint256(key), p.amount);
+        p.state = State.Challenged;
+        p.disputedAt = uint48(block.timestamp);
+        Dispute storage d = _disputes[key];
+        d.challenger = msg.sender;
+        d.bond = _minChallengeBond;
+        d.arbFee = fee;
+        TOKEN.safeTransferFrom(msg.sender, address(this), _minChallengeBond + fee);
+        d.disputeId = ARBITRATOR.requestRuling(uint256(key), msg.sender, p.payoutBps, reasonHash);
+        emit Challenged(key, msg.sender, _minChallengeBond, fee, d.disputeId, reasonHash);
     }
 
-    // ---------------------------------------------------------------------
-    // permissionless liveness paths
-    // ---------------------------------------------------------------------
+    /// @inheritdoc IArbitrable
+    /// @dev `jobId` is the paymentKey (uint256 of the escrow paymentInfoHash). Ruling must be a table entry.
+    function rule(uint256 jobId, uint16 payoutBps) external nonReentrant {
+        bytes32 key = bytes32(jobId);
+        Payment storage p = _payments[key];
+        if (p.state != State.Challenged) revert WrongState(p.state);
+        if (msg.sender != address(ARBITRATOR)) revert Unauthorized();
+        if (block.timestamp > uint256(p.disputedAt) + _rulingWindow) revert RulingWindowClosed();
+        if (!PayoutScheduleLib.tableContains(p.bpsTable, p.requiredTotal, payoutBps)) revert InvalidPayout();
 
-    /// @notice Anyone, after verdictDeadline with no verdict: slash the evaluator, void any hold to the payer.
-    function timeout(IAuthCaptureEscrow.PaymentInfo calldata paymentInfo) external nonReentrant {
-        bytes32 h = escrow.getHash(paymentInfo);
-        Case storage c = _cases[h];
-        if (c.state != State.Active) revert WrongState(c.state);
-        if (block.timestamp <= c.verdictDeadline) revert VerdictWindowOpen();
-        c.state = State.TimedOut;
+        p.state = State.Finalized; // effects before any external call (set again in _settle)
+        Dispute storage d = _disputes[key];
+        uint16 verdictBps = p.payoutBps;
+        uint256 diff = payoutBps > verdictBps ? payoutBps - verdictBps : verdictBps - payoutBps;
+        bool overturned = diff > _materialDiffBps;
+        p.payoutBps = payoutBps;
+        emit Ruled(key, verdictBps, payoutBps, overturned);
 
-        uint256 slashed = registry.slash(
-            c.evaluator,
-            uint256(h),
-            (c.slashBase * missedVerdictSlashBps) / BPS,
-            paymentInfo.receiver,
-            SLASH_MISSED_VERDICT
+        if (overturned) {
+            // JobEscrow v0.6: loser (evaluator) reimburses the arbitration cost from stake; slash 2; bond back.
+            if (d.arbFee > 0) REGISTRY.reimburse(p.evaluator, jobId, d.arbFee, d.challenger);
+            uint256 slashed = REGISTRY.slash(
+                p.evaluator, jobId, (p.slashBase * _wrongBps) / BPS, d.challenger, SLASH_OVERTURNED_VERDICT
+            );
+            emit Slashed(key, p.evaluator, SLASH_OVERTURNED_VERDICT, slashed);
+            TOKEN.safeTransfer(d.challenger, d.bond);
+        } else {
+            // Failed challenge: the bond compensates the evaluator (no treasury exists in this contract).
+            TOKEN.safeTransfer(p.evaluator, d.bond);
+        }
+        if (d.arbFee > 0) TOKEN.safeTransfer(address(ARBITRATOR), d.arbFee);
+        _settle(key, p);
+    }
+
+    /// @notice Anyone, if the arbitrator did not rule within rulingWindow: settle per the verdict and
+    ///         return bond + held arbitration cost to the challenger.
+    function resolveStaleDispute(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Challenged);
+        if (block.timestamp <= uint256(p.disputedAt) + _rulingWindow) revert RulingWindowOpen();
+        p.state = State.Finalized; // effects before any external call (set again in _settle)
+        Dispute storage d = _disputes[key];
+        emit DisputeTimedOut(key);
+        TOKEN.safeTransfer(d.challenger, d.bond + d.arbFee);
+        _settle(key, p);
+    }
+
+    /// @notice Anyone, after challengeWindow with no challenge: capture the bps share, void the rest.
+    function finalize(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Verdict);
+        if (block.timestamp <= uint256(p.verdictAt) + _challengeWindow) revert ChallengeWindowOpen();
+        _settle(key, p);
+    }
+
+    /// @notice Anyone, when no verdict arrived within evalWindow: slash (reason 1, harmed = receiver, as
+    ///         JobEscrow v0.6) and void the full hold to the payer.
+    function timeoutRelease(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Submitted);
+        if (block.timestamp <= uint256(p.submittedAt) + p.evalWindow) revert EvalWindowOpen();
+        p.state = State.Voided;
+        uint256 slashed = REGISTRY.slash(
+            p.evaluator, uint256(key), (p.slashBase * _missedBps) / BPS, info.receiver, SLASH_MISSED_VERDICT
         );
-        registry.releaseExposure(c.evaluator, uint256(h), c.exposure);
-
-        (, uint120 capturable,) = escrow.paymentState(h);
-        if (capturable > 0) escrow.void(paymentInfo); // 0 if the payer already reclaimed after authorizationExpiry
-        emit TimedOut(h, c.evaluator, slashed, capturable);
+        emit Slashed(key, p.evaluator, SLASH_MISSED_VERDICT, slashed);
+        emit TimedOut(key, slashed);
+        REGISTRY.releaseExposure(p.evaluator, uint256(key), p.amount);
+        _voidHeld(key, info, VOID_MISSED_VERDICT);
     }
 
-    /// @notice Anyone, after acceptDeadline when the evaluator never accepted: void the hold. No slash.
-    function voidUnaccepted(IAuthCaptureEscrow.PaymentInfo calldata paymentInfo, Terms calldata terms)
+    /// @notice Anyone, after terms.submitBy when the evaluator never bound the terms. Terms + saltNonce
+    ///         must reproduce the salt (so submitBy is the buyer-signed one). No slash.
+    function voidUnbound(IAuthCaptureEscrow.PaymentInfo calldata info, Terms calldata terms, uint256 saltNonce)
         external
         nonReentrant
     {
-        _checkTerms(paymentInfo, terms);
-        bytes32 h = escrow.getHash(paymentInfo);
-        Case storage c = _cases[h];
-        if (c.state != State.None) revert WrongState(c.state);
-        if (block.timestamp <= terms.acceptDeadline) revert AcceptWindowOpen();
-        (, uint120 capturable,) = escrow.paymentState(h);
-        if (capturable == 0) revert NotAuthorized(h);
-        c.state = State.Unaccepted;
-        escrow.void(paymentInfo);
-        emit UnacceptedVoided(h, capturable);
+        (bytes32 key, Payment storage p) = _load(info, State.Authorized);
+        if (info.salt != termsSalt(termsHash(terms), saltNonce)) revert SaltMismatch();
+        if (block.timestamp <= terms.submitBy) revert SubmitWindowOpen();
+        p.state = State.Voided;
+        _voidHeld(key, info, VOID_UNBOUND);
     }
 
-    // ---------------------------------------------------------------------
+    /// @notice Anyone, after submitBy when bound but the receiver never submitted. No slash.
+    function voidNoSubmit(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
+        (bytes32 key, Payment storage p) = _load(info, State.Bound);
+        if (block.timestamp <= p.submitBy) revert SubmitWindowOpen();
+        p.state = State.Voided;
+        REGISTRY.releaseExposure(p.evaluator, uint256(key), p.amount);
+        _voidHeld(key, info, VOID_NO_SUBMIT);
+    }
+
+    // =====================================================================
     // views
-    // ---------------------------------------------------------------------
+    // =====================================================================
 
-    function getCase(bytes32 paymentInfoHash) external view returns (Case memory) {
-        return _cases[paymentInfoHash];
-    }
-
-    /// @notice The `PaymentInfo.salt` a client must use to bind `terms` to a payment.
-    function termsSalt(Terms calldata terms) public pure returns (uint256) {
-        return uint256(
-            keccak256(
-                abi.encode(
-                    TERMS_TYPEHASH,
-                    terms.evaluator,
-                    terms.criteriaHash,
-                    terms.requiredTotal,
-                    terms.acceptDeadline,
-                    terms.verdictDeadline,
-                    terms.saltNonce
-                )
+    function termsHash(Terms calldata t) public pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                TERMS_TYPEHASH,
+                t.evaluator,
+                t.criteriaHash,
+                t.scheduleHash,
+                t.requiredTotal,
+                t.bpsTable,
+                t.submitBy,
+                t.evalWindow
             )
         );
     }
 
-    // ---------------------------------------------------------------------
+    function termsSalt(bytes32 termsHash_, uint256 saltNonce) public pure returns (uint256) {
+        return uint256(keccak256(abi.encode(AGK_SALT_TYPEHASH, termsHash_, saltNonce)));
+    }
+
+    function config() external view returns (Config memory) {
+        return Config(
+            _evalWindow,
+            _challengeWindow,
+            _rulingWindow,
+            _minMargin,
+            _missedBps,
+            _wrongBps,
+            _materialDiffBps,
+            _minChallengeBond
+        );
+    }
+
+    /// @notice Seconds that must fit between submitBy and authorizationExpiry for a given evalWindow.
+    function lifecycleSpan(uint32 evalWindow) external view returns (uint256) {
+        return _lifecycleSpan(evalWindow);
+    }
+
+    function getPayment(bytes32 key) external view returns (Payment memory) {
+        return _payments[key];
+    }
+
+    function getPaymentInfo(bytes32 key) external view returns (IAuthCaptureEscrow.PaymentInfo memory) {
+        return _infos[key];
+    }
+
+    function getDispute(bytes32 key) external view returns (Dispute memory) {
+        return _disputes[key];
+    }
+
+    // =====================================================================
     // internal
-    // ---------------------------------------------------------------------
+    // =====================================================================
 
-    function _checkPaymentInfo(IAuthCaptureEscrow.PaymentInfo calldata p) internal view {
-        if (p.operator != address(this)) revert WrongOperator(p.operator);
-        if (p.token != token) revert WrongToken(p.token);
-        // x402 EVM binding (Fee system): a zero feeReceiver must come with minFeeBps == maxFeeBps == 0.
-        if (p.feeReceiver == address(0) && (p.minFeeBps != 0 || p.maxFeeBps != 0)) revert FeeReceiverRequired();
+    function _lifecycleSpan(uint32 evalWindow) internal view returns (uint256) {
+        return uint256(evalWindow) + _challengeWindow + _rulingWindow + _minMargin;
     }
 
-    function _checkTerms(IAuthCaptureEscrow.PaymentInfo calldata p, Terms calldata t) internal view {
-        _checkPaymentInfo(p);
-        if (p.salt != termsSalt(t)) revert TermsMismatch();
-        if (t.evaluator == address(0)) revert InvalidTerms();
-        if (t.requiredTotal < PayoutScheduleLib.MIN_REQUIRED || t.requiredTotal > PayoutScheduleLib.MAX_REQUIRED) {
-            revert InvalidTerms();
-        }
-        // capture needs block.timestamp < authorizationExpiry, and a verdict is allowed up to verdictDeadline.
-        if (t.acceptDeadline > t.verdictDeadline || t.verdictDeadline >= p.authorizationExpiry) revert InvalidTerms();
-    }
-
-    function _activeCaseForEvaluator(IAuthCaptureEscrow.PaymentInfo calldata paymentInfo, bytes32 reasonHash)
+    function _load(IAuthCaptureEscrow.PaymentInfo calldata info, State expected)
         internal
         view
-        returns (bytes32 h, Case storage c)
+        returns (bytes32 key, Payment storage p)
     {
-        h = escrow.getHash(paymentInfo);
-        c = _cases[h];
-        if (c.state != State.Active) revert WrongState(c.state);
-        if (msg.sender != c.evaluator) revert Unauthorized();
-        if (block.timestamp > c.verdictDeadline) revert VerdictWindowClosed();
-        if (reasonHash == bytes32(0)) revert ZeroHash();
+        key = ESCROW.getHash(info);
+        p = _payments[key];
+        if (p.state != expected) revert WrongState(p.state);
     }
 
-    function _execute(
-        IAuthCaptureEscrow.PaymentInfo calldata paymentInfo,
-        bytes32 h,
-        Case storage c,
-        uint16 payoutBps,
-        bytes32 reasonHash
-    ) internal {
-        c.state = State.Settled;
-        c.payoutBps = payoutBps;
-        c.reasonHash = reasonHash;
-        registry.releaseExposure(c.evaluator, uint256(h), c.exposure);
-
-        (, uint120 capturable,) = escrow.paymentState(h);
-        uint256 captureAmt = (uint256(capturable) * payoutBps) / BPS;
-        uint256 fee;
-        if (captureAmt > 0) {
-            fee = (captureAmt * paymentInfo.minFeeBps) / BPS; // payer-signed minimum; AgentKoin takes 0
-            escrow.capture(paymentInfo, captureAmt, fee, paymentInfo.feeReceiver);
+    /// @dev Final settlement from the stored PaymentInfo. Before authorizationExpiry: capture
+    ///      held * payoutBps / 10000 (fee 0, feeReceiver 0) then void the remainder. At/after expiry the
+    ///      escrow refuses capture, so everything still held is voided to the payer (same result as reclaim)
+    ///      and exposure is released, so the evaluator and any challenger are never stuck.
+    function _settle(bytes32 key, Payment storage p) internal {
+        p.state = State.Finalized;
+        REGISTRY.releaseExposure(p.evaluator, uint256(key), p.amount);
+        IAuthCaptureEscrow.PaymentInfo memory info = _infos[key];
+        (, uint120 held,) = ESCROW.paymentState(key);
+        uint256 toReceiver = 0;
+        if (block.timestamp < info.authorizationExpiry) {
+            toReceiver = (uint256(held) * p.payoutBps) / BPS;
+            if (toReceiver > 0) ESCROW.capture(info, toReceiver, 0, address(0));
+        } else if (held > 0) {
+            emit Voided(key, VOID_AUTH_EXPIRED, held);
         }
-        uint256 voided = uint256(capturable) - captureAmt;
-        if (voided > 0) escrow.void(paymentInfo);
-        emit VerdictExecuted(h, c.evaluator, payoutBps, captureAmt, fee, voided, reasonHash);
+        uint256 toPayer = uint256(held) - toReceiver;
+        if (toPayer > 0) ESCROW.void(info);
+        emit Finalized(key, toReceiver, toPayer);
+    }
+
+    function _voidHeld(bytes32 key, IAuthCaptureEscrow.PaymentInfo calldata info, uint8 reason) internal {
+        (, uint120 held,) = ESCROW.paymentState(key);
+        if (held > 0) ESCROW.void(info); // 0 if the payer already reclaimed after authorizationExpiry
+        emit Voided(key, reason, held);
     }
 }
