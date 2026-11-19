@@ -17,6 +17,7 @@ import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
+import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { wantsHtml, landingHtml, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -255,6 +256,11 @@ export function createApp(opts = {}) {
     optOut: URL_("/v1/optout"),
     notarize: URL_("/v1/notarize"),
     evaluators: URL_("/v1/evaluators"),
+    evaluatorProfile: URL_("/v1/evaluators/profile"),
+    evaluatorCanary: URL_("/v1/evaluators/canary"),
+    evaluatorOnboarding: URL_("/v1/evaluators/onboarding"),
+    evaluatorDocs: URL_("/EVALUATORS.md"),
+    judgeKit: URL_("/EVALUATORS.md#3-run-the-judge-kit-watcher"),
     notarizeExample: URL_("/v1/notarize/example"),
     notarizeSchema: URL_("/v1/notarize/schema.json"),
     faucets: URL_("/v1/faucets"),
@@ -381,6 +387,7 @@ export function createApp(opts = {}) {
   // ---- AD-011 Fix 1: evaluator listing (buyer's choice per job) ----
   let evList = null;
   const stakers = new Set();
+  const stakeEvents = new Map(); // evaluator -> latest Staked { tx, block, timestamp, count }
   let stakerCursor = null;
   let evIndexAt = 0;
   // Track record = counts over JobEscrow.getJob(1..jobCount) (eth_call per job; terminal jobs cached), no log scans.
@@ -405,6 +412,7 @@ export function createApp(opts = {}) {
         if (head >= from) {
           const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
           for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
+          foldStakeEvents(stakeEvents, logs.filter((l) => l.args?.evaluator).map((l) => ({ evaluator: l.args.evaluator, txHash: l.transactionHash, blockNumber: l.blockNumber })));
           stakerCursor = head + 1n;
         }
       } catch {}
@@ -445,6 +453,52 @@ export function createApp(opts = {}) {
     const c = contracts();
     return { registry: c.registry.address, selected: ev ?? defaultEvaluator(), default: defaultEvaluator(), selection: SELECTION_TEXT, url: links.evaluators, list: await evaluatorList().catch(() => []) };
   }
+  // ---- Evaluator onboarding v1 (daily spec 2026-11-19): complete listing, signed profiles, queue-only canary ----
+  const profiles = new ProfileStore(path.join(cfg.stateDir, "evaluator-profiles.json"));
+  const canaryQueue = new CanaryQueue(path.join(cfg.stateDir, "canary-queue.jsonl"));
+  const registryReader = opts.registryReader ?? {
+    minStake: () => read(contracts().registry, "minStake", []),
+    snapshot: (a) => evaluatorSnapshot(contracts(), a),
+    stakeEvents: async () => {
+      if (!evIndexReady) await refreshEvaluatorIndex().catch(() => {});
+      for (const e of stakeEvents.values()) {
+        if (e.timestamp != null) continue;
+        try {
+          e.timestamp = Number((await publicClient.getBlock({ blockNumber: BigInt(e.block) })).timestamp);
+        } catch {}
+      }
+      return stakeEvents;
+    },
+  };
+  let fullCache = null;
+  async function evaluatorFullData() {
+    if (fullCache && Date.now() - fullCache.at < 60_000) return fullCache;
+    const [minStake, events] = await Promise.all([registryReader.minStake(), registryReader.stakeEvents()]);
+    let provider = null;
+    try {
+      provider = wallets().provider.account.address;
+    } catch {}
+    const cands = evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...events.keys()] }).filter((k) => k.address !== provider);
+    const snaps = new Map(await Promise.all(cands.map(async (k) => [k.address, await registryReader.snapshot(k.address)])));
+    fullCache = { at: Date.now(), minStake: String(minStake), events, cands, snaps };
+    return fullCache;
+  }
+  async function evaluatorFullList() {
+    const d = await evaluatorFullData();
+    const c = contracts();
+    // profiles are attached at render time, so a new profile shows without waiting for the 60 s snapshot cache
+    const rows = d.cands.map((k) => fullRow({ candidate: k, snapshot: d.snaps.get(k.address), minStake: d.minStake, stakeEvent: d.events.get(k.address), profile: profiles.get(k.address), links, registry: c.registry.address, token: c.usdc.address }));
+    const statusCounts = { active: 0, below_min_stake: 0, unstaked: 0 };
+    for (const r of rows) statusCounts[r.status]++;
+    return { minStake: d.minStake, statusCounts, all: rows };
+  }
+  async function evaluatorStatus(address) {
+    const [minStake, events, snapshot] = await Promise.all([registryReader.minStake(), registryReader.stakeEvents(), registryReader.snapshot(address)]);
+    const st = stakeStatus(snapshot, minStake);
+    return { everStaked: events.has(getAddress(address)), stake: String(snapshot.stake), minStake: String(minStake), ...st };
+  }
+  const onboardingDeps = () => ({ chainId: CHAIN_ID, registry: contracts().registry.address, now: opts.now ?? (() => Math.floor(Date.now() / 1000)), status: evaluatorStatus, profiles, queue: canaryQueue });
+  const onboarding = async () => onboardingBlock({ links, registry: contracts().registry.address, token: contracts().usdc.address, minStake: String(await registryReader.minStake().catch(() => "unknown")), chainId: CHAIN_ID });
   /** Buyer's evaluator choice: null = default. Rejects addresses that are not active registry evaluators. */
   async function resolveEvaluator(raw) {
     if (raw == null || raw === "") return { ev: null };
@@ -922,13 +976,22 @@ export function createApp(opts = {}) {
 - Source repository: ${links.repository}
 - Do-not-contact and index delisting: POST ${links.optOut} {"match": "<host | URL | service id | erc8004:84532:<agentId> | payTo address>"}
 
+## Become an evaluator (judge)
+- Steps (JSON): GET ${links.evaluatorOnboarding}; guide: ${links.evaluatorDocs}
+- 1 stake: USDC.approve(${contracts().registry.address}, minStake) then EvaluatorRegistry.stake(minStake) at ${contracts().registry.address}; minStake = registry.minStake()
+- 2 profile: POST ${links.evaluatorProfile} {"type":"agentkoin-evaluator-profile/v1","chainId":${CHAIN_ID},"registry","address","name","url?","contact?","verdictEndpoint?","criteriaKinds?","issuedAt":<unix s>,"signature"}; signature = EIP-191 over raw keccak256(JCS(body without signature)); issuedAt within 600 s; status active or below_min_stake
+- 3 watcher: judge-kit src/watch.ts --evaluator <address> (evalWindow deadlines, stake health)
+- 4 canary: POST ${links.evaluatorCanary} {"type":"agentkoin-canary-request/v1","chainId":${CHAIN_ID},"registry","address","issuedAt","signature"}; status active; response result=queued; the 0.1 test-USDC job is created by an operator batch run
+- Status per staker: GET ${links.evaluators} field all[] (active | below_min_stake | unstaked; below_min_stake rows carry topUp.calls)
+- Missed verdict: timeoutRelease slashes the assigned evaluator; stake below minStake sets isActive=false until topped up
+
 ## Service index and router
 - Search: GET ${links.services}?q=&protocol=&maxPrice=&minScore=&claimed=&network=&cursor= (A2A, MCP, x402, ERC-8004; maxPrice in USDC base units)
 - One listing: GET ${links.services}/{id}; submit a public metadata URL: POST ${links.services} {"url": "https://..."}
 - Claim: POST ${links.services}/{id}/claim, then /claim/verify with an EIP-712 signature from a payTo address or the ERC-8004 owner
 - Route: POST ${links.route} {"task": "...", "budget": "<USDC base units>", "constraints": {}}
 - Orders: POST ${links.orders} {"serviceId", "skillId", "mode": "direct" | "escrow", "buyer"}; receipt: POST ${links.orders}/{id}/receipt
-- Evaluators: GET ${links.evaluators} (active EvaluatorRegistry evaluators; choose per job with ?evaluator=<address> on ${links.notarize}; default = reference evaluator operated by STOS Technologies, testnet demo)
+- Evaluators: GET ${links.evaluators} (list = active EvaluatorRegistry evaluators; choose per job with ?evaluator=<address> on ${links.notarize}; default = reference evaluator operated by STOS Technologies, testnet demo; all = every staker with status active | below_min_stake | unstaked, shortfall, topUp calls, profile)
 - Self-submit: the relayer only pays gas; a payer may call routeFactory.settle itself and send {jobId, txHash} under agentcoin-escrow (QUICKSTART 4.3a)
 - Scores: GET ${URL_("/v1/reputation/{id}")} (EIP-191 signed; orders originated by this service are excluded)
 - Dump: GET ${links.index}
@@ -1013,7 +1076,10 @@ export function createApp(opts = {}) {
       "/v1/orders": { post: { summary: "place an order (direct: seller's x402 requirements; escrow: unsigned approve + createAndFundFor)", requestBody: { content: { "application/json": { schema: { type: "object", required: ["serviceId"], properties: { serviceId: { type: "string" }, skillId: { type: "string" }, mode: { type: "string", enum: ["direct", "escrow"] }, buyer: { type: "string" } } } } } }, responses: { 201: { description: "created" }, 422: { description: "not orderable on eip155:84532" } } } },
       "/v1/orders/{id}": { get: { summary: "order status", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/orders/{id}/receipt": { post: { summary: "record payment tx + deliverable (direct) or jobId (escrow)", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" }, 409: { description: "tx/job already used" }, 422: { description: "job mismatch" } } } },
-      "/v1/evaluators": { get: { summary: "active EvaluatorRegistry evaluators (stake, exposure, labels, exact payTo per evaluator); choose one with ?evaluator=<address> on /v1/notarize", responses: { 200: { description: "ok" } } } },
+      "/v1/evaluators": { get: { summary: "list: active EvaluatorRegistry evaluators (stake, exposure, labels, exact payTo per evaluator), choose one with ?evaluator=<address> on /v1/notarize; all: every staker with status active | below_min_stake | unstaked, stake, minStake, shortfall, stakeTx, stakedAt, profile, topUp, nextSteps", responses: { 200: { description: "ok" } } } },
+      "/v1/evaluators/onboarding": { get: { summary: "become-an-evaluator steps (stake, signed profile, judge-kit watcher, canary request), signing rule, minStake", responses: { 200: { description: "ok" } } } },
+      "/v1/evaluators/profile": { post: { summary: "store a signed evaluator profile (agentkoin-evaluator-profile/v1; EIP-191 over keccak256(JCS(body without signature)); issuedAt within 600 s; signer = address; status active or below_min_stake; overwrite by the same signer with newer issuedAt)", requestBody: { content: { "application/json": { schema: { type: "object", required: ["type", "chainId", "registry", "address", "name", "issuedAt", "signature"], properties: { type: { type: "string", const: "agentkoin-evaluator-profile/v1" }, chainId: { type: "integer" }, registry: { type: "string" }, address: { type: "string" }, name: { type: "string", maxLength: 64 }, url: { type: "string" }, contact: { type: "string", maxLength: 200 }, verdictEndpoint: { type: "string" }, criteriaKinds: { type: "array", items: { type: "string" }, maxItems: 16 }, issuedAt: { type: "integer" }, signature: { type: "string" } } } } } }, responses: { 201: { description: "stored" }, 200: { description: "replaced" }, 400: { description: "invalid" }, 401: { description: "bad signature or stale issuedAt" }, 403: { description: "never staked, unstaked, or different signer" }, 409: { description: "issuedAt not newer than stored" } } } },
+      "/v1/evaluators/canary": { post: { summary: "queue a 0.1 test-USDC canary job request for an active evaluator (agentkoin-canary-request/v1, signed like /v1/evaluators/profile); writes a queue entry only, no transaction", requestBody: { content: { "application/json": { schema: { type: "object", required: ["type", "chainId", "registry", "address", "issuedAt", "signature"] } } } }, responses: { 202: { description: "queued" }, 200: { description: "already_queued" }, 409: { description: "not active" } } } },
       "/v1/evaluators/{address}": { get: { summary: "evaluator track record counts from on-chain escrow and registry events", parameters: [{ name: "address", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/reputation/{id}": { get: { summary: "signed delivery score + evidence", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/.well-known/agentcoin-index.json": { get: { summary: "paged index dump", parameters: [{ name: "cursor", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
@@ -1156,7 +1222,11 @@ export function createApp(opts = {}) {
           const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
           return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
         }
-        if (p === "/v1/evaluators") return json(res, 200, { ...(await evaluatorsBlock()), reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL } });
+        if (p === "/v1/evaluators") {
+          const [block, full, ob] = await Promise.all([evaluatorsBlock(), evaluatorFullList().catch((e) => ({ minStake: null, statusCounts: null, all: null, allError: String(e.shortMessage ?? e.message).slice(0, 200) })), onboarding()]);
+          return json(res, 200, { ...block, reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL }, listSemantics: "list = active evaluators selectable per job; all = every address that staked since the index start block plus labeled evaluators, with status", ...full, onboarding: ob });
+        }
+        if (p === "/v1/evaluators/onboarding") return json(res, 200, await onboarding());
         const evm = p.match(/^\/v1\/evaluators\/(0x[0-9a-fA-F]{40})$/);
         if (evm) {
           const a = getAddress(evm[1]);
@@ -1164,11 +1234,13 @@ export function createApp(opts = {}) {
           return json(res, 200, { evaluator: a, escrow: contracts().escrow.address, registry: contracts().registry.address, snapshot, counts: repCache.get(a) ?? null, source: "JobEscrow.getJob(1..jobCount) read in the background every 10 min (null until indexed or no jobs); event-level evidence: MCP tool get_evaluator_reputation" });
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
+        if (p === "/EVALUATORS.md") return send_(res, 200, fileText("docs/EVALUATORS.md"), "text/markdown; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
         if (p === "/openapi.json") return json(res, 200, await openapi());
         if (p === "/.well-known/agent-card.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
-        if (p === "/.well-known/agentcoin-trust.json" || p === "/.well-known/agentkoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"));
+        // signed artifact body is served unchanged; the onboarding pointer rides in a Link header (RFC 8288)
+        if (p === "/.well-known/agentcoin-trust.json" || p === "/.well-known/agentkoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"), { link: `<${links.evaluatorOnboarding}>; rel="https://agentcoinhq.com/rel/evaluator-onboarding"; type="application/json"` });
         if (p === "/.well-known/agent-registration.json") return rawJson(res, 200, artifact("agent-registration.json"));
         if (p === "/.well-known/agent-registration.json.sig") return rawJson(res, 200, artifact("agent-registration.sig.json"));
         if (p === "/.well-known/mcp/server-card.json") {
@@ -1226,6 +1298,22 @@ export function createApp(opts = {}) {
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
         if (p === "/mcp") return await handleMcp(req, res, body, ref);
+        if (p === "/v1/evaluators/profile" || p === "/v1/evaluators/canary") {
+          if (!admitSubmit(ip)) return json(res, 429, { error: "submission cap per IP per hour reached" });
+          let b;
+          try {
+            b = body ? JSON.parse(body) : {};
+          } catch {
+            return json(res, 400, { error: "body must be JSON" });
+          }
+          const r = await (p === "/v1/evaluators/profile" ? handleProfile : handleCanary)(b, onboardingDeps());
+          stats.inc(p === "/v1/evaluators/profile" ? "evaluatorProfiles" : "canaryRequests");
+          if (!r.ok) {
+            const { ok, status, ...rest } = r;
+            return json(res, status, { ...rest, docs: links.evaluatorDocs });
+          }
+          return json(res, r.status, r.body);
+        }
         if (["/v1/route", "/v1/services", "/v1/orders"].includes(p) || /^\/v1\/(services|orders)\/(svc|ord)_[0-9a-f]{16}\/(claim|claim\/verify|receipt)$/.test(p)) {
           let b;
           try {

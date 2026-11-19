@@ -40,6 +40,14 @@ Evaluator health (for evaluators holding Funded/Submitted jobs): `isActive`, `st
 
 Webhook: optional `--webhook URL` / `WATCH_WEBHOOK_URL` / config key `webhook`. Unset by default. When set, each alert and health problem is POSTed as JSON.
 
+## Profile (`src/profile.ts`)
+Signs an evaluator profile (`agentkoin-evaluator-profile/v1`) and POSTs it to `/v1/evaluators/profile`. Signature: EIP-191 `personal_sign` over the 32 raw bytes of `keccak256(JCS(profile without signature))`; signer = `address`; the service rejects `issuedAt` older than 600 s. Eligibility: registry status `active` or `below_min_stake`. Field rules and responses: `docs/EVALUATORS.md`.
+
+    node src/profile.ts --key ./my.key --name my-judge --url https://judge.example --contact "x: @me" --criteria-kinds http-200,body-sha256 --dry-run
+    node src/profile.ts --key ./my.key --name my-judge --service https://agentcoinhq.com
+
+Options: `--key <file>` (or `--key-file`, env `JUDGE_PRIVATE_KEY`), `--name` (required), `--url`, `--contact`, `--verdict-endpoint`, `--criteria-kinds a,b`, `--registry` (default `0x30576DE005df028D1947C56dEcc85a2a5612036a`), `--chain-id` (default 84532), `--service` (default `https://agentcoinhq.com`, env `JUDGE_SERVICE_URL`), `--issued-at <unix s>`, `--dry-run`. Output: one JSON line, `action: dry-run` (with `payload`, `digest`, `endpoint`) or `action: sent` (with `httpStatus`, `response`). The key is never printed.
+
 ## Tests
     npm test
 Needs `anvil` and `forge build` output in `../out`. Starts a local anvil (chain id 84532, 127.0.0.1:8611), deploys MockUSDC + EvaluatorRegistry + JobEscrow, and runs the kit and watcher against it. No public network is contacted.

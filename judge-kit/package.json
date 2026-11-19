@@ -8,6 +8,7 @@
   "scripts": {
     "judge": "node src/judge.ts",
     "watch": "node src/watch.ts",
+    "profile": "node src/profile.ts",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": { "viem": "^2.57.11" },

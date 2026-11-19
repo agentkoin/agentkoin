@@ -125,7 +125,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     attestations: atts,
     ...VALUE_LABEL,
     endpoints: HOSTED
-      ? { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcpHttp, mcpStdio: URLS.mcp, notarize: URLS.notarize, quickstart: URLS.quickstart, llms: URLS.llms, stats: URLS.stats, repository: "https://github.com/stos-technologies/agentcoin" }
+      ? { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcpHttp, mcpStdio: URLS.mcp, notarize: URLS.notarize, quickstart: URLS.quickstart, llms: URLS.llms, stats: URLS.stats, evaluators: `${URLS.base}/v1/evaluators`, evaluatorOnboarding: `${URLS.base}/v1/evaluators/onboarding`, evaluatorProfile: `${URLS.base}/v1/evaluators/profile`, evaluatorCanary: `${URLS.base}/v1/evaluators/canary`, repository: "https://github.com/stos-technologies/agentcoin" }
       : { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcp },
     limitations: [
       LOCAL ? "local Anvil prototype (chainId 31337); not deployed to any public network" : `${NET.name} (chainId ${CHAIN_ID}) TESTNET deployment only; no mainnet deployment; test USDC has no value`,
