@@ -8,6 +8,8 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IEvaluatorRegistry} from "./interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator, IArbitrable} from "./interfaces/IArbitrator.sol";
 import {IERC8183} from "./interfaces/IERC8183.sol";
+import {IACPHook, ACPSelectors} from "./interfaces/IACPHook.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
 /// @title ERC8183EvaluatorAdapter
 /// @notice A contract an external ERC-8183 kernel can name as `evaluator`. A staked evaluator from
@@ -27,7 +29,13 @@ import {IERC8183} from "./interfaces/IERC8183.sol";
 ///      the job moves to ExpiryRefused, exposure is released without a slash, ExpiryRisk is emitted
 ///      and the kernel job is left to the kernel's own refund path (claimRefund after expiredAt).
 ///      A kernel call that still fails (e.g. a non-conforming kernel) ends in KernelCallFailed.
-contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
+///
+///      ACP v2 / ERC-8183 hooked kernels (docs/ERC8183-ACPV2.md): the adapter can ALSO be named as the
+///      job `hook`. Then the kernel's afterAction(submit) starts the eval window at the real submission
+///      time without anyone calling noteSubmission (keeper-free). The hook never reverts (a reverting
+///      hook would block the provider's submit, spec "Hook security"), only acts for assignments keyed
+///      by (msg.sender kernel, jobId), and ignores every other selector. Using it is optional.
+contract ERC8183EvaluatorAdapter is IArbitrable, IACPHook, IERC165, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     uint16 public constant BPS = 10_000;
@@ -113,6 +121,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint256 budget,
         uint32 configVersion
     );
+    /// @dev informational: the kernel job's `hook` at assign time (address(this) = hook-driven submission)
+    event KernelHookObserved(uint256 indexed id, address indexed hook, bool hookIsAdapter);
     event AssignmentWithdrawn(uint256 indexed id);
     event AssignmentAccepted(uint256 indexed id, address indexed evaluator, uint256 slashBase);
     event SubmissionNoted(uint256 indexed id, uint64 submittedAt);
@@ -253,6 +263,7 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         j.budget = kj.budget;
         assignmentOf[key] = id;
         emit Assigned(id, kernel, kernelJobId, kj.client, kj.provider, evaluator, kj.budget, j.configVersion);
+        emit KernelHookObserved(id, kj.hook, kj.hook == address(this));
     }
 
     /// @notice Client withdraws an assignment the evaluator has not accepted (so another can be named).
@@ -296,6 +307,35 @@ contract ERC8183EvaluatorAdapter is IArbitrable, Ownable2Step, ReentrancyGuard {
         IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
         if (kj.status != IERC8183.JobStatus.Submitted) revert NotSubmitted();
         _noteSubmission(id, j, kj.expiredAt);
+    }
+
+    // ---------------- ERC-8183 hook (IACPHook) ----------------
+
+    /// @inheritdoc IACPHook
+    function beforeAction(uint256, bytes4, bytes calldata) external pure {}
+
+    /// @inheritdoc IACPHook
+    /// @dev Only `submit` matters. Never reverts. `data` is not decoded (the EIP table and the reference
+    ///      code encode it differently: the code prepends msg.sender).
+    function afterAction(uint256 kernelJobId, bytes4 selector, bytes calldata) external {
+        if (selector != ACPSelectors.SUBMIT) return;
+        uint256 id = assignmentOf[keccak256(abi.encode(msg.sender, kernelJobId))];
+        if (id == 0) return;
+        try this.hookNoteSubmission(id) {} catch {}
+    }
+
+    /// @dev self-call only; lets afterAction swallow any failure (e.g. registry revert)
+    function hookNoteSubmission(uint256 id) external nonReentrant {
+        if (msg.sender != address(this)) revert Unauthorized();
+        AdapterJob storage j = _job(id);
+        if (j.state != State.Active || j.submittedAt != 0) return;
+        IERC8183.Job memory kj = IERC8183(j.kernel).getJob(j.kernelJobId);
+        if (kj.status != IERC8183.JobStatus.Submitted) return;
+        _noteSubmission(id, j, kj.expiredAt);
+    }
+
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == type(IACPHook).interfaceId || interfaceId == type(IERC165).interfaceId;
     }
 
     /// @notice Anyone: close an accepted assignment whose kernel job is no longer Funded/Submitted
