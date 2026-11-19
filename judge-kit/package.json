@@ -1,0 +1,15 @@
+{
+  "name": "agentkoin-judge-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentKoin evaluator starter kit and evalWindow watcher (JobEscrow v0.6, AD-014 verdictScheduled). Testnet only.",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "judge": "node src/judge.ts",
+    "watch": "node src/watch.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": { "viem": "^2.57.11" },
+  "license": "MIT"
+}
