@@ -31,5 +31,6 @@ How this differs from §2–§3 of the draft:
 - `resultDigest`: the sha256 of the canonical result bytes. It is committed in `submit()`. Every verdict must name the same digest, or it reverts with `ResultDigestMismatch`.
 - `verdictBySig`: an EIP-712 `OutsideVerdict` with domain `{name: "x402 outside-verdict", version: "0.2"}`. The struct now carries `resultDigest`.
 - A separate `BuyerAcceptance` record. It has its own typehash, is signed by the payer, and has no effect on funds. If no record exists, `buyerAccepted` reads `false`.
+  - The record includes `resultDigest` in its struct and typehash. `recordBuyerAcceptance` reverts with `ResultDigestMismatch` unless it matches the committed digest, on both the signed and direct paths.
 
 **Status:** `bindTerms` on the live operator reverts until the registry's `executeSlasher` runs. The timelock eta is Nov 20, 2026, 10:31 PM ET.
