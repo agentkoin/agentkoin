@@ -949,4 +949,51 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         assertEq(usdc.balanceOf(receiver), 10 * U + (uint256(AMOUNT) * 7500) / 10_000);
         assertFalse(arbiter.outcome(h).buyerAccepted);
     }
+
+    /// zambodotdev #4324: an acceptance is bound to the committed resultDigest on both paths, so an acceptance
+    /// for digest X cannot be recorded against a payment whose committed digest is Y.
+    function test_V02_BuyerAcceptance_BoundToCommittedDigest_BothPaths() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toVerdict(arbiter, 0xF);
+        bytes32 th = arbiter.getPayment(h).termsHash;
+        assertEq(arbiter.getPayment(h).resultDigest, RD);
+
+        // Signed path: payer signs an acceptance of the swapped digest; relaying it reverts.
+        Arb.BuyerAcceptance memory x = _acceptance(h, th, RD_SWAPPED, 1);
+        bytes memory sx = _sig(payerKey, arbiter.buyerAcceptanceDigest(x));
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        vm.prank(outsider);
+        arbiter.recordBuyerAcceptance(p, x, sx);
+
+        // A signature over the committed digest cannot be re-pointed at another digest.
+        Arb.BuyerAcceptance memory y = _acceptance(h, th, RD, 1);
+        bytes memory sy = _sig(payerKey, arbiter.buyerAcceptanceDigest(y));
+        assertTrue(
+            arbiter.buyerAcceptanceDigest(x) != arbiter.buyerAcceptanceDigest(y), "digest is in the signed struct"
+        );
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        vm.prank(outsider);
+        arbiter.recordBuyerAcceptance(p, x, sy);
+
+        // Direct payer path: same rule.
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, x, "");
+        assertEq(uint8(arbiter.getBuyerAcceptance(h).decision), uint8(Arb.BuyerDecision.None), "nothing recorded");
+
+        // Matching digest records (signed path), bound to RD.
+        vm.prank(outsider);
+        arbiter.recordBuyerAcceptance(p, y, sy);
+        Arb.AcceptanceRecord memory r = arbiter.getBuyerAcceptance(h);
+        assertEq(uint8(r.decision), uint8(Arb.BuyerDecision.Accepted));
+        assertEq(r.resultDigest, RD);
+    }
+
+    function test_V02_BuyerAcceptance_DirectPayerMatchingDigestRecords() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toSubmitted(arbiter);
+        Arb.BuyerAcceptance memory a = _acceptance(h, arbiter.getPayment(h).termsHash, RD, 1); // before prank
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+        assertEq(arbiter.getBuyerAcceptance(h).resultDigest, RD);
+        assertTrue(arbiter.outcome(h).buyerAccepted);
+    }
 }

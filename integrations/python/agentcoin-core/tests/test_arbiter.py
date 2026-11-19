@@ -91,3 +91,10 @@ def test_sample_terms_file_schema_and_hashes():
     assert a.pack_bps_table(sample["outside-verdict"]["terms"]["payoutBps"]) == int(at["bpsTable"], 16)
     d = sample["deployment"]
     assert d["arbitrator"] == "0x" + "00" * 20 and d["challengesEnabled"] is False
+
+
+def test_acceptance_digest_binds_result_digest():
+    assert "bytes32 resultDigest" in a.ACCEPTANCE_TYPE
+    acc = VECTORS["acceptance"]
+    other = dict(acc, resultDigest="0x" + "ee" * 32)
+    assert a.buyer_acceptance_digest(84532, VECTORS["arbiter"], other) != VECTORS["acceptanceDigest"]

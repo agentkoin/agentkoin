@@ -130,6 +130,9 @@ test("v0.2 typehashes, domain and digests match Solidity", async () => {
   const a: sdk.BuyerAcceptance = { paymentInfoHash: v.paymentInfoHash, termsHash: v.termsHash, resultDigest: v.resultDigest, decision: 1, noteHash: keccak256(toHex("n")) };
   assert.equal(await read(arbiter, ARB.abi, "buyerAcceptanceDigest", [a]), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, a));
   assert.notEqual(sdk.verdictDigest(CHAIN_ID, arbiter, v), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, a));
+  const swappedA = { ...a, resultDigest: sdk.resultDigestJson({ a: 2 }) };
+  assert.notEqual(sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, swappedA), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, a));
+  assert.equal(await read(arbiter, ARB.abi, "buyerAcceptanceDigest", [swappedA]), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, swappedA));
 });
 
 test("sample terms file: Solidity termsHash equals the file's termsHash", async () => {
