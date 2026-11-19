@@ -156,7 +156,7 @@ export const sample = {
     buyerDecision: { "0": "none (no record)", "1": "accepted", "2": "rejected" },
   },
   variableFields: ["payer", "receiver", "amount", "saltNonce", "preApprovalExpiry", "authorizationExpiry"],
-  generatedBy: "examples/authcapture/build.mts",
+  generatedBy: "AgentKoin arbiter-sdk (termsHash, salt and digests are cross-checked against the arbiter contract); examples/authcapture/verify.mjs recomputes them",
   termsHashInputs: "evaluator, criteriaHash, scheduleHash, requiredTotal, bpsTable, submitBy, evalWindow; any change gives a different termsHash and salt",
 };
 
