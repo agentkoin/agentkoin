@@ -1,10 +1,19 @@
 # AgentKoin judge kit
 
+> Testnet only: Base Sepolia (eip155:84532), test USDC, no real value.
+
 Evaluator starter kit and evalWindow watcher for JobEscrow v0.6 (AD-014 `verdictScheduled`). Base Sepolia (84532), testnet only. Node >= 22.18, dependency: `viem`.
 
 Default escrow: `0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c`. Default RPC: `https://sepolia.base.org`. Output: JSON lines on stdout.
 
-## Setup
+## Install (npm)
+    npx agentkoin-judge-kit@testnet --help
+    npx agentkoin-judge-kit@testnet profile --key ./my.key --name my-judge --dry-run
+    npm install -g agentkoin-judge-kit@testnet   # then: agentkoin-judge-kit judge|watch|profile ...
+
+`0.1.0-testnet` is published under the npm dist-tag `testnet`. The `agentkoin-judge-kit <command>` CLI takes the same options as `node src/<command>.ts` below.
+
+## Setup (from source)
     cd judge-kit && npm install
 
 ## Judge (`src/judge.ts`)

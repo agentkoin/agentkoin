@@ -31,7 +31,7 @@ export async function signProfile(key: Hex, f: Omit<Profile, "type" | "address" 
   return { ...p, signature: await acct.signMessage({ message: { raw: digest } }) };
 }
 
-async function main() {
+export async function main(): Promise<number> {
   const { values: a } = parseArgs({
     args: process.argv.slice(2).filter((x, i) => !(i === 0 && x === "profile")),
     options: {

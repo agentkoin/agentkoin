@@ -102,7 +102,7 @@ export async function judgeJob(id: bigint): Promise<Outcome> {
   if (!SEND) return { ...out, action: "dry-run", simulated: "ok", sent: false };
 
   const wc = createWalletClient({ account: acct!, chain: pc.chain, transport: http(a.rpc!) });
-  const hash = await wc.writeContract({ address: escrow, abi: escrowAbi, functionName: "verdictScheduled", args });
+  const hash = await wc.writeContract({ address: escrow, abi: escrowAbi, functionName: "verdictScheduled", args, chain: wc.chain });
   const rc = await pc.waitForTransactionReceipt({ hash });
   const tAfter = await blockNow(pc);
   return { ...out, action: "sent", sent: true, txHash: hash, status: rc.status, block: rc.blockNumber, withinWindow: rc.status === "success" && tAfter <= deadline };
