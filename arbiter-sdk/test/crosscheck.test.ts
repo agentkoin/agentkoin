@@ -5,10 +5,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { createPublicClient, createWalletClient, defineChain, http, keccak256, toHex, parseAbi, type Address } from "viem";
+import { createPublicClient, createWalletClient, defineChain, http, keccak256, toBytes, toHex, parseAbi, type Address } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import * as sdk from "../src/index.ts";
 
@@ -113,4 +113,82 @@ test("SDK-built and SDK-signed payload passes authorize + bindTerms on the real 
   assert.equal(rec.state, 2); // Bound
   assert.equal(rec.termsHash, sdk.termsHash(terms));
   assert.equal(await read(usdc, erc, "balanceOf", [arbiter]), 0n);
+});
+
+// ---------------- v0.2: resultDigest, OutsideVerdict, BuyerAcceptance (source only, local anvil) ----------------
+
+test("v0.2 typehashes, domain and digests match Solidity", async () => {
+  assert.equal(await read(arbiter, ARB.abi, "OUTSIDE_VERDICT_TYPEHASH"), sdk.OUTSIDE_VERDICT_TYPEHASH);
+  assert.equal(await read(arbiter, ARB.abi, "BUYER_ACCEPTANCE_TYPEHASH"), sdk.BUYER_ACCEPTANCE_TYPEHASH);
+  assert.equal(await read(arbiter, ARB.abi, "EIP712_NAME"), sdk.EIP712_NAME);
+  assert.equal(await read(arbiter, ARB.abi, "EIP712_VERSION"), sdk.EIP712_VERSION);
+  const { terms } = await fixture(3n);
+  const v = sdk.buildVerdict({ paymentInfoHash: keccak256(toHex("k")), terms, deliverableHash: keccak256(toHex("d")),
+    resultDigest: sdk.resultDigestJson({ a: 1 }), passMask: 0b0111, reasonHash: keccak256(toHex("r")) });
+  assert.equal(v.payoutBps, 7500);
+  assert.equal(await read(arbiter, ARB.abi, "verdictDigest", [v]), sdk.verdictDigest(CHAIN_ID, arbiter, v));
+  const a: sdk.BuyerAcceptance = { paymentInfoHash: v.paymentInfoHash, termsHash: v.termsHash, resultDigest: v.resultDigest, decision: 1, noteHash: keccak256(toHex("n")) };
+  assert.equal(await read(arbiter, ARB.abi, "buyerAcceptanceDigest", [a]), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, a));
+  assert.notEqual(sdk.verdictDigest(CHAIN_ID, arbiter, v), sdk.buyerAcceptanceDigest(CHAIN_ID, arbiter, a));
+});
+
+test("sample terms file: Solidity termsHash equals the file's termsHash", async () => {
+  const sample = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../../examples/authcapture/terms.base-sepolia.json"), "utf8"));
+  const t = sample.arbiterTerms;
+  const onchain = await read(arbiter, ARB.abi, "termsHash", [{ ...t, bpsTable: BigInt(t.bpsTable) }]);
+  assert.equal(onchain, t.termsHash);
+  assert.equal(onchain, sample["outside-verdict"].termsHash);
+});
+
+test("v0.2 end to end: SDK-signed verdict relayed, capture on verdict reports buyer not accepted, then a separate acceptance", async () => {
+  const nonce = 0x5eedn;
+  const { terms, p } = await fixture(nonce);
+  const td = sdk.receiveWithAuthorizationTypedData({ p, chainId: CHAIN_ID, escrow, collector, tokenName: "Mock USDC (test only)", tokenVersion: "2" });
+  await send(acc(5), arbiter, ARB.abi, "authorize", [p, p.maxAmount, collector, await payer.signTypedData(td)]);
+  const key = sdk.paymentInfoHash(p, CHAIN_ID, escrow);
+  await send(evaluator, arbiter, ARB.abi, "bindTerms", [p, terms, nonce]);
+
+  const result = { job: "sample", output: "hello" };
+  const digest = sdk.resultDigestJson(result);
+  assert.equal(digest, sdk.resultDigest(toBytes(sdk.canonicalJson(result))));
+  const deliverableHash = keccak256(toHex("deliverable-locator"));
+  await send(receiver, arbiter, ARB.abi, "submit", [p, deliverableHash, digest]);
+
+  // A verdict over swapped bytes is refused.
+  const swapped = sdk.buildVerdict({ paymentInfoHash: key, terms, deliverableHash, resultDigest: sdk.resultDigestJson({ ...result, output: "swapped" }), passMask: 0xf, reasonHash: keccak256(toHex("r")) });
+  await assert.rejects(pc.simulateContract({ address: arbiter, abi: ARB.abi, functionName: "verdictBySig", args: [p, swapped, await evaluator.signTypedData(sdk.verdictTypedData(CHAIN_ID, arbiter, swapped))], account: acc(5) }), /ResultDigestMismatch/);
+
+  const v = sdk.buildVerdict({ paymentInfoHash: key, terms, deliverableHash, resultDigest: digest, passMask: 0xf, reasonHash: keccak256(toHex("receipt")) });
+  await send(acc(5), arbiter, ARB.abi, "verdictBySig", [p, v, await evaluator.signTypedData(sdk.verdictTypedData(CHAIN_ID, arbiter, v))]);
+  await pc.request({ method: "evm_increaseTime" as any, params: [601] as any });
+  await pc.request({ method: "evm_mine" as any, params: [] as any });
+  await send(acc(6), arbiter, ARB.abi, "finalize", [p]);
+  assert.equal(await read(usdc, erc, "balanceOf", [receiver.address]), 1_000_000n);
+  let o = sdk.describeOutcome(await read(arbiter, ARB.abi, "outcome", [key]));
+  assert.deepEqual(o, { settledBy: "verdict", payoutBps: 10000, resultDigest: digest, buyerAcceptance: null, buyerAccepted: false });
+
+  const a: sdk.BuyerAcceptance = { paymentInfoHash: key, termsHash: sdk.termsHash(terms), resultDigest: digest, decision: 1, noteHash: keccak256(toHex("thanks")) };
+  await send(acc(7), arbiter, ARB.abi, "recordBuyerAcceptance", [p, a, await payer.signTypedData(sdk.buyerAcceptanceTypedData(CHAIN_ID, arbiter, a))]);
+  o = sdk.describeOutcome(await read(arbiter, ARB.abi, "outcome", [key]));
+  assert.equal(o.buyerAcceptance, "accepted");
+  assert.equal(o.buyerAccepted, true);
+  assert.equal(await read(usdc, erc, "balanceOf", [receiver.address]), 1_000_000n, "acceptance moves no funds");
+});
+
+test("JCS and digest vectors (shared with the Python helpers)", async () => {
+  const file = path.resolve(import.meta.dirname, "vectors.v02.json");
+  const terms: sdk.Terms = { evaluator: "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A", criteriaHash: `0x${"22".repeat(32)}`, scheduleHash: `0x${"33".repeat(32)}`, requiredTotal: 4, bpsTable: sdk.packBpsTable([0, 2500, 5000, 7500, 10000]), submitBy: 1795798800, evalWindow: 21600 };
+  const json = { z: [1, "é", true, null], a: { c: "\u2028", b: -0.5 }, "\u00e9": 1e21 };
+  const v = sdk.buildVerdict({ paymentInfoHash: `0x${"11".repeat(32)}`, terms, deliverableHash: `0x${"44".repeat(32)}`, resultDigest: sdk.resultDigestJson(json), passMask: 0b1011, reasonHash: `0x${"66".repeat(32)}` });
+  const a: sdk.BuyerAcceptance = { paymentInfoHash: v.paymentInfoHash, termsHash: v.termsHash, resultDigest: v.resultDigest, decision: 2, noteHash: `0x${"77".repeat(32)}` };
+  const ARB_ADDR = "0x8b4B3A8c6389a17AA7f66e18F59Afb36Cc9C453A";
+  const got = {
+    chainId: 84532, arbiter: ARB_ADDR, json, jcs: sdk.canonicalJson(json), resultDigestJson: sdk.resultDigestJson(json),
+    resultDigestBytes: sdk.resultDigest(toBytes("agentkoin sample result bytes v1")),
+    terms: { ...terms, bpsTable: `0x${terms.bpsTable.toString(16)}` }, termsHash: sdk.termsHash(terms), termsSalt42: `0x${sdk.termsSalt(sdk.termsHash(terms), 42n).toString(16)}`,
+    verdict: v, verdictDigest: sdk.verdictDigest(84532, ARB_ADDR, v), acceptance: a, acceptanceDigest: sdk.buyerAcceptanceDigest(84532, ARB_ADDR, a),
+    typehashes: { terms: sdk.TERMS_TYPEHASH, salt: sdk.AGK_SALT_TYPEHASH, verdict: sdk.OUTSIDE_VERDICT_TYPEHASH, acceptance: sdk.BUYER_ACCEPTANCE_TYPEHASH },
+  };
+  if (process.env.UPDATE_VECTORS === "1") writeFileSync(file, JSON.stringify(got, null, 2) + "\n");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), JSON.parse(JSON.stringify(got)));
 });

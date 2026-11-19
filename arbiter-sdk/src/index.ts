@@ -1,7 +1,7 @@
 // AgentKoin auth-capture arbiter helpers. Mirrors src/arbiter/AgentKoinAuthCaptureArbiter.sol byte for byte:
 // termsHash, termsSalt (binding mode 1, "committed"), PaymentInfo construction, the escrow's getHash and the
 // payer-agnostic ERC-3009 nonce. Pure functions; no network access. Testnet prototype, unaudited.
-import { encodeAbiParameters, keccak256, toHex, type Address, type Hex } from "viem";
+import { encodeAbiParameters, hashTypedData, keccak256, sha256, toBytes, toHex, type Address, type Hex } from "viem";
 
 export const ZERO: Address = "0x0000000000000000000000000000000000000000";
 /** Commerce Payments v1.1 (same address on Base and Base Sepolia). v1.0 is not supported by the arbiter. */
@@ -138,4 +138,131 @@ export function checkBeforeSigning(p: PaymentInfo, t: Terms, cfg: ArbiterConfig,
   const span = t.evalWindow + cfg.challengeWindow + cfg.rulingWindow + cfg.minMarginSeconds;
   if (t.submitBy + span > p.authorizationExpiry) errs.push(`authorizationExpiry too early: need >= ${t.submitBy + span}`);
   return errs;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// v0.2 (source only; not on the Base Sepolia deployment 0x8b4B...453A, which is v0.1):
+// resultDigest, EIP-712 OutsideVerdict and the separate BuyerAcceptance record.
+// ---------------------------------------------------------------------------------------------------------
+
+export const EIP712_NAME = "x402 outside-verdict";
+export const EIP712_VERSION = "0.2";
+export const OUTSIDE_VERDICT_TYPEHASH = ks(
+  "OutsideVerdict(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 deliverableHash,bytes32 resultDigest,uint16 passMask,uint16 payoutBps,bytes32 reasonHash)",
+);
+export const BUYER_ACCEPTANCE_TYPEHASH = ks(
+  "BuyerAcceptance(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 resultDigest,uint8 decision,bytes32 noteHash)",
+);
+
+/** Mirrors the contract enum. None = no buyer record (the default; never inferred from a capture). */
+export const BuyerDecision = { None: 0, Accepted: 1, Rejected: 2 } as const;
+
+export type OutsideVerdict = {
+  paymentInfoHash: Hex; termsHash: Hex; deliverableHash: Hex; resultDigest: Hex;
+  passMask: number; payoutBps: number; reasonHash: Hex;
+};
+export type BuyerAcceptance = { paymentInfoHash: Hex; termsHash: Hex; resultDigest: Hex; decision: 1 | 2; noteHash: Hex };
+
+/** RFC 8785 (JCS) canonical JSON. Keys sorted by UTF-16 code units; ECMAScript number/string serialization. */
+export function canonicalJson(v: unknown): string {
+  if (v === null || typeof v === "boolean" || typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new Error("JCS: non-finite number");
+    return JSON.stringify(v);
+  }
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+  }
+  throw new Error(`JCS: unsupported type ${typeof v}`);
+}
+
+/** resultDigest = sha256 over the exact result bytes (bytes or 0x-hex). */
+export function resultDigest(bytes: Uint8Array | Hex): Hex {
+  return sha256(bytes);
+}
+
+/** resultDigest of a JSON result: sha256(UTF-8(JCS(value))). */
+export function resultDigestJson(value: unknown): Hex {
+  return sha256(toBytes(canonicalJson(value)));
+}
+
+/** True when the bytes in hand are the ones committed at submit. */
+export function matchesCommittedDigest(bytes: Uint8Array | Hex, committed: Hex): boolean {
+  return resultDigest(bytes).toLowerCase() === committed.toLowerCase();
+}
+
+export function popcount(mask: number): number {
+  let c = 0;
+  for (let m = mask; m; m &= m - 1) c++;
+  return c;
+}
+
+/** Table entry for a pass mask (bits >= requiredTotal must be 0). */
+export function payoutForMask(bpsTable: bigint, passMask: number, requiredTotal: number): number {
+  if (passMask >> requiredTotal !== 0) throw new Error("pass mask has bits at or above requiredTotal");
+  return Number((bpsTable >> BigInt(16 * popcount(passMask))) & 0xffffn);
+}
+
+/** Builds the verdict struct; payoutBps is derived from the committed terms, never supplied. */
+export function buildVerdict(a: {
+  paymentInfoHash: Hex; terms: Terms; deliverableHash: Hex; resultDigest: Hex; passMask: number; reasonHash: Hex;
+}): OutsideVerdict {
+  return {
+    paymentInfoHash: a.paymentInfoHash, termsHash: termsHash(a.terms), deliverableHash: a.deliverableHash,
+    resultDigest: a.resultDigest, passMask: a.passMask,
+    payoutBps: payoutForMask(a.terms.bpsTable, a.passMask, a.terms.requiredTotal), reasonHash: a.reasonHash,
+  };
+}
+
+const domain = (chainId: number, arbiter: Address) => ({ name: EIP712_NAME, version: EIP712_VERSION, chainId, verifyingContract: arbiter });
+
+/** EIP-712 typed data for the evaluator's verdict (pass to viem signTypedData). */
+export function verdictTypedData(chainId: number, arbiter: Address, v: OutsideVerdict) {
+  return {
+    domain: domain(chainId, arbiter),
+    types: {
+      OutsideVerdict: [
+        { name: "paymentInfoHash", type: "bytes32" }, { name: "termsHash", type: "bytes32" },
+        { name: "deliverableHash", type: "bytes32" }, { name: "resultDigest", type: "bytes32" },
+        { name: "passMask", type: "uint16" }, { name: "payoutBps", type: "uint16" }, { name: "reasonHash", type: "bytes32" },
+      ],
+    },
+    primaryType: "OutsideVerdict" as const,
+    message: v,
+  };
+}
+
+/** EIP-712 typed data for the payer's optional acceptance record (separate type, separate signer). */
+export function buyerAcceptanceTypedData(chainId: number, arbiter: Address, a: BuyerAcceptance) {
+  return {
+    domain: domain(chainId, arbiter),
+    types: {
+      BuyerAcceptance: [
+        { name: "paymentInfoHash", type: "bytes32" }, { name: "termsHash", type: "bytes32" },
+        { name: "resultDigest", type: "bytes32" }, { name: "decision", type: "uint8" }, { name: "noteHash", type: "bytes32" },
+      ],
+    },
+    primaryType: "BuyerAcceptance" as const,
+    message: a,
+  };
+}
+
+export const verdictDigest = (chainId: number, arbiter: Address, v: OutsideVerdict): Hex =>
+  hashTypedData(verdictTypedData(chainId, arbiter, v));
+export const buyerAcceptanceDigest = (chainId: number, arbiter: Address, a: BuyerAcceptance): Hex =>
+  hashTypedData(buyerAcceptanceTypedData(chainId, arbiter, a));
+
+/** Machine-readable settlement summary from arbiter.outcome(key). buyerAccepted is false unless a record says so. */
+export function describeOutcome(o: { state: number; verdictRecorded: boolean; payoutBps: number; resultDigest: Hex; buyerDecision: number; buyerAccepted: boolean }) {
+  const names = ["none", "accepted", "rejected"] as const;
+  return {
+    settledBy: o.verdictRecorded ? "verdict" : "none",
+    payoutBps: o.payoutBps,
+    resultDigest: o.resultDigest,
+    buyerAcceptance: o.buyerDecision === BuyerDecision.None ? null : names[o.buyerDecision],
+    buyerAccepted: o.buyerAccepted,
+  };
 }

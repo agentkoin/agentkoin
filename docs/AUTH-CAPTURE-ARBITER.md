@@ -35,8 +35,10 @@ e.g. `[0,2500,5000,7500,10000]` = `0x27101d4c138809c40000`.
 | `authorize(info, amount, collector, data)` | anyone (facilitator/relayer) | lifecycle floor fits before `authorizationExpiry` | checks, forwards to escrow, stores PaymentInfo |
 | `charge(...)` | anyone | — | reverts `ChargeNotSupported` |
 | `bindTerms(info, terms, saltNonce)` | the named evaluator (acceptance) | Authorized, `now <= submitBy` | salt check, evaluator active and ≠ payer/receiver, table valid, deadline fit, `lockExposure` |
-| `submit(info, deliverableHash)` | `info.receiver` | Bound, `now <= submitBy` | Submitted |
-| `verdictScheduled(info, passMask, requiredTotal, requiredPass, reasonHash)` | evaluator | `now <= submittedAt + evalWindow` | JobEscrow v0.6 checks; `payoutBps = bpsTable[passCount]` |
+| `submit(info, deliverableHash, resultDigest)` (v0.2; v0.1 has no `resultDigest`) | `info.receiver` | Bound, `now <= submitBy` | Submitted; `resultDigest` fixed |
+| `verdictScheduled(info, passMask, requiredTotal, requiredPass, resultDigest, reasonHash)` (v0.2; v0.1 has no `resultDigest`) | evaluator | `now <= submittedAt + evalWindow` | JobEscrow v0.6 checks; `resultDigest` must equal the submitted one; `payoutBps = bpsTable[passCount]` |
+| `verdictBySig(info, OutsideVerdict, sig)` (v0.2) | anyone relays the evaluator's EIP-712 signature (EOA or ERC-1271) | same as above | every field must match stored state; `payoutBps` must equal the table entry |
+| `recordBuyerAcceptance(info, BuyerAcceptance, sig)` (v0.2) | payer directly (empty sig) or anyone relaying the payer's signature | Submitted, Verdict, Challenged or Finalized | separate record, first one final, no effect on capture/void |
 | `challenge(info, reasonHash)` | payer or receiver | `now <= verdictAt + challengeWindow`, ARBITRATOR ≠ 0 | pulls `minChallengeBond + arbitrationCost`, `requestRuling` |
 | `rule(paymentKey, bps)` (IArbitrable) | ARBITRATOR | `now <= disputedAt + rulingWindow`, bps in table | overturn rule as v0.6; settles at the ruled bps |
 | `resolveStaleDispute(info)` | anyone | `now > disputedAt + rulingWindow` | bond + fee back to challenger; settles per verdict |
@@ -64,6 +66,36 @@ Challenge rules (spec says "same as JobEscrow"; choices where silent):
   arbitrator in both cases. Stale dispute: bond + cost returned, verdict stands.
 - `ARBITRATOR = address(0)` disables challenges (`NoArbitrator`). The challenge window is still waited out before
   `finalize`. This matches AD-015 Phase 0 (no overturn slashing until an arbitrator is set).
+
+## v0.2 (source only): resultDigest and BuyerAcceptance
+
+The Base Sepolia deployment `0x8b4B3A8c6389a17AA7f66e18F59Afb36Cc9C453A` is v0.1 (commit `5981d9e`, Sourcify exact match) and is
+immutable. The changes below are in the source for the next deployment; the deployed contract does not have them. They
+implement what the x402 #4324 reply committed to.
+
+- **resultDigest.** `sha256` over the exact canonical bytes of the result (raw bytes, or UTF-8 of RFC 8785 JCS for JSON),
+  the same way `criteriaHash` commits the criteria. The receiver commits it on-chain in `submit` (before `submitBy`). Every
+  verdict, on-chain or signed, must name the same digest, or it reverts `ResultDigestMismatch(committed, given)`. A swap of
+  the artifact after submit is therefore rejected on-chain, not just detectable. The contract checks equality only; it cannot
+  see the bytes. If the evaluator is served bytes that do not hash to the committed digest, the protocol answer is a
+  verdict on the committed digest whose checks fail (criteria item `result-digest` in the sample), not a verdict on the swapped
+  bytes. If it posts nothing, `timeoutRelease` voids and slashes as before.
+- **OutsideVerdict (EIP-712).** Domain `{name: "x402 outside-verdict", version: "0.2", chainId, verifyingContract: arbiter}`.
+  `OutsideVerdict(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 deliverableHash,bytes32 resultDigest,uint16 passMask,uint16 payoutBps,bytes32 reasonHash)`.
+  The version is 0.2 because `resultDigest` was added to the #4324 draft's 0.1 struct.
+- **BuyerAcceptance (EIP-712, own typehash).** `BuyerAcceptance(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 resultDigest,uint8 decision,bytes32 noteHash)`,
+  `decision` 1 = accepted, 2 = rejected. It is signed by the payer, kept in its own mapping, and emitted as `BuyerAcceptanceRecorded`.
+  The first record is final. It never changes capture or void.
+- **Absence is explicit.** `outcome(key)` returns `{state, verdictRecorded, payoutBps, resultDigest, buyerDecision, buyerAccepted}`,
+  where `buyerDecision = None` and `buyerAccepted = false` unless the payer recorded acceptance. `Finalized` carries
+  `buyerDecision` at settlement time. A capture on a verdict alone reports `None`.
+- **Clients.** TypeScript: `arbiter-sdk` (`resultDigest`, `resultDigestJson`, `canonicalJson`, `buildVerdict`, `verdictTypedData`,
+  `buyerAcceptanceTypedData`, `describeOutcome`), checked against the contract on anvil. Python:
+  `agentcoin_core.arbiter`, checked against the shared vectors `arbiter-sdk/test/vectors.v02.json`.
+  `judge-kit` targets JobEscrow v0.6, not this arbiter, and is unchanged.
+- **Sample terms** for the deployed v0.1 arbiter: `examples/authcapture/terms.base-sepolia.json` (built by `build.mts`,
+  JSON Schema `terms.schema.json`).
+- Runtime size is 20,931 bytes (v0.1: 17,540).
 
 ## Spec compliance (`research/adoption-week1/arbiter-spec.md`)
 

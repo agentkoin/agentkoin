@@ -129,14 +129,14 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         vm.prank(evaluator);
         a.bindTerms(p, t, 1);
         vm.prank(receiver);
-        a.submit(p, keccak256("deliverable"));
+        a.submit(p, keccak256("deliverable"), RD);
     }
 
     function _toVerdict(Arb a, uint16 mask) internal returns (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) {
         (p, h) = _toSubmitted(a);
         uint8 rp = PayoutScheduleLib.requiredPassFromMask(mask, 4);
         vm.prank(evaluator);
-        a.verdictScheduled(p, mask, 4, rp, keccak256("receipt"));
+        a.verdictScheduled(p, mask, 4, rp, RD, keccak256("receipt"));
     }
 
     function _held(bytes32 h) internal view returns (uint120 c) {
@@ -357,7 +357,7 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         (uint8 rp, uint8 rt, uint16 mask) = PayoutScheduleLib.requiredCounts(req, res);
         assertEq(rp, 3);
         vm.prank(evaluator);
-        arbiter.verdictScheduled(p, mask, rt, rp, keccak256("r"));
+        arbiter.verdictScheduled(p, mask, rt, rp, RD, keccak256("r"));
         assertEq(arbiter.getPayment(h).payoutBps, 7500);
     }
 
@@ -365,19 +365,19 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         (IAuthCaptureEscrow.PaymentInfo memory p,) = _toSubmitted(arbiter);
         vm.prank(outsider);
         vm.expectRevert(Arb.Unauthorized.selector);
-        arbiter.verdictScheduled(p, 0xF, 4, 4, keccak256("r"));
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD, keccak256("r"));
         vm.startPrank(evaluator);
         vm.expectRevert(Arb.RequiredTotalMismatch.selector);
-        arbiter.verdictScheduled(p, 0x7, 3, 3, keccak256("r"));
+        arbiter.verdictScheduled(p, 0x7, 3, 3, RD, keccak256("r"));
         vm.expectRevert(Arb.InvalidPassMask.selector);
-        arbiter.verdictScheduled(p, 0x1F, 4, 4, keccak256("r"));
+        arbiter.verdictScheduled(p, 0x1F, 4, 4, RD, keccak256("r"));
         vm.expectRevert(Arb.RequiredPassMismatch.selector);
-        arbiter.verdictScheduled(p, 0x3, 4, 3, keccak256("r"));
+        arbiter.verdictScheduled(p, 0x3, 4, 3, RD, keccak256("r"));
         vm.expectRevert(Arb.ZeroHash.selector);
-        arbiter.verdictScheduled(p, 0xF, 4, 4, bytes32(0));
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD, bytes32(0));
         vm.warp(block.timestamp + EVAL + 1);
         vm.expectRevert(Arb.EvalWindowClosed.selector);
-        arbiter.verdictScheduled(p, 0xF, 4, 4, keccak256("r"));
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD, keccak256("r"));
         vm.stopPrank();
     }
 
@@ -388,11 +388,11 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         arbiter.bindTerms(p, t, 1);
         vm.prank(payer);
         vm.expectRevert(Arb.Unauthorized.selector);
-        arbiter.submit(p, keccak256("d"));
+        arbiter.submit(p, keccak256("d"), RD);
         vm.warp(submitBy + 1);
         vm.prank(receiver);
         vm.expectRevert(Arb.SubmitWindowClosed.selector);
-        arbiter.submit(p, keccak256("d"));
+        arbiter.submit(p, keccak256("d"), RD);
     }
 
     // ---------------- liveness ----------------
@@ -547,10 +547,10 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
         arbiter.bindTerms(p, t, 77);
         vm.warp(submitBy);
         vm.prank(receiver);
-        arbiter.submit(p, keccak256("d"));
+        arbiter.submit(p, keccak256("d"), RD);
         vm.warp(submitBy + EVAL);
         vm.prank(evaluator);
-        arbiter.verdictScheduled(p, 0xF, 4, 4, keccak256("r"));
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD, keccak256("r"));
         vm.warp(block.timestamp + 10 minutes);
         vm.prank(payer);
         arbiter.challenge(p, keccak256("c"));
@@ -598,14 +598,14 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
             arbiter.voidNoSubmit(p);
         } else {
             vm.prank(receiver);
-            arbiter.submit(p, keccak256("d"));
+            arbiter.submit(p, keccak256("d"), RD);
             if (path == 1) {
                 vm.warp(block.timestamp + EVAL + 1);
                 arbiter.timeoutRelease(p);
             } else {
                 uint8 rp = PayoutScheduleLib.requiredPassFromMask(mask, 4);
                 vm.prank(evaluator);
-                arbiter.verdictScheduled(p, mask, 4, rp, keccak256("r"));
+                arbiter.verdictScheduled(p, mask, 4, rp, RD, keccak256("r"));
                 if (path == 0) {
                     vm.warp(block.timestamp + 10 minutes + 1);
                     arbiter.finalize(p);
@@ -653,5 +653,300 @@ contract AuthCaptureArbiterTest is ArbiterTestBase {
     function _receiverExtras(uint8 path) internal view returns (uint256) {
         if (path == 1) return (2 * U * 1000) / 10_000 / 2; // harmed share of missed-verdict slash
         return 0;
+    }
+
+    // ---------------- v0.2: resultDigest, OutsideVerdict signatures, BuyerAcceptance ----------------
+
+    uint256 constant EVAL2_KEY = 0xE7A1;
+    bytes32 constant RD_SWAPPED = 0xfbfeab25f0fc8ec486588c260ea2aff84f1d5753d9a637e130ca2ee3534145a8; // sha256("agentkoin sample result bytes v2 (swapped)")
+
+    function _stakeKeyedEvaluator() internal returns (address ev) {
+        ev = vm.addr(EVAL2_KEY);
+        usdc.mint(ev, 2 * U);
+        vm.startPrank(ev);
+        usdc.approve(address(registry), type(uint256).max);
+        registry.stake(2 * U);
+        vm.stopPrank();
+    }
+
+    function _toSubmittedKeyed()
+        internal
+        returns (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h, Arb.Terms memory t)
+    {
+        address ev = _stakeKeyedEvaluator();
+        t = _terms(ev, submitBy, EVAL);
+        p = _paymentInfo(arbiter, payer, receiver, address(usdc), AMOUNT, preExp, authExp, t, 7);
+        h = _authorize(arbiter, p);
+        vm.prank(ev);
+        arbiter.bindTerms(p, t, 7);
+        vm.prank(receiver);
+        arbiter.submit(p, keccak256("deliverable"), RD);
+    }
+
+    function _verdict(bytes32 h, Arb.Terms memory t, bytes32 digest, uint16 mask, uint16 bps)
+        internal
+        pure
+        returns (Arb.OutsideVerdict memory v)
+    {
+        v = Arb.OutsideVerdict({
+            paymentInfoHash: h,
+            termsHash: _th(t),
+            deliverableHash: keccak256("deliverable"),
+            resultDigest: digest,
+            passMask: mask,
+            payoutBps: bps,
+            reasonHash: keccak256("receipt")
+        });
+    }
+
+    function _th(Arb.Terms memory t) internal pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256(
+                    "AgentKoinTerms(address evaluator,bytes32 criteriaHash,bytes32 scheduleHash,uint8 requiredTotal,uint256 bpsTable,uint48 submitBy,uint32 evalWindow)"
+                ),
+                t.evaluator,
+                t.criteriaHash,
+                t.scheduleHash,
+                t.requiredTotal,
+                t.bpsTable,
+                t.submitBy,
+                t.evalWindow
+            )
+        );
+    }
+
+    function _sig(uint256 key, bytes32 digest) internal pure returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function _acceptance(bytes32 h, bytes32 th, bytes32 digest, uint8 decision)
+        internal
+        pure
+        returns (Arb.BuyerAcceptance memory)
+    {
+        return Arb.BuyerAcceptance({
+            paymentInfoHash: h, termsHash: th, resultDigest: digest, decision: decision, noteHash: keccak256("note")
+        });
+    }
+
+    function test_V02_TypehashesAndDomain() public view {
+        assertEq(RD, sha256("agentkoin sample result bytes v1"));
+        assertEq(RD_SWAPPED, sha256("agentkoin sample result bytes v2 (swapped)"));
+        assertEq(
+            arbiter.OUTSIDE_VERDICT_TYPEHASH(),
+            keccak256(
+                "OutsideVerdict(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 deliverableHash,bytes32 resultDigest,uint16 passMask,uint16 payoutBps,bytes32 reasonHash)"
+            )
+        );
+        assertEq(
+            arbiter.BUYER_ACCEPTANCE_TYPEHASH(),
+            keccak256(
+                "BuyerAcceptance(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 resultDigest,uint8 decision,bytes32 noteHash)"
+            )
+        );
+        assertTrue(arbiter.OUTSIDE_VERDICT_TYPEHASH() != arbiter.BUYER_ACCEPTANCE_TYPEHASH());
+        bytes32 ds = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("x402 outside-verdict"),
+                keccak256("0.2"),
+                block.chainid,
+                address(arbiter)
+            )
+        );
+        assertEq(arbiter.domainSeparator(), ds);
+    }
+
+    /// A verdict alone settles the hold; the outcome says the buyer recorded nothing.
+    function test_V02_VerdictWithoutBuyerAcceptance_Captures_ReportsNotAccepted() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toVerdict(arbiter, 0xF);
+        vm.warp(block.timestamp + 10 minutes + 1);
+        vm.expectEmit(true, false, false, true, address(arbiter));
+        emit Arb.Finalized(h, AMOUNT, 0, Arb.BuyerDecision.None);
+        arbiter.finalize(p);
+        assertEq(usdc.balanceOf(receiver), 10 * U + AMOUNT, "captured on verdict alone");
+        Arb.Outcome memory o = arbiter.outcome(h);
+        assertEq(uint8(o.state), uint8(Arb.State.Finalized));
+        assertTrue(o.verdictRecorded);
+        assertEq(o.payoutBps, 10_000);
+        assertEq(o.resultDigest, RD);
+        assertEq(uint8(o.buyerDecision), uint8(Arb.BuyerDecision.None));
+        assertFalse(o.buyerAccepted, "capture never implies buyer acceptance");
+        Arb.AcceptanceRecord memory r = arbiter.getBuyerAcceptance(h);
+        assertEq(uint8(r.decision), uint8(Arb.BuyerDecision.None));
+        assertEq(r.recordedAt, 0);
+    }
+
+    /// Payer-signed acceptance relayed by a third party: own record, first one final, no money effect.
+    function test_V02_BuyerAcceptance_SignedRelay_SeparateRecord_NoSettlementEffect() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toVerdict(arbiter, 0x7); // 7500
+        bytes32 th = arbiter.getPayment(h).termsHash;
+        Arb.BuyerAcceptance memory a = _acceptance(h, th, RD, 1);
+        bytes memory sig = _sig(payerKey, arbiter.buyerAcceptanceDigest(a));
+        vm.expectEmit(true, true, false, true, address(arbiter));
+        emit Arb.BuyerAcceptanceRecorded(h, payer, Arb.BuyerDecision.Accepted, RD, keccak256("note"));
+        vm.prank(outsider);
+        arbiter.recordBuyerAcceptance(p, a, sig);
+
+        Arb.AcceptanceRecord memory r = arbiter.getBuyerAcceptance(h);
+        assertEq(uint8(r.decision), uint8(Arb.BuyerDecision.Accepted));
+        assertEq(r.resultDigest, RD);
+        assertEq(r.recordedAt, block.timestamp);
+        // The verdict record is untouched.
+        assertEq(arbiter.getPayment(h).payoutBps, 7500);
+        assertEq(arbiter.getPayment(h).passMask, 0x7);
+
+        Arb.BuyerAcceptance memory again = _acceptance(h, th, RD, 2);
+        bytes memory sig2 = _sig(payerKey, arbiter.buyerAcceptanceDigest(again));
+        vm.expectRevert(Arb.AcceptanceAlreadyRecorded.selector);
+        arbiter.recordBuyerAcceptance(p, again, sig2);
+
+        vm.warp(block.timestamp + 10 minutes + 1);
+        vm.expectEmit(true, false, false, true, address(arbiter));
+        emit Arb.Finalized(
+            h, (uint256(AMOUNT) * 7500) / 10_000, AMOUNT - (uint256(AMOUNT) * 7500) / 10_000, Arb.BuyerDecision.Accepted
+        );
+        arbiter.finalize(p);
+        assertTrue(arbiter.outcome(h).buyerAccepted);
+    }
+
+    /// A buyer rejection is recorded but does not override the verdict (that is the challenge path's job).
+    function test_V02_BuyerRejection_DirectCall_RecordedButVerdictSettles() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toVerdict(arbiter, 0xF);
+        bytes32 th = arbiter.getPayment(h).termsHash;
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, _acceptance(h, th, RD, 2), "");
+        vm.warp(block.timestamp + 10 minutes + 1);
+        arbiter.finalize(p);
+        assertEq(usdc.balanceOf(receiver), 10 * U + AMOUNT);
+        Arb.Outcome memory o = arbiter.outcome(h);
+        assertEq(uint8(o.buyerDecision), uint8(Arb.BuyerDecision.Rejected));
+        assertFalse(o.buyerAccepted);
+        // Still possible after Finalized for a payment with no record (late acceptance).
+    }
+
+    function test_V02_BuyerAcceptance_TypedErrors() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toSubmitted(arbiter);
+        bytes32 th = arbiter.getPayment(h).termsHash;
+        Arb.BuyerAcceptance memory a = _acceptance(h, th, RD_SWAPPED, 1);
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+
+        a = _acceptance(h, th, RD, 0);
+        vm.expectRevert(Arb.InvalidDecision.selector);
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+        a = _acceptance(h, th, RD, 3);
+        vm.expectRevert(Arb.InvalidDecision.selector);
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+
+        a = _acceptance(h, keccak256("other terms"), RD, 1);
+        vm.expectRevert(Arb.VerdictFieldMismatch.selector);
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+
+        a = _acceptance(h, th, RD, 1);
+        bytes memory wrong = _sig(0xBAD, arbiter.buyerAcceptanceDigest(a));
+        vm.expectRevert(Arb.BadSignature.selector);
+        vm.prank(outsider);
+        arbiter.recordBuyerAcceptance(p, a, wrong);
+        vm.expectRevert(Arb.BadSignature.selector);
+        vm.prank(receiver); // the seller cannot accept on the buyer's behalf
+        arbiter.recordBuyerAcceptance(p, a, "");
+
+        // Before submit there is no result to accept.
+        (IAuthCaptureEscrow.PaymentInfo memory p2, Arb.Terms memory t2) = _payment(arbiter, 2);
+        bytes32 h2 = _authorize(arbiter, p2);
+        vm.prank(evaluator);
+        arbiter.bindTerms(p2, t2, 2);
+        vm.expectRevert(abi.encodeWithSelector(Arb.WrongState.selector, Arb.State.Bound));
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p2, _acceptance(h2, _th(t2), bytes32(0), 1), "");
+
+        // Accepted while Submitted (before any verdict) is allowed and stays separate.
+        vm.prank(payer);
+        arbiter.recordBuyerAcceptance(p, a, "");
+        assertFalse(arbiter.outcome(h).verdictRecorded);
+        assertTrue(arbiter.outcome(h).buyerAccepted);
+    }
+
+    /// The receiver commits resultDigest at submit; a verdict naming any other digest (a swapped artifact) reverts.
+    function test_V02_ResultDigest_CommittedAtSubmit_MismatchRejected() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h) = _toSubmitted(arbiter);
+        assertEq(arbiter.getPayment(h).resultDigest, RD);
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        vm.prank(evaluator);
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD_SWAPPED, keccak256("r"));
+        vm.expectEmit(true, true, false, true, address(arbiter));
+        emit Arb.Verdict(h, evaluator, 0xF, 10_000, RD, keccak256("r"));
+        vm.prank(evaluator);
+        arbiter.verdictScheduled(p, 0xF, 4, 4, RD, keccak256("r"));
+        assertEq(arbiter.outcome(h).resultDigest, RD);
+    }
+
+    function test_V02_Submit_RequiresResultDigest() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, Arb.Terms memory t) = _payment(arbiter, 3);
+        bytes32 h = _authorize(arbiter, p);
+        vm.prank(evaluator);
+        arbiter.bindTerms(p, t, 3);
+        vm.expectRevert(Arb.ZeroHash.selector);
+        vm.prank(receiver);
+        arbiter.submit(p, keccak256("d"), bytes32(0));
+        vm.expectEmit(true, false, false, true, address(arbiter));
+        emit Arb.Submitted(h, keccak256("d"), RD);
+        vm.prank(receiver);
+        arbiter.submit(p, keccak256("d"), RD);
+    }
+
+    /// EIP-712 OutsideVerdict signed by the evaluator, relayed by anyone; every field is checked.
+    function test_V02_VerdictBySig_RelayAndTypedErrors() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p, bytes32 h, Arb.Terms memory t) = _toSubmittedKeyed();
+
+        Arb.OutsideVerdict memory v = _verdict(h, t, RD_SWAPPED, 0x7, 7500);
+        bytes memory s = _sig(EVAL2_KEY, arbiter.verdictDigest(v));
+        vm.expectRevert(abi.encodeWithSelector(Arb.ResultDigestMismatch.selector, RD, RD_SWAPPED));
+        arbiter.verdictBySig(p, v, s);
+
+        v = _verdict(h, t, RD, 0x7, 5000); // wrong table entry for 3 passes
+        s = _sig(EVAL2_KEY, arbiter.verdictDigest(v));
+        vm.expectRevert(Arb.InvalidPayout.selector);
+        arbiter.verdictBySig(p, v, s);
+
+        v = _verdict(h, t, RD, 0x7, 7500);
+        s = _sig(0xBAD, arbiter.verdictDigest(v));
+        vm.expectRevert(Arb.BadSignature.selector);
+        arbiter.verdictBySig(p, v, s);
+
+        v.termsHash = keccak256("other");
+        s = _sig(EVAL2_KEY, arbiter.verdictDigest(v));
+        vm.expectRevert(Arb.VerdictFieldMismatch.selector);
+        arbiter.verdictBySig(p, v, s);
+
+        v = _verdict(h, t, RD, 0x7, 7500);
+        v.deliverableHash = keccak256("other deliverable");
+        s = _sig(EVAL2_KEY, arbiter.verdictDigest(v));
+        vm.expectRevert(Arb.VerdictFieldMismatch.selector);
+        arbiter.verdictBySig(p, v, s);
+
+        v = _verdict(h, t, RD, 0x7, 7500);
+        s = _sig(EVAL2_KEY, arbiter.verdictDigest(v));
+        vm.expectEmit(true, true, false, true, address(arbiter));
+        emit Arb.Verdict(h, t.evaluator, 0x7, 7500, RD, keccak256("receipt"));
+        vm.prank(outsider);
+        arbiter.verdictBySig(p, v, s);
+        assertEq(uint8(arbiter.getPayment(h).state), uint8(Arb.State.Verdict));
+
+        // Replay of the same signature cannot record a second verdict.
+        vm.expectRevert(abi.encodeWithSelector(Arb.WrongState.selector, Arb.State.Verdict));
+        arbiter.verdictBySig(p, v, s);
+
+        vm.warp(block.timestamp + 10 minutes + 1);
+        arbiter.finalize(p);
+        assertEq(usdc.balanceOf(receiver), 10 * U + (uint256(AMOUNT) * 7500) / 10_000);
+        assertFalse(arbiter.outcome(h).buyerAccepted);
     }
 }

@@ -8,6 +8,8 @@ import {IEvaluatorRegistry} from "../interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator, IArbitrable} from "../interfaces/IArbitrator.sol";
 import {PayoutScheduleLib} from "../PayoutScheduleLib.sol";
 import {IAuthCaptureEscrow} from "./IAuthCaptureEscrow.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @title AgentKoinAuthCaptureArbiter (PROTOTYPE, unaudited, testnet only)
 /// @notice Immutable x402 `auth-capture` operator of type "custom" for Base Commerce Payments
@@ -18,7 +20,12 @@ import {IAuthCaptureEscrow} from "./IAuthCaptureEscrow.sol";
 ///         (capture bps share, void remainder). Missed verdict => full void + slash.
 ///         No owner, no admin setters, no proxy. Spec: research/adoption-week1/arbiter-spec.md;
 ///         compliance table: docs/AUTH-CAPTURE-ARBITER.md.
-contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
+///         v0.2 (source only; the Base Sepolia deployment 0x8b4B...453A is v0.1): the receiver commits a
+///         `resultDigest` (sha256 of the canonical result bytes) at submit; every verdict must name the same
+///         digest (`ResultDigestMismatch` otherwise). Verdicts can be relayed as EIP-712 `OutsideVerdict`
+///         signatures. An optional, separate `BuyerAcceptance` record (payer-signed, own typehash and storage)
+///         never affects settlement, and a verdict-only settlement reports `BuyerDecision.None`.
+contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard, EIP712 {
     using SafeERC20 for IERC20;
 
     uint16 public constant BPS = 10_000;
@@ -38,6 +45,62 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         "AgentKoinTerms(address evaluator,bytes32 criteriaHash,bytes32 scheduleHash,uint8 requiredTotal,uint256 bpsTable,uint48 submitBy,uint32 evalWindow)"
     );
     bytes32 public constant AGK_SALT_TYPEHASH = keccak256("AgentKoinTermsSalt(bytes32 termsHash,uint256 saltNonce)");
+
+    string public constant VERSION = "0.2";
+    /// @notice EIP-712 domain: {name: "x402 outside-verdict", version: "0.2", chainId, verifyingContract: this}.
+    string public constant EIP712_NAME = "x402 outside-verdict";
+    string public constant EIP712_VERSION = "0.2";
+    bytes32 public constant OUTSIDE_VERDICT_TYPEHASH = keccak256(
+        "OutsideVerdict(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 deliverableHash,bytes32 resultDigest,uint16 passMask,uint16 payoutBps,bytes32 reasonHash)"
+    );
+    bytes32 public constant BUYER_ACCEPTANCE_TYPEHASH = keccak256(
+        "BuyerAcceptance(bytes32 paymentInfoHash,bytes32 termsHash,bytes32 resultDigest,uint8 decision,bytes32 noteHash)"
+    );
+
+    /// @notice Evaluator verdict attestation (x402 outside-verdict, plus resultDigest).
+    struct OutsideVerdict {
+        bytes32 paymentInfoHash; // escrow getHash(paymentInfo) == payment key
+        bytes32 termsHash;
+        bytes32 deliverableHash; // as submitted by the receiver
+        bytes32 resultDigest; // sha256 of the canonical result bytes the evaluator judged
+        uint16 passMask;
+        uint16 payoutBps; // must equal bpsTable[popcount(passMask)]
+        bytes32 reasonHash;
+    }
+
+    /// @notice Payer's own statement about the delivered result. Separate from the verdict; never moves funds.
+    struct BuyerAcceptance {
+        bytes32 paymentInfoHash;
+        bytes32 termsHash;
+        bytes32 resultDigest; // must equal the submitted resultDigest
+        uint8 decision; // 1 = Accepted, 2 = Rejected (BuyerDecision)
+        bytes32 noteHash; // optional pointer to the buyer's note; may be zero
+    }
+
+    enum BuyerDecision {
+        None,
+        Accepted,
+        Rejected
+    }
+
+    /// @notice Stored buyer acceptance. decision == None means no record exists.
+    struct AcceptanceRecord {
+        BuyerDecision decision;
+        uint48 recordedAt;
+        bytes32 resultDigest;
+        bytes32 noteHash;
+    }
+
+    /// @notice Machine-readable outcome. `settledOn` is always the verdict (or ruling) path; `buyerDecision`
+    ///         is reported separately and is None unless the payer recorded one.
+    struct Outcome {
+        State state;
+        bool verdictRecorded;
+        uint16 payoutBps;
+        bytes32 resultDigest;
+        BuyerDecision buyerDecision;
+        bool buyerAccepted;
+    }
 
     /// @notice Judging terms. Committed by the buyer through PaymentInfo.salt (binding mode 1).
     struct Terms {
@@ -90,6 +153,7 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         uint256 slashBase;
         bytes32 termsHash;
         bytes32 deliverableHash;
+        bytes32 resultDigest; // committed at submit; every verdict must name it
         bytes32 reasonHash;
     }
 
@@ -118,12 +182,21 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
     mapping(bytes32 key => Payment) internal _payments;
     mapping(bytes32 key => IAuthCaptureEscrow.PaymentInfo) internal _infos;
     mapping(bytes32 key => Dispute) internal _disputes;
+    mapping(bytes32 key => AcceptanceRecord) internal _acceptances;
 
     event PaymentAuthorized(bytes32 indexed key, address indexed payer, address indexed receiver, uint256 amount);
     event TermsBound(bytes32 indexed key, bytes32 termsHash, uint8 bindingMode, address indexed evaluator);
-    event Submitted(bytes32 indexed key, bytes32 deliverableHash);
+    event Submitted(bytes32 indexed key, bytes32 deliverableHash, bytes32 resultDigest);
     event Verdict(
-        bytes32 indexed key, address indexed evaluator, uint16 passMask, uint16 payoutBps, bytes32 reasonHash
+        bytes32 indexed key,
+        address indexed evaluator,
+        uint16 passMask,
+        uint16 payoutBps,
+        bytes32 resultDigest,
+        bytes32 reasonHash
+    );
+    event BuyerAcceptanceRecorded(
+        bytes32 indexed key, address indexed payer, BuyerDecision decision, bytes32 resultDigest, bytes32 noteHash
     );
     event Challenged(
         bytes32 indexed key,
@@ -136,7 +209,8 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
     event Ruled(bytes32 indexed key, uint16 verdictBps, uint16 rulingBps, bool overturned);
     event DisputeTimedOut(bytes32 indexed key);
     event Slashed(bytes32 indexed key, address indexed evaluator, uint8 reason, uint256 amount);
-    event Finalized(bytes32 indexed key, uint256 toReceiver, uint256 toPayer);
+    /// @dev buyerDecision is the acceptance record at settlement time (None = the buyer recorded nothing).
+    event Finalized(bytes32 indexed key, uint256 toReceiver, uint256 toPayer, BuyerDecision buyerDecision);
     event TimedOut(bytes32 indexed key, uint256 slashed);
     event Voided(bytes32 indexed key, uint8 reason, uint256 amount);
 
@@ -170,6 +244,11 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
     error RequiredPassMismatch();
     error InvalidPayout();
     error ZeroHash();
+    error ResultDigestMismatch(bytes32 committed, bytes32 given);
+    error VerdictFieldMismatch();
+    error BadSignature();
+    error InvalidDecision();
+    error AcceptanceAlreadyRecorded();
 
     constructor(
         IAuthCaptureEscrow escrow_,
@@ -178,7 +257,7 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         IERC20 token_,
         uint256 maxAmountPerPayment_,
         Config memory c
-    ) {
+    ) EIP712(EIP712_NAME, EIP712_VERSION) {
         if (address(escrow_) == address(0) || address(registry_) == address(0) || address(token_) == address(0)) {
             revert ZeroAddress();
         }
@@ -280,41 +359,86 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         emit TermsBound(key, th, BINDING_MODE_COMMITTED, terms.evaluator);
     }
 
-    function submit(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 deliverableHash) external nonReentrant {
+    /// @notice Receiver, by submitBy. `resultDigest` = sha256 of the canonical bytes of the result being
+    ///         delivered (raw bytes, or RFC 8785 JSON). It is fixed here, so any later swap of the artifact is
+    ///         detectable: a verdict naming a different digest reverts with ResultDigestMismatch.
+    function submit(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 deliverableHash, bytes32 resultDigest)
+        external
+        nonReentrant
+    {
         (bytes32 key, Payment storage p) = _load(info, State.Bound);
         if (msg.sender != info.receiver) revert Unauthorized();
         if (block.timestamp > p.submitBy) revert SubmitWindowClosed();
-        if (deliverableHash == bytes32(0)) revert ZeroHash();
+        if (deliverableHash == bytes32(0) || resultDigest == bytes32(0)) revert ZeroHash();
         p.state = State.Submitted;
         p.submittedAt = uint48(block.timestamp);
         p.deliverableHash = deliverableHash;
-        emit Submitted(key, deliverableHash);
+        p.resultDigest = resultDigest;
+        emit Submitted(key, deliverableHash, resultDigest);
     }
 
-    /// @notice Same checks as JobEscrow v0.6 `verdictScheduled` (AD-014 + #2887 amendments).
+    /// @notice Evaluator call. Same checks as JobEscrow v0.6 `verdictScheduled` (AD-014 + #2887 amendments),
+    ///         plus `resultDigest` must equal the digest the receiver committed at submit.
     function verdictScheduled(
         IAuthCaptureEscrow.PaymentInfo calldata info,
         uint16 passMask,
         uint8 requiredTotal,
         uint8 requiredPass,
+        bytes32 resultDigest,
         bytes32 reasonHash
     ) external nonReentrant {
         (bytes32 key, Payment storage p) = _load(info, State.Submitted);
         if (msg.sender != p.evaluator) revert Unauthorized();
-        if (block.timestamp > uint256(p.submittedAt) + p.evalWindow) revert EvalWindowClosed();
-        if (reasonHash == bytes32(0)) revert ZeroHash();
         if (requiredTotal != p.requiredTotal) revert RequiredTotalMismatch();
-        if (uint256(passMask) >> requiredTotal != 0) revert InvalidPassMask();
-        uint8 passCount = PayoutScheduleLib.requiredPassFromMask(passMask, requiredTotal);
+        uint8 passCount = _checkVerdict(p, passMask, resultDigest, reasonHash);
         if (requiredPass != passCount) revert RequiredPassMismatch();
+        _recordVerdict(key, p, passMask, passCount, resultDigest, reasonHash);
+    }
 
-        uint16 bps = PayoutScheduleLib.entryAt(p.bpsTable, passCount);
-        p.state = State.Verdict;
-        p.passMask = passMask;
-        p.payoutBps = bps;
-        p.reasonHash = reasonHash;
-        p.verdictAt = uint48(block.timestamp);
-        emit Verdict(key, msg.sender, passMask, bps, reasonHash);
+    /// @notice Anyone may relay the evaluator's EIP-712 `OutsideVerdict` signature (EOA or ERC-1271).
+    ///         Every field must match this payment's stored state; payoutBps must equal the table entry.
+    function verdictBySig(IAuthCaptureEscrow.PaymentInfo calldata info, OutsideVerdict calldata v, bytes calldata sig)
+        external
+        nonReentrant
+    {
+        (bytes32 key, Payment storage p) = _load(info, State.Submitted);
+        if (v.paymentInfoHash != key || v.termsHash != p.termsHash || v.deliverableHash != p.deliverableHash) {
+            revert VerdictFieldMismatch();
+        }
+        if (!SignatureChecker.isValidSignatureNow(p.evaluator, verdictDigest(v), sig)) revert BadSignature();
+        uint8 passCount = _checkVerdict(p, v.passMask, v.resultDigest, v.reasonHash);
+        if (v.payoutBps != PayoutScheduleLib.entryAt(p.bpsTable, passCount)) revert InvalidPayout();
+        _recordVerdict(key, p, v.passMask, passCount, v.resultDigest, v.reasonHash);
+    }
+
+    /// @notice Optional buyer statement, kept apart from the verdict. The payer calls it directly (empty
+    ///         `sig`) or anyone relays the payer's EIP-712 `BuyerAcceptance` signature. First record wins and
+    ///         is final. It does not change capture or void: a verdict settles the hold with or without it.
+    function recordBuyerAcceptance(
+        IAuthCaptureEscrow.PaymentInfo calldata info,
+        BuyerAcceptance calldata a,
+        bytes calldata sig
+    ) external nonReentrant {
+        bytes32 key = ESCROW.getHash(info);
+        Payment storage p = _payments[key];
+        State st = p.state;
+        if (st != State.Submitted && st != State.Verdict && st != State.Challenged && st != State.Finalized) {
+            revert WrongState(st);
+        }
+        if (a.paymentInfoHash != key || a.termsHash != p.termsHash) revert VerdictFieldMismatch();
+        if (a.resultDigest != p.resultDigest) revert ResultDigestMismatch(p.resultDigest, a.resultDigest);
+        if (a.decision != uint8(BuyerDecision.Accepted) && a.decision != uint8(BuyerDecision.Rejected)) {
+            revert InvalidDecision();
+        }
+        if (_acceptances[key].decision != BuyerDecision.None) revert AcceptanceAlreadyRecorded();
+        if (msg.sender != info.payer) {
+            if (!SignatureChecker.isValidSignatureNow(info.payer, buyerAcceptanceDigest(a), sig)) {
+                revert BadSignature();
+            }
+        }
+        _acceptances[key] =
+            AcceptanceRecord(BuyerDecision(a.decision), uint48(block.timestamp), a.resultDigest, a.noteHash);
+        emit BuyerAcceptanceRecorded(key, info.payer, BuyerDecision(a.decision), a.resultDigest, a.noteHash);
     }
 
     /// @notice Payer or receiver, within challengeWindow, when an arbitrator is configured. Pulls
@@ -479,12 +603,87 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         return _disputes[key];
     }
 
+    /// @notice decision == None means no buyer acceptance record exists for this payment.
+    function getBuyerAcceptance(bytes32 key) external view returns (AcceptanceRecord memory) {
+        return _acceptances[key];
+    }
+
+    function outcome(bytes32 key) external view returns (Outcome memory o) {
+        Payment storage p = _payments[key];
+        o.state = p.state;
+        o.verdictRecorded = p.verdictAt != 0;
+        o.payoutBps = p.payoutBps;
+        o.resultDigest = p.resultDigest;
+        o.buyerDecision = _acceptances[key].decision;
+        o.buyerAccepted = o.buyerDecision == BuyerDecision.Accepted;
+    }
+
+    function domainSeparator() external view returns (bytes32) {
+        return _domainSeparatorV4();
+    }
+
+    function verdictDigest(OutsideVerdict calldata v) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    OUTSIDE_VERDICT_TYPEHASH,
+                    v.paymentInfoHash,
+                    v.termsHash,
+                    v.deliverableHash,
+                    v.resultDigest,
+                    v.passMask,
+                    v.payoutBps,
+                    v.reasonHash
+                )
+            )
+        );
+    }
+
+    function buyerAcceptanceDigest(BuyerAcceptance calldata a) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    BUYER_ACCEPTANCE_TYPEHASH, a.paymentInfoHash, a.termsHash, a.resultDigest, a.decision, a.noteHash
+                )
+            )
+        );
+    }
+
     // =====================================================================
     // internal
     // =====================================================================
 
     function _lifecycleSpan(uint32 evalWindow) internal view returns (uint256) {
         return uint256(evalWindow) + _challengeWindow + _rulingWindow + _minMargin;
+    }
+
+    function _checkVerdict(Payment storage p, uint16 passMask, bytes32 resultDigest, bytes32 reasonHash)
+        internal
+        view
+        returns (uint8 passCount)
+    {
+        if (block.timestamp > uint256(p.submittedAt) + p.evalWindow) revert EvalWindowClosed();
+        if (reasonHash == bytes32(0)) revert ZeroHash();
+        if (resultDigest != p.resultDigest) revert ResultDigestMismatch(p.resultDigest, resultDigest);
+        if (uint256(passMask) >> p.requiredTotal != 0) revert InvalidPassMask();
+        passCount = PayoutScheduleLib.requiredPassFromMask(passMask, p.requiredTotal);
+    }
+
+    function _recordVerdict(
+        bytes32 key,
+        Payment storage p,
+        uint16 passMask,
+        uint8 passCount,
+        bytes32 resultDigest,
+        bytes32 reasonHash
+    ) internal {
+        uint16 bps = PayoutScheduleLib.entryAt(p.bpsTable, passCount);
+        p.state = State.Verdict;
+        p.passMask = passMask;
+        p.payoutBps = bps;
+        p.reasonHash = reasonHash;
+        p.verdictAt = uint48(block.timestamp);
+        emit Verdict(key, p.evaluator, passMask, bps, resultDigest, reasonHash);
     }
 
     function _load(IAuthCaptureEscrow.PaymentInfo calldata info, State expected)
@@ -515,7 +714,7 @@ contract AgentKoinAuthCaptureArbiter is IArbitrable, ReentrancyGuard {
         }
         uint256 toPayer = uint256(held) - toReceiver;
         if (toPayer > 0) ESCROW.void(info);
-        emit Finalized(key, toReceiver, toPayer);
+        emit Finalized(key, toReceiver, toPayer, _acceptances[key].decision);
     }
 
     function _voidHeld(bytes32 key, IAuthCaptureEscrow.PaymentInfo calldata info, uint8 reason) internal {

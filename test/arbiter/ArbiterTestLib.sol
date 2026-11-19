@@ -19,6 +19,9 @@ abstract contract ArbiterTestBase is Test {
     );
     /// [0, 2500, 5000, 7500, 10000] for requiredTotal 4 (job 2 shape), JobEscrow v0.6 packing.
     uint256 internal constant JOB2_TABLE = 0x27101d4c138809c40000;
+    /// sha256 of the canonical result bytes the receiver commits at submit (v0.2 resultDigest).
+    // = sha256("agentkoin sample result bytes v1"); a literal so it is not a precompile call that eats vm.prank.
+    bytes32 internal constant RD = 0x5ae62e9041ae216f5a434479e59aeced7bc8e107088c1ab0b39cb6b9db385386;
 
     function _terms(address evaluator, uint48 submitBy, uint32 evalWindow)
         internal

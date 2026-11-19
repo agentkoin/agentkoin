@@ -94,12 +94,12 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
         vm.prank(EVALUATOR);
         arbiter.bindTerms(p, t, nonce);
         vm.prank(receiver);
-        arbiter.submit(p, keccak256("deliverable"));
+        arbiter.submit(p, keccak256("deliverable"), RD);
     }
 
     function _verdictFinalize(IAuthCaptureEscrow.PaymentInfo memory p, uint16 mask, uint8 rp) internal {
         vm.prank(EVALUATOR);
-        arbiter.verdictScheduled(p, mask, 4, rp, keccak256("fork-receipt"));
+        arbiter.verdictScheduled(p, mask, 4, rp, RD, keccak256("fork-receipt"));
         vm.warp(block.timestamp + 10 minutes + 1);
         arbiter.finalize(p);
     }
@@ -141,7 +141,7 @@ contract AuthCaptureArbiterForkTest is ArbiterTestBase {
     function testFork_Challenge_Overturn_RuledBps() public {
         (IAuthCaptureEscrow.PaymentInfo memory p,) = _submitted(5);
         vm.prank(EVALUATOR);
-        arbiter.verdictScheduled(p, 0x7, 4, 3, keccak256("r")); // 7500
+        arbiter.verdictScheduled(p, 0x7, 4, 3, RD, keccak256("r")); // 7500
         vm.prank(payer);
         arbiter.challenge(p, keccak256("c"));
         uint256 stakeBefore = registry.stakeOf(EVALUATOR);
