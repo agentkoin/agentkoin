@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {BaseTest} from "./Base.t.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {MockACPv2Kernel} from "../src/mocks/MockACPv2Kernel.sol";
 import {IERC8183} from "../src/interfaces/IERC8183.sol";
 import {IACPHook, ACPSelectors} from "../src/interfaces/IACPHook.sol";
@@ -216,44 +217,7 @@ contract AdapterACPv2Test is BaseTest {
         assertGt(adapter.getJob(id).submittedAt, 0);
     }
 
-    // ---- third-party hook on the kernel job (adapter is only the evaluator) ----
-
-    function test_ForeignHook_FlowWorks_ManualNote_HookSeesCalls() public {
-        uint256 kid = _job(address(foreignHook), KEXP);
-        uint256 id = _assign(kid);
-        vm.prank(provider);
-        k.submit(kid, DELIVERABLE, "");
-        assertEq(adapter.getJob(id).submittedAt, 0); // adapter is not the hook
-        adapter.noteSubmission(id);
-        vm.prank(evaluator);
-        adapter.verdict(id, 10_000, REASON);
-        vm.warp(block.timestamp + 24 hours + 1);
-        adapter.finalize(id);
-        assertEq(uint8(k.getJob(kid).status), uint8(IERC8183.JobStatus.Completed));
-        // hook saw complete with data = abi.encode(msg.sender = adapter, reason, optParams)
-        assertEq(foreignHook.lastSelector(), ACPSelectors.COMPLETE);
-        assertEq(foreignHook.lastData(), abi.encode(address(adapter), REASON, bytes("")));
-    }
-
-    function test_ForeignHook_BlocksComplete_KernelCallFailed_ClientRefundable() public {
-        uint256 kid = _job(address(foreignHook), KEXP);
-        uint256 id = _assign(kid);
-        vm.prank(provider);
-        k.submit(kid, DELIVERABLE, "");
-        adapter.noteSubmission(id);
-        foreignHook.setRevertOn(ACPSelectors.COMPLETE);
-        vm.prank(evaluator);
-        adapter.verdict(id, 10_000, REASON);
-        vm.warp(block.timestamp + 24 hours + 1);
-        adapter.finalize(id);
-        assertEq(uint8(_astate(id)), uint8(ERC8183EvaluatorAdapter.State.KernelCallFailed));
-        assertEq(registry.evaluatorInfo(evaluator).exposure, 0); // evaluator not trapped
-        // claimRefund is not hookable: the client recovers after expiry
-        vm.warp(block.timestamp + KEXP);
-        uint256 c0 = usdc.balanceOf(client);
-        k.claimRefund(kid);
-        assertEq(usdc.balanceOf(client), c0 + BUDGET);
-    }
+    // Superseded: third-party-hook kernel jobs can no longer be assigned (see test_Assign_ThirdPartyHookRefused).
 
     // ---- kernel hook plumbing (mock fidelity) ----
 
@@ -277,5 +241,50 @@ contract AdapterACPv2Test is BaseTest {
         vm.warp(block.timestamp + KEXP);
         k.claimRefund(kid);
         assertEq(foreignHook.calls(), calls0);
+    }
+
+    // ---- assign(): hook policy and payment token ----
+
+    function test_Assign_ThirdPartyHookRefused() public {
+        uint256 kid = _job(address(foreignHook), KEXP);
+        vm.prank(client);
+        vm.expectRevert(abi.encodeWithSelector(ERC8183EvaluatorAdapter.ForeignHookNotAllowed.selector, address(foreignHook)));
+        adapter.assign(address(k), kid, evaluator);
+    }
+
+    function test_Assign_ZeroHookOk() public {
+        uint256 kid = _job(address(0), KEXP);
+        vm.prank(client);
+        uint256 id = adapter.assign(address(k), kid, evaluator);
+        assertGt(id, 0);
+    }
+
+    function test_Assign_AdapterHookOk() public {
+        uint256 kid = _job(address(adapter), KEXP);
+        vm.prank(client);
+        assertGt(adapter.assign(address(k), kid, evaluator), 0);
+    }
+
+    function test_Assign_OtherPaymentTokenRefused_EvenWithAdapterHook() public {
+        MockUSDC virtualsUsdc = new MockUSDC();
+        MockACPv2Kernel k2 = new MockACPv2Kernel(IERC20(address(virtualsUsdc)), kTreasury, 0, 0);
+        k2.setHookWhitelist(address(adapter), true);
+        virtualsUsdc.mint(client, BUDGET);
+        vm.startPrank(client);
+        virtualsUsdc.approve(address(k2), BUDGET);
+        uint256 kid = k2.createJob(provider, address(adapter), block.timestamp + KEXP, "x", address(adapter));
+        vm.stopPrank();
+        vm.prank(provider);
+        k2.setBudget(kid, BUDGET, "");
+        vm.prank(client);
+        k2.fund(kid, "");
+        vm.prank(client);
+        vm.expectRevert(ERC8183EvaluatorAdapter.TokenMismatch.selector);
+        adapter.assign(address(k2), kid, evaluator);
+    }
+
+    function test_AcceptedToken_IsConstructorToken() public view {
+        assertEq(adapter.acceptedToken(), address(usdc));
+        assertEq(adapter.acceptedToken(), k.paymentToken());
     }
 }

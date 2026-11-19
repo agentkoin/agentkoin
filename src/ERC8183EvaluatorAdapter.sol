@@ -95,6 +95,9 @@ contract ERC8183EvaluatorAdapter is IArbitrable, IACPHook, IERC165, Ownable2Step
         uint256 disputeId;
     }
 
+    /// @dev The single payment token of this deployment (stake, bonds, fees and the kernel job's
+    ///      paymentToken must all be it). Set per chain/deployment at construction; assign() refuses
+    ///      kernel jobs priced in anything else (TokenMismatch). Also readable as acceptedToken().
     IERC20 public immutable token;
     IEvaluatorRegistry public immutable registry;
     address public treasury;
@@ -166,6 +169,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, IACPHook, IERC165, Ownable2Step
     error AlreadyAssigned();
     error WrongKernelStatus(IERC8183.JobStatus status);
     error TokenMismatch();
+    /// @dev assign() accepts only kernel jobs with hook == address(0) or hook == address(this)
+    error ForeignHookNotAllowed(address hook);
     error ExpiryTooSoon(uint256 expiredAt, uint256 minExpiredAt);
     error EvaluatorNotActive(address evaluator);
     error InvalidParty();
@@ -200,6 +205,10 @@ contract ERC8183EvaluatorAdapter is IArbitrable, IACPHook, IERC165, Ownable2Step
     }
 
     // ---------------- admin ----------------
+
+    function acceptedToken() external view returns (address) {
+        return address(token);
+    }
 
     function setConfig(Config calldata c) external onlyOwner {
         _setConfig(c);
@@ -245,6 +254,8 @@ contract ERC8183EvaluatorAdapter is IArbitrable, IACPHook, IERC165, Ownable2Step
             revert WrongKernelStatus(kj.status);
         }
         if (IERC8183(kernel).paymentToken() != address(token)) revert TokenMismatch();
+        // a third-party hook can revert complete()/reject() and strand the verdict (kernel claimRefund only)
+        if (kj.hook != address(0) && kj.hook != address(this)) revert ForeignHookNotAllowed(kj.hook);
         Config storage c = _configs[currentConfigVersion];
         uint256 minExpiry = block.timestamp + _requiredDuration(c);
         if (kj.expiredAt < minExpiry) revert ExpiryTooSoon(kj.expiredAt, minExpiry);
