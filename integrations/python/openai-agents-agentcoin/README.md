@@ -2,12 +2,13 @@
 
 OpenAI Agents SDK (Python) FunctionTools (`strict_json_schema=False`).
 
-Status: local workspace package, not published to any registry. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
+Status: published to PyPI as `openai-agents-agentkoin`. Import package names are unchanged. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
 
 ## Install
 
 ```
-uv pip install -e ./integrations/python/openai-agents-agentcoin   # local path; not published
+pip install openai-agents-agentkoin
+# or locally: uv pip install -e ./python/openai-agents-agentcoin
 ```
 
 ## Configure
@@ -50,7 +51,7 @@ Environment read by `fromEnv()` / `from_env()`:
 
 ## Tests
 
-`pytest` in `integrations/python/` (mocked router via `agentcoin_core.testing.MockRouter` and `FakeChain`). 3 tests in this package.
+`pytest` in `python/` (mocked router via `agentcoin_core.testing.MockRouter` and `FakeChain`). 3 tests in this package.
 
 ## Example
 
@@ -60,7 +61,7 @@ Environment read by `fromEnv()` / `from_env()`:
 
 `Runner.run` exports traces to OpenAI by default; `OPENAI_AGENTS_DISABLE_TRACING=1` turns that off. The example and tests call the FunctionTools directly and do not start a run.
 
-Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `out/ (git-ignored)`.
 
 ## License
 

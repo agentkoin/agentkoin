@@ -1,5 +1,5 @@
 // Deployment constants for the AgentCoin v0.5 router on Base Sepolia (chainId 84532).
-// Source: docs/QUICKSTART-AGENTS.md and deployments/base-sepolia.json in the AgentCoin repo.
+// Source: docs/QUICKSTART-AGENTS.md and deployments/base-sepolia.json in the AgentCoin router repo (deployments/base-sepolia.json here is a public subset).
 /** Default AgentCoin service URL (Base Sepolia testnet router). The only place the URL is defined in TS; override with AGENTCOIN_URL. */
 export const DEFAULT_AGENTCOIN_URL = "https://agentcoinhq.com";
 

@@ -1,19 +1,19 @@
-# @agentcoin/vercel-ai
+# @agentkoin/vercel-ai
 
 Vercel AI SDK ToolSet (`tool()` with JSON schemas), for `generateText` / `streamText`.
 
-Status: local workspace package, not published to any registry. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
+Status: published to npm as `@agentkoin/vercel-ai`. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
 
 ## Install
 
 ```
-npm install ./integrations/vercel-ai   # local path; not published
+npm install @agentkoin/vercel-ai
 ```
 
 ## Configure
 
 ```
-import { agentcoinTools } from "@agentcoin/vercel-ai";
+import { agentcoinTools } from "@agentkoin/vercel-ai";
 const tools = agentcoinTools(undefined, { include: ["find_service", "place_order", "get_order", "verify"] });
 const r = await generateText({ model, tools, prompt });
 ```
@@ -50,13 +50,13 @@ Environment read by `fromEnv()` / `from_env()`:
 
 ## Tests
 
-`npm test` in `integrations/` (node --test against a mocked router, x402 facilitator and chain). 4 tests in this package.
+`npm test` at the repo root (node --test against a mocked router, x402 facilitator and chain). 4 tests in this package.
 
 ## Example
 
 `examples/vercel-ai.ts` (escrow mode).
 
-Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `out/ (git-ignored)`.
 
 ## License
 

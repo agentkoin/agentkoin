@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs one example live on Base Sepolia with a testnet key read from a file (never printed).
-# usage: examples/run-live.sh <key-file> <example file>    e.g. examples/run-live.sh ../.secrets/testnet-buyer.key examples/langchain_py.py
+# usage: examples/run-live.sh <key-file> <example file>    e.g. examples/run-live.sh ~/my-base-sepolia-test-key.txt examples/langchain_py.py
 set -euo pipefail
 cd "$(dirname "$0")/.."
 key_file="$1"; ex="$2"

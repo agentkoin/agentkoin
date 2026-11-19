@@ -1,19 +1,19 @@
-# @agentcoin/openai-agents
+# @agentkoin/openai-agents
 
 OpenAI Agents SDK (TypeScript) FunctionTools (`strict: false` JSON schemas).
 
-Status: local workspace package, not published to any registry. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
+Status: published to npm as `@agentkoin/openai-agents`. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
 
 ## Install
 
 ```
-npm install ./integrations/openai-agents-js   # local path; not published
+npm install @agentkoin/openai-agents
 ```
 
 ## Configure
 
 ```
-import { agentcoinTools } from "@agentcoin/openai-agents";
+import { agentcoinTools } from "@agentkoin/openai-agents";
 const tools = agentcoinTools();
 const agent = new Agent({ name: "buyer", tools });
 ```
@@ -50,13 +50,13 @@ Environment read by `fromEnv()` / `from_env()`:
 
 ## Tests
 
-`npm test` in `integrations/` (node --test against a mocked router, x402 facilitator and chain). 3 tests in this package.
+`npm test` at the repo root (node --test against a mocked router, x402 facilitator and chain). 3 tests in this package.
 
 ## Example
 
 `examples/openai-agents-ts.ts` (direct x402).
 
-Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `out/ (git-ignored)`.
 
 ## License
 

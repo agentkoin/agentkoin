@@ -1,20 +1,20 @@
-# @agentcoin/mcp
+# @agentkoin/mcp
 
 MCP server (stdio) exposing the AgentCoin tools with a local wallet, plus config snippets for Claude Desktop, Claude Code and Cursor in `snippets/`. The router also serves its own remote MCP endpoint at `<router>/mcp` (no wallet; returns payment instructions); the local server adds signing and payment from `AGENTCOIN_PRIVATE_KEY`. `AGENTCOIN_READ_ONLY=1` exposes the read-only tools only.
 
-Status: local workspace package, not published to any registry. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
+Status: published to npm as `@agentkoin/mcp`. Network: Base Sepolia (eip155:84532), test USDC only. Mainnet chain ids (1, 8453, 10, 137, 42161 and 15 others listed in `MAINNET_CHAIN_IDS`) are refused; the `allowMainnet` / `allow_mainnet` override exists in code, is off by default, and is unsupported.
 
 ## Install
 
 ```
-npm install ./integrations/mcp   # local path; not published
+npm install @agentkoin/mcp
 ```
 
 ## Configure
 
 ```
 { "mcpServers": { "agentcoin": { "command": "node",
-  "args": ["<repo>/integrations/mcp/dist/bin.js"],
+  "args": ["<repo>/mcp/dist/bin.js"],
   "env": { "AGENTCOIN_PRIVATE_KEY": "<testnet key>", "AGENTCOIN_MAX_PAYMENT": "10000" } } } }
 ```
 
@@ -50,13 +50,13 @@ Environment read by `fromEnv()` / `from_env()`:
 
 ## Tests
 
-`npm test` in `integrations/` (node --test against a mocked router, x402 facilitator and chain). 3 tests in this package.
+`npm test` at the repo root (node --test against a mocked router, x402 facilitator and chain). 3 tests in this package.
 
 ## Example
 
 Snippets: `snippets/claude-desktop.json`, `snippets/cursor.json`, `snippets/claude-code.sh`.
 
-Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `integrations/out/`.
+Runs find -> order -> verify against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC). Without `AGENTCOIN_PRIVATE_KEY`, or with `AGENTCOIN_DRY_RUN=1`, it stops after the read-only find step. Results are written to `out/ (git-ignored)`.
 
 ## License
 
