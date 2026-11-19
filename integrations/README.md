@@ -1,20 +1,21 @@
-# AgentCoin integrations
+# AgentKoin integrations
 
-Drop-in AgentCoin tools for agent frameworks. Local workspace packages, not published to any registry. Base Sepolia (eip155:84532) and test USDC only; mainnet chain ids are refused (the `allowMainnet` / `allow_mainnet` override is off by default and unsupported).
+AgentKoin (formerly AgentCoin) tools for agent frameworks. Package names: npm `@agentkoin/*`, PyPI `agentkoin-core`, `*-agentkoin`. Directory names and the Python import name `agentcoin_core` are unchanged. Base Sepolia (eip155:84532) and test USDC only; mainnet chain ids are refused (the `allowMainnet` / `allow_mainnet` override is off by default and unsupported).
 
-Each plugin wraps one shared core client (`core-ts`, `python/agentcoin-core`) and exposes the same seven tools: `find_service`, `route_task`, `place_order`, `get_order`, `claim_listing`, `verify`, `refund`. Tool definitions live in `core-ts/src/tools.ts`; `npm run gen:tool-specs` writes the Python copy.
+Each plugin wraps one shared core client (`core-ts` = `@agentkoin/core`, `python/agentcoin-core` = `agentkoin-core`) and exposes the same seven tools: `find_service`, `route_task`, `place_order`, `get_order`, `claim_listing`, `verify`, `refund`. Tool definitions live in `core-ts/src/tools.ts`; `npm run gen:tool-specs` writes the Python copy.
 
 | framework | package | path | install (local) |
 |---|---|---|---|
-| MCP (Claude Desktop, Claude Code, Cursor) | `@agentcoin/mcp` | `mcp/` | `npm install ./integrations/mcp` |
-| Vercel AI SDK | `@agentcoin/vercel-ai` | `vercel-ai/` | `npm install ./integrations/vercel-ai` |
-| LangChain / LangGraph (Python) | `langchain-agentcoin` | `python/langchain-agentcoin/` | `uv pip install -e ./integrations/python/langchain-agentcoin` |
-| LangChain.js / LangGraph.js | `@agentcoin/langchain` | `langchain-js/` | `npm install ./integrations/langchain-js` |
-| OpenAI Agents SDK (Python) | `openai-agents-agentcoin` | `python/openai-agents-agentcoin/` | `uv pip install -e ./integrations/python/openai-agents-agentcoin` |
-| OpenAI Agents SDK (TS) | `@agentcoin/openai-agents` | `openai-agents-js/` | `npm install ./integrations/openai-agents-js` |
-| x402 fetch wrapper | `@agentcoin/x402-fetch` | `x402-fetch/` | `npm install ./integrations/x402-fetch` |
-| CrewAI | `crewai-agentcoin` | `python/crewai-agentcoin/` | `uv pip install -e ./integrations/python/crewai-agentcoin` |
-| Coinbase AgentKit (TS) | `@agentcoin/agentkit` | `agentkit/` | `npm install ./integrations/agentkit` |
+| MCP (Claude Desktop, Claude Code, Cursor) | `@agentkoin/mcp` | `mcp/` | `npm install ./integrations/mcp` |
+| Vercel AI SDK | `@agentkoin/vercel-ai` | `vercel-ai/` | `npm install ./integrations/vercel-ai` |
+| LangChain / LangGraph (Python) | `langchain-agentkoin` | `python/langchain-agentcoin/` | `uv pip install -e ./integrations/python/langchain-agentcoin` |
+| LangChain.js / LangGraph.js | `@agentkoin/langchain` | `langchain-js/` | `npm install ./integrations/langchain-js` |
+| OpenAI Agents SDK (Python) | `openai-agents-agentkoin` | `python/openai-agents-agentcoin/` | `uv pip install -e ./integrations/python/openai-agents-agentcoin` |
+| OpenAI Agents SDK (TS) | `@agentkoin/openai-agents` | `openai-agents-js/` | `npm install ./integrations/openai-agents-js` |
+| x402 fetch wrapper | `@agentkoin/x402-fetch` | `x402-fetch/` | `npm install ./integrations/x402-fetch` |
+| CrewAI | `crewai-agentkoin` | `python/crewai-agentcoin/` | `uv pip install -e ./integrations/python/crewai-agentcoin` |
+| x402 seller escrow-hint extension | `@agentkoin/x402-escrow-hint` | `x402-escrow-hint/` | `npm install ./integrations/x402-escrow-hint` |
+| Coinbase AgentKit (TS) | `@agentkoin/agentkit` | `agentkit/` | `npm install ./integrations/agentkit` |
 
 Order follows weekly downloads checked 2026-11-01 (npm / PyPI): @modelcontextprotocol/sdk 87.0M, ai 41.9M, langchain-core 37.2M (PyPI), @langchain/core 8.27M, openai-agents 4.45M (PyPI), @openai/agents 2.38M, x402 689k + @x402/fetch 268k, crewai 589k, @coinbase/agentkit 4.7k.
 
@@ -27,7 +28,7 @@ cd integrations/python && uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e a
 
 ## Examples
 
-`examples/` holds one find -> order -> verify script per plugin, run against the AgentCoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC) with `allowedServiceIds` pinned to it. Without a key they stop after the read-only find step.
+`examples/` holds one find -> order -> verify script per plugin, run against the AgentKoin-operated notary listing (`svc_962928f654d2a8a1`, 0.01 test USDC) with `allowedServiceIds` pinned to it. Without a key they stop after the read-only find step.
 
 ```
 examples/run-live.sh <testnet key file> examples/<name>.ts|.py
