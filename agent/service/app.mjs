@@ -16,6 +16,7 @@ import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
+import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { wantsHtml, landingHtml, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
@@ -395,46 +396,92 @@ export function createApp(opts = {}) {
   const repCache = new Map(); // evaluator -> counts
   const TERMINAL = ["Settled", "Expired", "Cancelled"];
   const evCandidates = () => evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...stakers] }).filter((k) => k.address !== wallets().provider.account.address);
+  let fullCache = null;
   let evIndexReady = false;
   let evIndexInFlight = null;
+  // Cold-start fix: the last completed scan is persisted in stateDir and served at boot while a single-flight
+  // background refresh runs. No cache file => old behaviour (the first request awaits the live scan).
+  const scanCacheFile = path.join(cfg.stateDir, "stake-scan-cache.json");
+  const scanTtlMs = Number(opts.stakeScanTtlMs ?? env.AGENTCOIN_STAKE_SCAN_TTL_MS ?? DEFAULT_STAKE_SCAN_TTL_MS);
+  const nowMs = () => (opts.stakeScanNowMs ?? Date.now)();
+  let scanAtMs = 0; // completion time of the scan the served data comes from
+  let scanSource = "live"; // "cache" until a live scan completes in this process
+  let scanFailed = false; // most recent refresh attempt failed (serving older data)
+  const persistScan = () => saveStakeScanCache(scanCacheFile, { scannedAtMs: scanAtMs, cursor: stakerCursor, stakers, events: stakeEvents, rep: repCache });
+  {
+    const cached = loadStakeScanCache(scanCacheFile);
+    if (cached) {
+      for (const a of cached.stakers) stakers.add(a);
+      for (const [a, e] of cached.events) stakeEvents.set(a, e);
+      for (const [a, r] of cached.rep) repCache.set(a, r);
+      stakerCursor = cached.cursor != null ? BigInt(cached.cursor) : null;
+      scanAtMs = cached.scannedAtMs;
+      scanSource = "cache";
+      evIndexReady = true;
+      evIndexAt = 0; // force the first refresh to run
+    }
+  }
+  const scanFreshness = () => freshness({ scannedAtMs: scanAtMs, ttlMs: scanTtlMs, now: nowMs(), lastRefreshFailed: scanFailed, source: scanSource });
+  /** Single-flight refresh; resolves when done, never rejects. */
   async function refreshEvaluatorIndex(force = false) {
     if (evIndexInFlight) return evIndexInFlight;
     // Throttle only after a successful pass. A failed first pass must retry on the next tick
     // (previously evIndexAt was set up front, which could stall retries for 10 min).
-    if (!force && evIndexReady && Date.now() - evIndexAt < 600_000) return;
+    if (!force && evIndexReady && Date.now() - evIndexAt < 600_000 && nowMs() - scanAtMs < scanTtlMs) return;
     evIndexInFlight = (async () => {
-      const c = contracts();
+      let ok = true;
       try {
-        // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
-        // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
-        const head = await publicClient.getBlockNumber();
-        const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
-        if (head >= from) {
-          const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
-          for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
-          foldStakeEvents(stakeEvents, logs.filter((l) => l.args?.evaluator).map((l) => ({ evaluator: l.args.evaluator, txHash: l.transactionHash, blockNumber: l.blockNumber })));
-          stakerCursor = head + 1n;
+        if (opts.stakeScanner) {
+          await opts.stakeScanner({ stakers, stakeEvents, repCache });
+        } else {
+          const c = contracts();
+          try {
+            // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
+            // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
+            const head = await publicClient.getBlockNumber();
+            const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
+            if (head >= from) {
+              const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
+              for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
+              foldStakeEvents(stakeEvents, logs.filter((l) => l.args?.evaluator).map((l) => ({ evaluator: l.args.evaluator, txHash: l.transactionHash, blockNumber: l.blockNumber })));
+              stakerCursor = head + 1n;
+            }
+          } catch { ok = false; }
+          try {
+            const n = await read(c.escrow, "jobCount", []);
+            for (let i = 1n; i <= n; i++) {
+              const k = String(i);
+              if (TERMINAL.includes(jobIndex.get(k)?.state)) continue;
+              const j = await read(c.escrow, "getJob", [i]);
+              jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
+            }
+            const next = accumulateTrackRecords([...jobIndex.values()], n);
+            repCache.clear();
+            for (const [addr, r] of next) repCache.set(addr, r);
+            evIndexReady = true; // as before: track records ready even if the log scan failed
+            evIndexAt = Date.now();
+            evList = null;
+          } catch { ok = false; }
         }
-      } catch {}
-      try {
-        const n = await read(c.escrow, "jobCount", []);
-        for (let i = 1n; i <= n; i++) {
-          const k = String(i);
-          if (TERMINAL.includes(jobIndex.get(k)?.state)) continue;
-          const j = await read(c.escrow, "getJob", [i]);
-          jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
-        }
-        const next = accumulateTrackRecords([...jobIndex.values()], n);
-        repCache.clear();
-        for (const [addr, r] of next) repCache.set(addr, r);
+      } catch { ok = false; }
+      if (ok) {
         evIndexReady = true;
         evIndexAt = Date.now();
+        scanAtMs = nowMs();
+        scanSource = "live";
+        scanFailed = false;
         evList = null; // drop any pre-index snapshot so the next list includes track records
-      } catch {}
+        fullCache = null;
+        persistScan();
+      } else {
+        scanFailed = true; // keep serving the cache (stale: true)
+      }
     })().finally(() => { evIndexInFlight = null; });
     return evIndexInFlight;
   }
+  if (evIndexReady) refreshEvaluatorIndex().catch(() => {}); // cache loaded: serve it now, refresh in the background
   async function evaluatorList() {
+    if (opts.activeEvaluators) return opts.activeEvaluators(); // tests: offline selectable list (no RPC)
     if (shouldAwaitJobIndex(evIndexReady, evIndexInFlight)) await evIndexInFlight.catch(() => {});
     if (shouldCacheEvaluatorList(evIndexReady) && evList && Date.now() - evList.at < 60_000) return evList.v;
     const c = contracts();
@@ -456,21 +503,25 @@ export function createApp(opts = {}) {
   // ---- Evaluator onboarding v1 (daily spec 2026-11-19): complete listing, signed profiles, queue-only canary ----
   const profiles = new ProfileStore(path.join(cfg.stateDir, "evaluator-profiles.json"));
   const canaryQueue = new CanaryQueue(path.join(cfg.stateDir, "canary-queue.jsonl"));
-  const registryReader = opts.registryReader ?? {
+  const registryReader = {
     minStake: () => read(contracts().registry, "minStake", []),
     snapshot: (a) => evaluatorSnapshot(contracts(), a),
     stakeEvents: async () => {
       if (!evIndexReady) await refreshEvaluatorIndex().catch(() => {});
+      else refreshEvaluatorIndex().catch(() => {}); // TTL-gated, single-flight, not awaited
+      let filled = false;
       for (const e of stakeEvents.values()) {
         if (e.timestamp != null) continue;
         try {
           e.timestamp = Number((await publicClient.getBlock({ blockNumber: BigInt(e.block) })).timestamp);
+          filled = true;
         } catch {}
       }
+      if (filled && scanAtMs) persistScan();
       return stakeEvents;
     },
+    ...(opts.registryReader ?? {}), // tests may override any method
   };
-  let fullCache = null;
   async function evaluatorFullData() {
     if (fullCache && Date.now() - fullCache.at < 60_000) return fullCache;
     const [minStake, events] = await Promise.all([registryReader.minStake(), registryReader.stakeEvents()]);
@@ -1224,7 +1275,7 @@ export function createApp(opts = {}) {
         }
         if (p === "/v1/evaluators") {
           const [block, full, ob] = await Promise.all([evaluatorsBlock(), evaluatorFullList().catch((e) => ({ minStake: null, statusCounts: null, all: null, allError: String(e.shortMessage ?? e.message).slice(0, 200) })), onboarding()]);
-          return json(res, 200, { ...block, reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL }, listSemantics: "list = active evaluators selectable per job; all = every address that staked since the index start block plus labeled evaluators, with status", ...full, onboarding: ob });
+          return json(res, 200, { ...block, reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL }, listSemantics: "list = active evaluators selectable per job; all = every address that staked since the index start block plus labeled evaluators, with status", ...full, onboarding: ob, ...scanFreshness() });
         }
         if (p === "/v1/evaluators/onboarding") return json(res, 200, await onboarding());
         const evm = p.match(/^\/v1\/evaluators\/(0x[0-9a-fA-F]{40})$/);
