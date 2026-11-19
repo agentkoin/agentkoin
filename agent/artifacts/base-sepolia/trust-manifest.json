@@ -8,8 +8,8 @@
   },
   "chainId": 84532,
   "network": "eip155:84532",
-  "issuedAt": "2026-11-15T17:27:43.673Z",
-  "snapshotBlock": "59208971",
+  "issuedAt": "2026-11-19T20:04:31.254Z",
+  "snapshotBlock": "60984007",
   "contracts": {
     "escrow": {
       "address": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
@@ -104,7 +104,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "1000000",
-      "snapshotBlock": "59208971"
+      "snapshotBlock": "60984007"
     },
     {
       "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
@@ -115,7 +115,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "0",
-      "snapshotBlock": "59208971"
+      "snapshotBlock": "60984007"
     },
     {
       "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
@@ -126,7 +126,18 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "0",
-      "snapshotBlock": "59208971"
+      "snapshotBlock": "60984007"
+    },
+    {
+      "address": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+      "active": false,
+      "stake": "1800000",
+      "exposure": "0",
+      "availableExposure": "9000000",
+      "openJobs": 0,
+      "unbondingEndsAt": "0",
+      "slashedTotal": "200000",
+      "snapshotBlock": "60984007"
     }
   ],
   "sla": {
@@ -151,7 +162,7 @@
       "type": "evaluator-stake",
       "subject": "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "stake": "3000000",
         "active": true,
@@ -162,8 +173,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x2759a243ef3927520c1052f92f506a1f5dc3f2b0138d257df86b56129e1ea2f2",
-        "value": "0xb9955fe679f42c5698f926b48d60e19c7ed58fac2cf3329cc387af939415b80653883a404e55ae3c6cc9eb8ff2c545415235c93f46a2aa6fccad8ef79cb7d4db1c"
+        "signedDigest": "0x98386777a2c72f1fc8c6d50a71fff05f41fd0232ef3ef9a275d95aa60a9f6352",
+        "value": "0xd011dcd496c376baa30e104624268bfe80a213c99e909d97e672ab69e02ac1382e0660046d36d20273f2ec458f725001133c2c1a62767b5c6d7b9eb7015032a21c"
       }
     },
     {
@@ -172,7 +183,7 @@
       "type": "evaluator-stake",
       "subject": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "stake": "2000000",
         "active": true,
@@ -183,8 +194,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xe7097ec4e00105aefb7c6b165dc09b39991632f37e32d683b50fc321556d04c9",
-        "value": "0x0593461eb88743d1973c9e358fe7832e07a13a2357e2476d059c20f5c4719306014b4c528f14b35247ca385876660adfddaf306536d55e30842edf344dead7171b"
+        "signedDigest": "0xbdfc8e0c164de510f718774cbe231e9d23c454683bec3308b37f8d1e4ce5b0a9",
+        "value": "0x7ffd800a76b57b68379fc6fc44ea1e748727b022c81ad52973c00d4c42c682aa49e47a1849ea801a296b3dbcee86455afcb77f74358f8efa0e8a55a26e0c8d7b1b"
       }
     },
     {
@@ -193,7 +204,7 @@
       "type": "evaluator-stake",
       "subject": "0x1164586D557a45e5234ed882506E205b2C00C298",
       "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "stake": "2000000",
         "active": true,
@@ -204,8 +215,29 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x91e26226375f3f8c6fe124314bda71c52d9a991f98de74a00ab4f569f0d394e6",
-        "value": "0xe0563c042ede0a2818fd2561d744d0b7531b98caa897336799d57bedf42d27a6409ded6b4ce21017d15f268cf70174c3e8a7c56c451a79a20b4b9031e42783fb1b"
+        "signedDigest": "0x8d4c7e8a6a6dd5c7a8b11236e5b5f9e8df050c276dfb29e2d0cc1bc58e2e3c8d",
+        "value": "0x00e00e0fa4d381d89c42b4311ad2e9f23adb514458bb5a3aeca8f240f100010330636527363440fb54c32714e6d495323e0259325767abe6b490e3762fea69a01b"
+      }
+    },
+    {
+      "v": "agentcoin-attestation/0.1",
+      "chainId": 84532,
+      "type": "evaluator-stake",
+      "subject": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",
+      "contract": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
+      "blockNumber": "60984007",
+      "claim": {
+        "stake": "1800000",
+        "active": false,
+        "slashedTotal": "200000"
+      },
+      "signature": {
+        "scheme": "eip191",
+        "canonicalization": "RFC8785",
+        "digest": "keccak256",
+        "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
+        "signedDigest": "0x4caaf9e807bff5afbcf5a3ad0b1d7e06898ec1e797e02e60f91fd640288023be",
+        "value": "0x0c1c9cb91e4d7de24184fb5435430f07265f01bebf31a5479196a25145ea6cf25f91ab704de9a413818328f54b8fbcb8a414b7d55bd03541e09602ee9f88afd61b"
       }
     },
     {
@@ -213,7 +245,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "escrow",
         "codeHash": "0x11bc5beacc8dca74745956ea8993ea5541cfe9533ae45ea0902fb755fe3641ee"
@@ -223,8 +255,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xbcbb9562d8759fc253cd76bbe17cd5178d037dc5b79b0bfc3aa51e5e73599feb",
-        "value": "0x7d6e71379c5486e4dc45300603aecd113960de71ba3c8f8b87595ac46232e6c422497856e9935dfaea4d18882ccc59f182717e098ad1a3e709ed87a8bee260c41c"
+        "signedDigest": "0x5d756f17cf5d80dce7b918e50f75525f8ee4f4f5a9fd02184b6136ac60f1cfdb",
+        "value": "0x4922e9fd169d30b4477bf614f5edf6937f91561d24f075281744c7f18b72cba74ae0eaff90d06e76f22d2c0e77e5f8306c7b9d255a1f644bfd4f0e52d6f690731b"
       }
     },
     {
@@ -232,7 +264,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x30576DE005df028D1947C56dEcc85a2a5612036a",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0xc248c0e267e26f05aac6b885fd584c4813d7f55966fe9c3686809f212e565b8f"
@@ -242,8 +274,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x7441868df34c98826dde08674e58a7522279d55c7d1c658670f86de1c16e576a",
-        "value": "0x0771691632e03e2d0a4bffa647611105998ee6bf27735a9d9879d65c0bd4275036939d907353b96332df601977c1fe9b3b31e14db2f840a919e3d9e6442c1d8a1b"
+        "signedDigest": "0xff334aae38bbd0d5f5326cbf5f71d3d68a2a95057d3ad7b812082b8ebf67e157",
+        "value": "0xecbaee786c3ed3bdf094a0f2e5b21242b7b6829e5188c8ab0dcf30ab51e56d974cc34f259c9249f6c8d15dc6810684363f9c5e69309526126f422a270f5909381b"
       }
     },
     {
@@ -251,7 +283,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "token",
         "codeHash": "0xedc5281a85c0efecd49999a1ef668390c59b88702f2d4a07029d7f5d63059d6c"
@@ -261,8 +293,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x229b2632944137bcda4c51eab8e9f946b687837bfd18afbe9e89d20457db7eaf",
-        "value": "0x222006dc461c2c85344694368908a3c7842a589a747cde0bbdf3b023a81d78ba52872716c564b5c196601438cd653f0992cbe4ec09ca6303461c18a3da1bc6d11b"
+        "signedDigest": "0x471a16e44846476f4186e78174cb4984f400859646dabaad5d0a40ad4a0b3e18",
+        "value": "0x367740d1defbd26904c7478f72001a74ceaa6e23cbe959377de504673874e20e22279e1179c68ed059009929674d127d090b82492ec45af69fd5a3ead5a04edd1c"
       }
     },
     {
@@ -270,7 +302,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0xd0e45b1d89fa9b6cc7e97c1f155d64180e5c232aaccf9900ef9d4fd738c02b41"
@@ -280,8 +312,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x96046703d7a0f9f07d34e69e43eeb2eacf50bb9e62da2bcabdc067a755d96628",
-        "value": "0xbc5d3fb3e7e5acd47ab6ff43c754928c37d4ae272a37197bfabb73ba1a4c69d55fa4202dabf81d7952b6c24ba02861d0f1e2766a494d76589967aa3b8abc1af51b"
+        "signedDigest": "0x0be8e44a36ec80d73433e3c4573185797d2fa18159774741c0eaa4a159f3301b",
+        "value": "0xcb90f9ba1da034770c3030063bf3ed63132d0876cc567b10bf3a54f0c3a418ff37ff82ab1d133ed7755691327a9578d0b40b01001c064849166ee97b4d60d0971b"
       }
     },
     {
@@ -289,7 +321,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x27803F8DBDAd0D6B0E719d2AB2eB7A31b5c53509",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "evaluatorAdapter",
         "codeHash": "0x02e928f2c75a55986909c6b473412182e2ed7c7b77d0c0abdd8af1fcb5568e80"
@@ -299,8 +331,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0x7aa9a3f51ff84c45368e796e06d4515916ffe73fdc4ed7482666084fc6271057",
-        "value": "0xf2620e8aad0c058a4e7786e4ebaa54f88ecfa1e3b8102ec4e3bba87ce4a72eff7a2dcf684054850880a66fe1bc9a7ec8da0f72785df1a23ac104603b38197eb61c"
+        "signedDigest": "0x684aed6a23835ce9a148c6c7152070ffb5f97daa51a7012b326036a90f0fcca7",
+        "value": "0x513a5377c3cb0a319bbd4460bb5f2bbf7be3e4c58befef4c6377cbaf07ce2ae443b3b5eb2abb34e251149eedb57047d40e42e84e153876d9aea26f5cd353023f1c"
       }
     },
     {
@@ -308,7 +340,7 @@
       "chainId": 84532,
       "type": "contract-code",
       "subject": "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95",
-      "blockNumber": "59208971",
+      "blockNumber": "60984007",
       "claim": {
         "name": "depositRouteFactory",
         "codeHash": "0xe9f11acdd45c84aa23d6625d5892f0a4f0abf7155eb99c65adacc083f6d7f1d8"
@@ -318,8 +350,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-        "signedDigest": "0xf2abfe3ac01ed169668aaa14044387542e165630350a852ed85ef548a5c5085a",
-        "value": "0x8a2d9ac3182fa139492375956c4fb4d018709676c0237f6a9ef574d7302895196226354239bd8577757c2df9a4fc034a116b451bad6b7547c021659b317805341b"
+        "signedDigest": "0x8207e3dc74529a7a7a9ce4d22b224fe64a006f92e693d5be51abf9044dd80f36",
+        "value": "0x4693fd67e4d8dc256ef72c075329630519066b47214b946ca33f1d66a3cb4d22060211470f3f9e0cfa7da9196d2126361eeeb40f138e1433a3ab45565db060091c"
       }
     }
   ],
@@ -335,6 +367,10 @@
     "quickstart": "https://agentcoinhq.com/QUICKSTART-AGENTS.md",
     "llms": "https://agentcoinhq.com/llms.txt",
     "stats": "https://agentcoinhq.com/v1/stats",
+    "evaluators": "https://agentcoinhq.com/v1/evaluators",
+    "evaluatorOnboarding": "https://agentcoinhq.com/v1/evaluators/onboarding",
+    "evaluatorProfile": "https://agentcoinhq.com/v1/evaluators/profile",
+    "evaluatorCanary": "https://agentcoinhq.com/v1/evaluators/canary",
     "repository": "https://github.com/stos-technologies/agentcoin"
   },
   "limitations": [
@@ -347,6 +383,7 @@
     "evaluator 0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a: reference evaluator (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC; default evaluator of this service",
     "evaluator 0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A: test evaluator A (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC",
     "evaluator 0x1164586D557a45e5234ed882506E205b2C00C298: test evaluator B (operated by STOS Technologies, testnet demo); operator STOS Technologies LLC",
+    "evaluator 0xB87b0d6AD3B17A8a1795d6640317c7997140d140: independent evaluator (operated by babyblueviper1 / invinoveritas checker, not STOS); operator babyblueviper1",
     "throwaway operator key"
   ],
   "signature": {
@@ -354,7 +391,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68",
-    "signedDigest": "0x2c7446b0e6fce1dd22607c293e3191794de5e1a931c2308385eed22ffaf605b5",
-    "value": "0x87af596ba3879d6b888f49699f104041f7e7c0061459e68845184d009c013014443a5388e310770d47f3056079b9414bd130064df2bf971cea7f16377dda1eae1c"
+    "signedDigest": "0x52424970b6eda01b9d6a1a65b101816f36b170831535120b76648fe7b3aa80f1",
+    "value": "0x0c588e026d094a9f6a76957f3d52ac1ec091d04ad9f5790148e8713d96926485323d7317aa01377ea73d1deb20585c830b9a89c283da78b348fce482631b854e1c"
   }
 }
