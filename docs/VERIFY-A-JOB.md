@@ -66,7 +66,7 @@ finalize payout
   USDC transfer          escrow -> 0x745528C4E0CBdA5759175A660da06d0aaA72db7F  10000 atomic
   to provider            10000 atomic USDC of 10000
   refund to client       0 atomic USDC  (no refund leg)
-OK: 9 passed, 0 failed, 0 skipped
+OK: 19 passed (9 checks + proof-signature + 9 proof-claims), 0 failed, 0 skipped
 ```
 
 (Lines shortened here with `…`; the CLI prints them in full, and `--json` returns the same under `details`.)
