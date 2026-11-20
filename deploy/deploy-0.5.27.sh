@@ -1,58 +1,59 @@
-#!/usr/bin/env bash
-# PREPARED, NOT RUN. Deploy agentcoin-testnet 0.5.27 (signed job proofs: GET /v1/jobs/{id}/proof) on the droplet.
-# Needs Carter's explicit approval before anyone runs it. Run as root on the droplet from the directory holding the context tarball:
-#   bash deploy-0.5.27.sh /root/agentcoin-context-0.5.27.tgz <expected-context-sha256>
-# Build the context locally with: bash deploy/make-context.sh /tmp/agentcoin-context-0.5.27.tgz   (git-tracked files + ABIs only; no keys)
-# Scope: docker objects named agentcoin-* only. Caddy, the firewall and every other container are never touched. AGC stays OFF.
+#!/bin/bash
+# Deploy agentcoin-testnet:0.5.27 on ai-agents-01 (signed job proofs, GET /v1/jobs/{id}/proof). Modeled on /root/agentcoin-deploy-0.5.26.sh.
+# Scoped to agentcoin-* only. Does not touch Caddy, other services, agentcoin-evaluator-a/b, or host-wide docker prune. AGC stays off. Never prints env values.
+# Expects /root/agentcoin-context-0.5.27.tgz (built with deploy/make-context.sh from the release/0.5.27 commit).
 set -euo pipefail
-CTX=${1:?context tarball}; WANT=${2:?expected sha256 of the tarball}
-NEW=0.5.27; PREV=0.5.26
-IMG=agentcoin-testnet:$NEW
-LIVE=agentcoin-testnet
-ROLLBACK=agentcoin-testnet-$PREV            # rollback container (the current live one, renamed)
-STATE=/var/lib/agentcoin; ENVF=/etc/agentcoin/testnet.env
-TS=$(date -u +%Y%m%dT%H%M%SZ)
-
-[ "$(sha256sum "$CTX" | cut -d' ' -f1)" = "$WANT" ] || { echo "context sha256 mismatch"; exit 1; }
-[ -r "$ENVF" ] || { echo "missing $ENVF"; exit 1; }
-# AGC must stay off: refuse if the env file turns anything AGC on.
-if grep -Eiq '^(AGENTCOIN_)?AGC[A-Z_]*=(1|true|on|yes)' "$ENVF" || grep -Eq '^AGC_FIRST=' "$ENVF"; then echo "AGC flag set in $ENVF; refusing"; exit 1; fi
-docker inspect "$LIVE" >/dev/null                          # the live container exists
-docker image inspect "agentcoin-testnet:$PREV" >/dev/null || true
-! docker inspect "$ROLLBACK" >/dev/null 2>&1 || { echo "$ROLLBACK already exists (previous rollback); rename or remove it deliberately first"; exit 1; }
-
-echo "== before"; curl -fsS http://127.0.0.1:8402/ | head -c 300; echo
-# 1. back up state + env (copies, nothing removed)
-for f in router.sqlite jobcache.sqlite jobs.json stats.json optouts.json; do [ -e "$STATE/$f" ] && cp -p "$STATE/$f" "$STATE/$f.bak-pre-$NEW"; done
-cp -p "$ENVF" "$ENVF.bak-pre-$NEW"
-
-# 2. build the new image from the context (only touches the agentcoin-testnet:$NEW tag)
-B=$(mktemp -d); tar xzf "$CTX" -C "$B"
-docker build -t "$IMG" "$B"; rm -rf "$B"
-docker image inspect "$IMG" --format 'image {{.Id}}'
-
-# 3. swap: stop+rename live to the rollback name (kept, not removed), start the new one with the documented flags
-docker stop "$LIVE"
-docker rename "$LIVE" "$ROLLBACK"
-if ! docker run -d --name "$LIVE" --restart unless-stopped --network host --memory 512m --cpus 1 \
-     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-     --env-file "$ENVF" -v "$STATE:/var/lib/agentcoin" "$IMG"; then
-  echo "start failed; rolling back"; docker rm -f "$LIVE" 2>/dev/null || true
-  docker rename "$ROLLBACK" "$LIVE"; docker start "$LIVE"; exit 1
-fi
-
-# 4. health gate (bounded ~60 s); roll back automatically if it does not come up as $NEW
-ok=0
-for i in $(seq 1 20); do
-  sleep 3
-  if curl -fsS http://127.0.0.1:8402/ 2>/dev/null | grep -q "\"$NEW\""; then ok=1; break; fi
+T=0.5.27
+PREV=0.5.26
+echo "=== AGC check (names only) ==="
+if grep -E '^AGC_' /etc/agentcoin/testnet.env >/dev/null; then echo "AGC env present; refusing"; exit 1; fi
+echo "AGC_ lines: 0"
+echo "=== preflight ==="
+docker inspect agentcoin-testnet --format '{{.Config.Image}}' | grep -qx "agentcoin-testnet:$PREV" || { echo "running image is not $PREV; refusing"; exit 1; }
+if docker inspect agentcoin-testnet-$PREV >/dev/null 2>&1; then echo "agentcoin-testnet-$PREV already exists; refusing swap"; exit 1; fi
+echo "=== backups bak-pre-$T ==="
+for f in router.sqlite jobcache.sqlite jobs.json stats.json optouts.json; do
+  if [ -f /var/lib/agentcoin/$f ]; then cp -a /var/lib/agentcoin/$f /var/lib/agentcoin/$f.bak-pre-$T; echo "backed up $f"; else echo "skip missing $f"; fi
 done
-if [ "$ok" != 1 ]; then
-  echo "health gate failed; rolling back to $ROLLBACK"
-  docker rm -f "$LIVE"; docker rename "$ROLLBACK" "$LIVE"; docker start "$LIVE"; exit 1
-fi
-echo "== after"
-curl -fsS http://127.0.0.1:8402/v1/jobs/30/proof | head -c 400; echo
-curl -fsS https://agentcoinhq.com/v1/jobs/30/proof | head -c 200; echo
-echo "deployed $NEW at $TS. rollback: docker rm -f $LIVE && docker rename $ROLLBACK $LIVE && docker start $LIVE"
-echo "next (locally, not here): npx @agentkoin/judge-kit@testnet verify 30  (after the judge-kit publish); re-sign artifacts is NOT needed (content unchanged)."
+cp -a /etc/agentcoin/testnet.env /etc/agentcoin/testnet.env.bak-pre-$T
+echo "backed up testnet.env (file only, contents not printed)"
+echo "=== build image ==="
+echo "context sha256: $(sha256sum /root/agentcoin-context-$T.tgz | cut -d' ' -f1)"
+rm -rf /root/agentcoin-build-$T
+mkdir /root/agentcoin-build-$T
+tar xzf /root/agentcoin-context-$T.tgz -C /root/agentcoin-build-$T
+docker build -q -t agentcoin-testnet:$T /root/agentcoin-build-$T
+echo -n "IMAGE_ID="; docker image inspect agentcoin-testnet:$T --format '{{.Id}}'
+echo "=== swap: keep $PREV as stopped rollback agentcoin-testnet-$PREV ==="
+docker stop agentcoin-testnet
+docker rename agentcoin-testnet agentcoin-testnet-$PREV
+docker run -d --name agentcoin-testnet --restart unless-stopped --network host \
+  --env-file /etc/agentcoin/testnet.env \
+  -v /var/lib/agentcoin:/var/lib/agentcoin \
+  agentcoin-testnet:$T
+rollback() {
+  echo "CHECK FAILED; rolling back to $PREV"
+  docker rm -f agentcoin-testnet || true
+  docker rename agentcoin-testnet-$PREV agentcoin-testnet
+  docker start agentcoin-testnet
+  sleep 2
+  curl -sS -o /dev/null -w "rollback healthz %{http_code}\n" http://127.0.0.1:8402/healthz || true
+  exit 1
+}
+ok=0
+for i in $(seq 1 30); do
+  code=$(curl -sS -o /tmp/agentcoin-healthz.json -w '%{http_code}' http://127.0.0.1:8402/healthz || echo "000")
+  if [ "$code" = "200" ]; then echo "healthz $code after ${i}s"; cat /tmp/agentcoin-healthz.json; echo; ok=1; break; fi
+  echo "healthz $code, retry $i"; sleep 1
+done
+[ "$ok" = 1 ] || rollback
+ver=$(curl -sS -H 'accept: application/json' http://127.0.0.1:8402/ | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))')
+echo "JSON / version=$ver"; [ "$ver" = "$T" ] || rollback
+pc=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8402/privacy); echo "privacy $pc"; [ "$pc" = "200" ] || rollback
+nc=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:8402/v1/notarize); echo "notarize $nc"; [ "$nc" = "402" ] || rollback
+for id in 30 31; do
+  sc=$(curl -sS -o /tmp/agentcoin-proof-$id.json -w '%{http_code}' http://127.0.0.1:8402/v1/jobs/$id/proof); echo "proof $id $sc"; [ "$sc" = "200" ] || rollback
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["schema"]=="agentkoin-job-proof/v1" and d.get("signature",{}).get("value")' /tmp/agentcoin-proof-$id.json || rollback
+done
+docker ps -a --filter name=agentcoin-testnet --format "table {{.Names}}\t{{.Image}}\t{{.Status}}" | head -4
+echo "DEPLOY_OK"
