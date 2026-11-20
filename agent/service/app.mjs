@@ -40,12 +40,13 @@ import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escro
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
-import { OUTCOMES } from "../lib/config.mjs";
+import { OUTCOMES, NET } from "../lib/config.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
 import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
+import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
@@ -220,6 +221,8 @@ function endpointLabel(p) {
   if (p.startsWith("/v1/notarize/")) return "/v1/notarize/{id}";
   if (p.startsWith("/v1/criteria/")) return "/v1/criteria/{hash}";
   if (p.startsWith("/v1/deliverables/")) return "/v1/deliverables/{id}";
+  if (/^\/v1\/escrows\/0x[0-9a-fA-F]{40}\/jobs\/\d+\/proof$/.test(p)) return "/v1/escrows/{escrow}/jobs/{id}/proof";
+  if (/^\/v1\/jobs\/\d+\/proof$/.test(p)) return "/v1/jobs/{id}/proof";
   if (p.startsWith("/v1/jobs/")) return "/v1/jobs/{id}";
   if (p.startsWith("/v1/services/")) return p.replace(/svc_[0-9a-f]+/, "{id}");
   if (p.startsWith("/v1/orders/")) return p.replace(/ord_[0-9a-f]+/, "{id}");
@@ -638,6 +641,61 @@ export function createApp(opts = {}) {
   const criteriaJobBySpec = (specHash) => Object.entries(jobs.jobs).find(([, j]) => j.criteria?.specHash === specHash);
   const criteriaRefs = (c) => ({ vocabulary: CRITERIA_VOCABULARY, specHash: c.specHash, criteriaUrl: URL_("/v1/criteria/" + c.specHash.slice(2)), deliverableUrl: URL_("/v1/deliverables/" + c.id) });
 
+  // ---- self-verifying job proofs: GET /v1/jobs/{id}/proof, GET /v1/escrows/{escrow}/jobs/{id}/proof ----
+  const proofCache = new Map(); // "<escrow>:<id>" -> signed proof, kept only for terminal jobs (immutable)
+  const proofLinks = (jobId, escrowAddr = null) => {
+    const isDefault = !escrowAddr || getAddress(escrowAddr) === contracts().escrow.address;
+    const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
+    return { proofUrl: proof, verifyCommand: `npx @agentkoin/judge-kit verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
+  };
+  async function buildJobProof(escrowAddr, jobId) {
+    const escrow = getAddress(escrowAddr);
+    const key = `${escrow}:${jobId}`;
+    if (proofCache.has(key)) return proofCache.get(key);
+    const isDefault = escrow === contracts().escrow.address;
+    const st = isDefault ? jobs.get(String(jobId)) : null;
+    const hints = { deliverableUrls: [], criteriaUrls: [] };
+    if (st) {
+      Object.assign(hints, { fundTx: st.settleTx, submitTx: st.submitTx, verdictTx: st.verdictTx, settleTx: st.finalizeTx });
+      if (st.criteria) {
+        hints.deliverableUrls.push(URL_("/v1/deliverables/" + st.criteria.id));
+        hints.criteriaUrls.push(URL_("/v1/criteria/" + st.criteria.specHash.slice(2)));
+      } else hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId));
+    } else if (isDefault) hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId)); // default-mode notarize jobs: receipt at the status URL
+    // our own URLs are answered from local state (no self-HTTP); everything else is fetched
+    const fetchBytes = async (url) => {
+      const cm = url.startsWith(URL_("/v1/criteria/")) ? url.slice(URL_("/v1/criteria/").length).match(/^[0-9a-f]{64}$/) : null;
+      if (cm) {
+        const jb = criteriaJobBySpec("0x" + cm[0]);
+        const doc = criteriaCache.get(cm[0])?.document ?? (jb && criteriaOffer({ baseUrl: cfg.publicUrl, params: { digest: jb[1].criteria.digest, nonce: jb[1].criteria.nonce, id: jb[1].criteria.id }, chainId: CHAIN_ID, escrow: contracts().escrow.address }).document);
+        if (doc) return { bytes: criteriaBytes(doc) };
+      }
+      const dm = url.startsWith(URL_("/v1/deliverables/")) ? parseDeliverableId(url.slice(URL_("/v1/deliverables/").length)) : null;
+      if (dm) {
+        const jb = criteriaJob(dm.id);
+        if (jb?.[1].receipt) return { bytes: deliverableBytes(jb[1].receipt) };
+      }
+      const nm = url.startsWith(URL_("/v1/notarize/")) ? url.slice(URL_("/v1/notarize/").length).match(/^\d+$/) : null;
+      if (nm && jobs.get(nm[0])?.receipt) return { bytes: Buffer.from(JSON.stringify({ receipt: jobs.get(nm[0]).receipt })) };
+      return fetchBytesDefault(url);
+    };
+    const ev = await collectProof({ client: publicClient, escrow, jobId, hints, window: NET.maxLogRange || 50000, maxCalls: 40, fetchBytes });
+    if (!ev.exists) return null;
+    const stos = new Set(internalAddrs().map((a) => a.toLowerCase()));
+    const evaluatorAddr = getAddress(ev.job.evaluator);
+    const bundle = proofBundle(ev, { links: { job: URL_(`/v1/jobs/${jobId}`), ...proofLinks(jobId, escrow), agentCard: links.agentCard, jwks: URL_("/.well-known/jwks.json") }, generatedAt: new Date().toISOString(), ...VALUE_LABEL });
+    bundle.deliverable.candidateUrls = hints.deliverableUrls;
+    bundle.criteria.candidateUrls = hints.criteriaUrls;
+    bundle.evaluator = { ...(bundle.evaluator ?? { address: evaluatorAddr }), stosOperated: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator(), operator: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator() ? "STOS Technologies LLC" : null, trackRecordUrl: URL_("/v1/evaluators/" + evaluatorAddr) };
+    let out = bundle;
+    if (wallets().operatorKey) {
+      const signed = await signEip191(bundle, wallets().operatorKey);
+      out = { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${CHAIN_ID}:${signed.signature.signer}#secp256k1` } };
+    } else out = { ...bundle, signature: null };
+    if (["Settled", "Expired", "Cancelled"].includes(ev.job.state)) proofCache.set(key, out);
+    return out;
+  }
+
   let notarySeedId = null;
   let lq = null;
   async function registerNotarySeed() {
@@ -982,7 +1040,7 @@ export function createApp(opts = {}) {
     stats.inc("jobsSubmitted");
     if (reservation) reservations.set(key, reservation);
     jobs.put(key, { status: "submitted", submitTx: sub.hash });
-    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: crit ? VERIFY_TEXT_CRITERIA : VERIFY_TEXT, status: links.notarize + "/" + key, ...(crit ? { criteria: criteriaRefs(crit) } : {}) };
+    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: crit ? VERIFY_TEXT_CRITERIA : VERIFY_TEXT, status: links.notarize + "/" + key, ...proofLinks(s.jobId.toString()), ...(crit ? { criteria: criteriaRefs(crit) } : {}) };
   }
 
   // ---- background evaluator + finalizer ----
@@ -1110,6 +1168,7 @@ export function createApp(opts = {}) {
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
+- Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx @agentkoin/judge-kit verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
@@ -1315,7 +1374,10 @@ export function createApp(opts = {}) {
     ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),
     // legacy (unadvertised) aliases kept for v0.4 clients
     quote: (i) => quote(i),
-    get_job_status: (i) => jobStatus(i.jobId),
+    get_job_status: async (i) => {
+      const st = await jobStatus(i.jobId);
+      return st?.exists === false ? st : { ...st, ...proofLinks(String(i.jobId)) };
+    },
     get_evaluator_reputation: (i) => evaluatorReputation(i.evaluator),
     verify_attestation: (i) => verifyDocument(typeof i.document === "string" ? JSON.parse(i.document) : i.document, { expectedSigner: i.expectedSigner }),
   };
@@ -1437,7 +1499,22 @@ export function createApp(opts = {}) {
           }
         }
         if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
-        if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));
+        {
+          const pm = p.match(/^\/v1\/jobs\/(\d+)\/proof$/) ?? null;
+          const em = p.match(/^\/v1\/escrows\/(0x[0-9a-fA-F]{40})\/jobs\/(\d+)\/proof$/);
+          if (pm || em) {
+            const escrowAddr = em ? getAddress(em[1]) : contracts().escrow.address;
+            if (!PROOF_ESCROWS[escrowAddr.toLowerCase()] && escrowAddr !== contracts().escrow.address) return json(res, 404, { error: "escrow is not a known AgentKoin JobEscrow deployment", known: Object.keys(PROOF_ESCROWS).map(getAddress) });
+            const proof = await buildJobProof(escrowAddr, (em ?? pm)[em ? 2 : 1]);
+            if (!proof) return json(res, 404, { error: "job does not exist on this escrow" });
+            return json(res, 200, proof, { "cache-control": ["Settled", "Expired", "Cancelled"].includes(proof.job.state) ? "public, max-age=3600" : "no-store" });
+          }
+        }
+        if (p.startsWith("/v1/jobs/")) {
+          const jid = p.split("/")[3];
+          const st = await jobStatus(jid);
+          return json(res, 200, st?.exists === false ? st : { ...st, ...proofLinks(jid) });
+        }
         // opt-in criteria mode: criteria documents (immutable, exact bytes) and byte-exact receipts (deliverables)
         const crm = p.match(/^\/v1\/criteria\/([0-9a-f]{64})$/);
         if (crm) {
