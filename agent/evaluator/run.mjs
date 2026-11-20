@@ -24,12 +24,13 @@ const ESCROW_ABI = parseAbi([
 ]);
 const SUBMITTED = 3;
 
+import { deliverableSha256 } from "../lib/criteria.mjs";
 export const receiptHash = (receipt) => keccak256(toBytes(jcs(receipt)));
 
 /** Pure check of a notary receipt against the on-chain job. Returns { ok, reason }. */
 export function checkReceipt({ receipt, job, jobId, escrow, chainId, settleLogs }) {
   if (!receipt || typeof receipt !== "object") return { ok: false, reason: "no receipt" };
-  if (receiptHash(receipt).toLowerCase() !== String(job.deliverableHash).toLowerCase()) return { ok: false, reason: "receipt hash != deliverableHash" };
+  if (![receiptHash(receipt), deliverableSha256(receipt)].includes(String(job.deliverableHash).toLowerCase())) return { ok: false, reason: "receipt hash != deliverableHash" };
   if (String(receipt.jobId) !== String(jobId)) return { ok: false, reason: "receipt.jobId mismatch" };
   if (Number(receipt.chainId) !== Number(chainId)) return { ok: false, reason: "receipt.chainId mismatch" };
   if (!receipt.escrow || getAddress(receipt.escrow) !== getAddress(escrow)) return { ok: false, reason: "receipt.escrow mismatch" };

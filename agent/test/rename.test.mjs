@@ -11,7 +11,7 @@ const AGENT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 identifiers stay", async () => {
   const { createApp, VERSION } = await import("../service/app.mjs");
-  assert.equal(VERSION, "0.5.25");
+  assert.equal(VERSION, "0.5.26");
 
   const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "acrename-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
   await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
@@ -22,7 +22,7 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
     assert.equal(index.service, "AgentKoin testnet service");
     assert.equal(index.formerly, "AgentCoin");
     assert.equal(index.ticker, "AGK");
-    assert.equal(index.version, "0.5.25");
+    assert.equal(index.version, "0.5.26");
     assert.ok(index.links.trustManifest.endsWith("/.well-known/agentcoin-trust.json"));
     assert.ok(index.links.index.endsWith("/.well-known/agentcoin-index.json"));
     const firstKeys = Object.keys(index).slice(0, 7);
@@ -39,11 +39,11 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
     assert.match(openapi.info.description, /Formerly AgentCoin/);
 
     const card = await (await get("/.well-known/mcp/server-card.json")).json();
-    assert.equal(card.serverInfo.name, "agentcoin-local"); // NETWORK defaults to local in tests unless set
-    // Name is the live identifier; on base-sepolia it is agentcoin-base-sepolia. In this unit test the default network may be local.
+    assert.equal(card.serverInfo.name, "agentkoin-local"); // NETWORK defaults to local in tests; on base-sepolia it is agentkoin-base-sepolia
+    assert.equal(card.serverInfo.version, VERSION);
     assert.equal(card.serverInfo.title, "AgentKoin router + escrow (Base Sepolia testnet)");
     assert.equal(card.serverInfo.formerly, "AgentCoin");
-    assert.deepEqual(card.serverInfo.aliases, [card.serverInfo.name]);
+    assert.deepEqual(card.serverInfo.aliases, ["agentcoin-local"]); // former name kept as alias
 
     const brandPath = path.join(AGENT, "static", "agentcoin-brand.json");
     const brandFile = JSON.parse(readFileSync(brandPath, "utf8"));

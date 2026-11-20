@@ -25,6 +25,7 @@ import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "..
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { jcs } from "../lib/canonical.mjs";
+import { parseCriteriaParams, parseDeliverableId, criteriaOffer, criteriaBytes, deliverableBytes, deliverableSha256, CRITERIA_VOCABULARY } from "../lib/criteria.mjs";
 import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
@@ -35,6 +36,7 @@ import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
+import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
@@ -43,7 +45,8 @@ import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
-export const VERSION = "0.5.25";
+import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
+export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
@@ -121,7 +124,7 @@ function serial(name, fn) {
 export const REFERENCE_EVALUATOR_LABEL = "reference evaluator (operated by STOS Technologies, testnet demo)";
 export const referenceEvaluator = () => wallets().evaluator.account.address;
 export const defaultEvaluator = () => (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_DEFAULT_EVALUATOR ?? "").trim()) ? getAddress(env.AGENTCOIN_DEFAULT_EVALUATOR.trim()) : referenceEvaluator());
-export const notaryOffer = (evaluator = null) => ({ provider: wallets().provider.account.address, evaluator: evaluator ? getAddress(evaluator) : defaultEvaluator(), amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash: SPEC_HASH });
+export const notaryOffer = (evaluator = null, specHash = SPEC_HASH) => ({ provider: wallets().provider.account.address, evaluator: evaluator ? getAddress(evaluator) : defaultEvaluator(), amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash });
 const offerJson = (o) => ({ provider: o.provider, evaluator: o.evaluator, amount: o.amount.toString(), deadlineSeconds: Number(o.deadlineSeconds), specHash: o.specHash });
 
 // ---------------- persistent state (jobs; no personal data) ----------------
@@ -215,6 +218,8 @@ function require_sha256(s) {
 function endpointLabel(p) {
   if (p === "/v1/notarize/example" || p === "/v1/notarize/schema.json") return p;
   if (p.startsWith("/v1/notarize/")) return "/v1/notarize/{id}";
+  if (p.startsWith("/v1/criteria/")) return "/v1/criteria/{hash}";
+  if (p.startsWith("/v1/deliverables/")) return "/v1/deliverables/{id}";
   if (p.startsWith("/v1/jobs/")) return "/v1/jobs/{id}";
   if (p.startsWith("/v1/services/")) return p.replace(/svc_[0-9a-f]+/, "{id}");
   if (p.startsWith("/v1/orders/")) return p.replace(/ord_[0-9a-f]+/, "{id}");
@@ -293,6 +298,38 @@ export function createApp(opts = {}) {
       const address = getAddress(d.address);
       return { ...d, address, hasPaid: stats.payers.has(address.toLowerCase()) };
     });
+  // Escrow-direct jobs (v0.5/v0.6 escrows) for /v1/stats: lazy, cached, bounded RPC reads (see escrow-stats.mjs).
+  let escrowIdx = opts.escrowStatsIndex ?? null;
+  const escrowStatsIndex = () => {
+    if (escrowIdx) return escrowIdx;
+    const primaryAddr = contracts().escrow.address;
+    const defaults = DEFAULT_ESCROWS[CHAIN_ID] ?? [{ label: "escrow", address: primaryAddr, primary: true }];
+    escrowIdx = new EscrowJobIndex({
+      escrows: defaults.map((e) => ({ ...e, primary: e.address.toLowerCase() === primaryAddr.toLowerCase() })),
+      reader: {
+        jobCount: (e) => read({ address: e.address, abi: ABI.escrow }, "jobCount", []),
+        getJob: async (e, id) => {
+          const j = await read({ address: e.address, abi: ABI.escrow }, "getJob", [BigInt(id)]);
+          return { client: j.client, evaluator: j.evaluator, state: STATES[j.state], slashBase: j.slashBase };
+        },
+      },
+      file: path.join(cfg.stateDir, "escrow-stats-cache.json"),
+      ttlMs: Number(env.AGENTCOIN_ESCROW_STATS_TTL_MS ?? 120_000),
+    });
+    return escrowIdx;
+  };
+  const escrowDirectStats = async () => {
+    try {
+      const idx = escrowStatsIndex();
+      const p = idx.refresh();
+      if (idx.source === "none") await Promise.race([p, new Promise((r) => setTimeout(r, 8000))]);
+      const internal = knownInternalAddresses({ internalAddrs: [...internalAddrs(), referenceEvaluator()], knownEvaluators: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), deploymentsDir: path.join(ROOT, "deployments") });
+      const outsidePayers = [...stats.payers].filter((a) => !internal.has(a));
+      return idx.snapshot({ internal, notarizeJobIds: Object.keys(jobs.jobs).filter((k) => /^\d+$/.test(k)), notarizePayers: outsidePayers });
+    } catch (e) {
+      return { error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 160) };
+    }
+  };
   const chainCtx = {
     get usdc() {
       return contracts().usdc.address;
@@ -340,6 +377,17 @@ export function createApp(opts = {}) {
     return true;
   }
 
+  // criteria mode (opt-in): the default entries above, re-bound to the sha256 criteria specHash (payTo is offer-bound)
+  async function exactRequirementsCrit(ev, crit) {
+    const base = await exactRequirements(ev);
+    const o = notaryOffer(ev, crit.specHash);
+    const payTo = await read(contracts().routeFactory, "routeFor", [o]);
+    return { ...base, payTo, extra: { ...base.extra, agentcoin: { ...base.extra.agentcoin, offer: offerJson(o), criteria: crit.metadata } } };
+  }
+  async function escrowRequirementsCrit(ev, crit) {
+    const base = await escrowRequirements(ev);
+    return { ...base, extra: { ...base.extra, specHash: crit.specHash, criteria: crit.metadata } };
+  }
   async function exactRequirements(chosen = null) {
     const c = contracts();
     const o = notaryOffer(chosen);
@@ -564,6 +612,32 @@ export function createApp(opts = {}) {
   }
   const chosenFrom = (u, pp) => u.searchParams.get("evaluator") ?? pp?.accepted?.extra?.agentcoin?.offer?.evaluator ?? pp?.accepted?.extra?.settlement?.evaluator ?? null;
 
+  // ---- opt-in gvp-criteria-checks/1 mode (?spec=gvp-criteria-checks/1&digest=0x..[&nonce=..]); default mode is untouched ----
+  const criteriaCache = new Map(); // specHash hex (no 0x) -> criteria offer; bounded, for unpaid GET /v1/criteria/<sha256>
+  const rememberCriteria = (co) => {
+    criteriaCache.delete(co.specHash.slice(2));
+    criteriaCache.set(co.specHash.slice(2), co);
+    if (criteriaCache.size > 1000) criteriaCache.delete(criteriaCache.keys().next().value);
+    return co;
+  };
+  const critBuild = (params) => rememberCriteria(criteriaOffer({ baseUrl: cfg.publicUrl, params, chainId: CHAIN_ID, escrow: contracts().escrow.address }));
+  // query wins; otherwise the criteria the payer echoes in PAYMENT-SIGNATURE accepted.extra[.agentcoin].criteria
+  function critFrom(u, pp = null) {
+    let params = parseCriteriaParams((k) => u.searchParams.get(k));
+    if (!params && pp) {
+      const m = pp?.accepted?.extra?.agentcoin?.criteria ?? pp?.accepted?.extra?.criteria;
+      const dl = m?.deliverableUrl ? String(m.deliverableUrl).split("/v1/deliverables/")[1] : null;
+      const pd = dl ? parseDeliverableId(dl) : null;
+      if (pd) params = { digest: pd.digest, nonce: pd.nonce, id: pd.id };
+    }
+    if (!params) return { crit: null };
+    if (params.error) return { error: params.error };
+    return { crit: critBuild(params) };
+  }
+  const criteriaJob = (id) => Object.entries(jobs.jobs).find(([, j]) => j.criteria?.id === id && j.status !== "failed");
+  const criteriaJobBySpec = (specHash) => Object.entries(jobs.jobs).find(([, j]) => j.criteria?.specHash === specHash);
+  const criteriaRefs = (c) => ({ vocabulary: CRITERIA_VOCABULARY, specHash: c.specHash, criteriaUrl: URL_("/v1/criteria/" + c.specHash.slice(2)), deliverableUrl: URL_("/v1/deliverables/" + c.id) });
+
   let notarySeedId = null;
   let lq = null;
   async function registerNotarySeed() {
@@ -638,7 +712,7 @@ export function createApp(opts = {}) {
   // agentcoin.payment (non-USDC payments only) sits in the footer, outside the receipt, so responseSchemaHash is unchanged.
   const statusBody = async (jobId, j) => {
     const footer = await notaryFooter(jobId, j.receipt);
-    return { jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, agentcoin: j.payment ? { ...footer, payment: j.payment } : footer };
+    return { jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, ...(j.criteria ? { criteria: criteriaRefs(j.criteria) } : {}), agentcoin: j.payment ? { ...footer, payment: j.payment } : footer };
   };
   // Jobs settled through the CrossCurrencySettler before v0.5.15 have no stored payment record: rebuild it once from the
   // settle tx's CrossCurrencySettled event and store it. Checked at most once per job per process for other jobs.
@@ -658,6 +732,7 @@ export function createApp(opts = {}) {
       return j;
     }
   }
+  const VERIFY_TEXT_CRITERIA = "sha256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; the receipt is served byte-exact at criteria.deliverableUrl; sha256(RFC8785(criteria document)) == getJob(jobId).specHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)";
   const VERIFY_TEXT = "keccak256(RFC8785(receipt)) == JobEscrow.getJob(jobId).deliverableHash; receiptSignature is EIP-191 by the operator over RFC8785(receipt)";
   let paidExampleCache = null;
   async function paidExampleCore() {
@@ -709,7 +784,18 @@ export function createApp(opts = {}) {
   }
   // PAYMENT-REQUIRED header copy (agent/lib/header402.mjs): no inline bazaar output.example, no agentcoin-escrow extension,
   // no agentcoin-swap entry (all listed in bodyOnly). The JSON body keeps the full challenge.
-  const headerPR = (pr) => headerCopy(pr, agc);
+  // criteria mode (opt-in): the 402 header stays inside the 6,144 B budget. The criteria document and the agentcoin-escrow
+  // entry are body-only (the document is also served at criteriaUrl); the exact entry keeps specHash and the URLs.
+  const slimCriteria = (a) => {
+    const slim = (o) => (o?.criteria ? { ...o, criteria: { vocabulary: o.criteria.vocabulary, specHash: o.criteria.specHash, criteriaUrl: o.criteria.criteriaUrl, deliverableUrl: o.criteria.deliverableUrl } } : o);
+    const ag = a.extra?.agentcoin ? slim(a.extra.agentcoin) : null;
+    return ag ? { ...a, extra: { ...a.extra, agentcoin: ag } } : a;
+  };
+  const headerPR = (pr) => {
+    const h = headerCopy(pr, agc);
+    if (!pr.accepts.some((a) => a.extra?.criteria?.document || a.extra?.agentcoin?.criteria?.document)) return h;
+    return { ...h, accepts: h.accepts.filter((a) => a.scheme !== "agentcoin-escrow").map(slimCriteria), bodyOnly: [...h.bodyOnly, "accepts.agentcoin-escrow", "accepts[].extra.agentcoin.criteria.document"] };
+  };
   // AD-009: EURC-in / USDC-out entry, appended after the unchanged USDC entries. Quote cached briefly (one eth_call per window).
   let swapCache = null;
   const swapOffer = (ev = null) => {
@@ -741,9 +827,9 @@ export function createApp(opts = {}) {
     const toAgc = agc.swapOut && getAddress(v.struct.escrow) === agc.adapter;
     return { transaction: hash, jobId: r.jobId, blockNumber: receipt.blockNumber, payer: v.payer, ...(toAgc ? { escrow: agc.escrow } : {}), payment: toAgc ? agcSwapPaymentRecord(payment, agc) : payment };
   }
-  const paymentRequired = async (error, ev = null) => {
+  const paymentRequired = async (error, ev = null, crit = null) => {
     // AGC exact (AD-010, local only) keeps the default evaluator: the AGC registry is separate from the USDC registry
-    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: await exactRequirements(ev), agcExact: ev ? null : await agcExactEntry(), escrow: await escrowRequirements(ev), swap: await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
+    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactRequirements(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -773,7 +859,7 @@ export function createApp(opts = {}) {
     let chainOk = false;
     try {
       const j = await read(escrowByAddress(receipt?.escrow), "getJob", [BigInt(receipt?.jobId ?? jobId)]);
-      chainOk = !!receipt && String(j.deliverableHash).toLowerCase() === receiptHash(receipt).toLowerCase();
+      chainOk = !!receipt && [receiptHash(receipt), deliverableSha256(receipt)].includes(String(j.deliverableHash).toLowerCase());
     } catch {}
     checks.onchainDeliverableHashMatches = chainOk;
     let sigOk = null;
@@ -841,7 +927,7 @@ export function createApp(opts = {}) {
     return null;
   }
 
-  async function verifyEscrowJob(paymentPayload) {
+  async function verifyEscrowJob(paymentPayload, crit = null) {
     const c = contracts();
     const o = notaryOffer();
     const { jobId, txHash } = paymentPayload.payload ?? {};
@@ -859,19 +945,20 @@ export function createApp(opts = {}) {
     // AD-011 Fix 1: the buyer's evaluator choice stands (the escrow already required an active registry evaluator)
     if (getAddress(j.provider) !== o.provider) return { isValid: false, invalidReason: "job provider mismatch" };
     if (j.amount < cfg.price) return { isValid: false, invalidReason: "job amount < price" };
-    if (j.specHash !== SPEC_HASH) return { isValid: false, invalidReason: "specHash mismatch" };
+    if (j.specHash !== (crit?.specHash ?? SPEC_HASH)) return { isValid: false, invalidReason: "specHash mismatch" };
+    if (crit && criteriaJob(crit.id)) return { isValid: false, invalidReason: "criteria id already used; choose a new nonce" };
     if (jobs.get(jobId)) return { isValid: false, invalidReason: "job already redeemed" };
     return { isValid: true, payer: getAddress(j.client), jobId: BigInt(jobId), blockNumber: rcpt.blockNumber, transaction: txHash, deadline: Number(j.deadline) };
   }
 
-  async function deliver(input, s, reservation) {
+  async function deliver(input, s, reservation, crit = null) {
     const key = jobKey(s.escrow, s.jobId);
     const c = { escrow: keyRef(key).escrow };
     const blk = await publicClient.getBlock({ blockNumber: s.blockNumber });
     const receipt = { v: "agentcoin-notary/v1", chainId: CHAIN_ID, escrow: c.escrow.address, jobId: s.jobId.toString(), client: s.payer, digest: input.digest, digestKind: input.digestKind, note: input.note, settleTx: s.transaction, settleBlock: s.blockNumber.toString(), notarizedAt: Number(blk.timestamp), notarizedAtIso: new Date(Number(blk.timestamp) * 1000).toISOString(), ...VALUE_LABEL };
-    const deliverableHash = receiptHash(receipt);
+    const deliverableHash = crit ? deliverableSha256(receipt) : receiptHash(receipt);
     const sig = wallets().operatorKey ? (await signEip191(receipt, wallets().operatorKey)).signature : null;
-    jobs.put(key, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now(), ...(s.payment ? { payment: s.payment } : {}) });
+    jobs.put(key, { status: "paid", payer: s.payer, settleTx: s.transaction, receipt, deliverableHash, createdAt: Date.now(), ...(crit ? { criteria: { id: crit.id, digest: crit.digest, nonce: crit.nonce, specHash: crit.specHash, hashAlg: "sha256" } } : {}), ...(s.payment ? { payment: s.payment } : {}) });
     const deadline = s.deadline ?? Number(blk.timestamp) + CONFIG.deadlineSeconds;
     let sub;
     try {
@@ -895,7 +982,7 @@ export function createApp(opts = {}) {
     stats.inc("jobsSubmitted");
     if (reservation) reservations.set(key, reservation);
     jobs.put(key, { status: "submitted", submitTx: sub.hash });
-    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: VERIFY_TEXT, status: links.notarize + "/" + key };
+    return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: crit ? VERIFY_TEXT_CRITERIA : VERIFY_TEXT, status: links.notarize + "/" + key, ...(crit ? { criteria: criteriaRefs(crit) } : {}) };
   }
 
   // ---- background evaluator + finalizer ----
@@ -1022,6 +1109,7 @@ export function createApp(opts = {}) {
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
+- Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
@@ -1109,7 +1197,7 @@ export function createApp(opts = {}) {
         summary: "x402-paid timestamp notary (0.01 test USDC via escrow)",
         "x-payment": xPayment,
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } },
-        parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }],
+        parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }, { name: "spec", in: "query", required: false, schema: { type: "string", enum: [CRITERIA_VOCABULARY] }, description: "opt-in: specHash = sha256 of an RFC 8785 criteria document (gvp-criteria-checks/1); needs digest" }, { name: "digest", in: "query", required: false, schema: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, description: "with spec: the sha256 the receipt will carry; must equal the body digest" }, { name: "nonce", in: "query", required: false, schema: { type: "string", pattern: "^[0-9a-z]{1,32}$" }, description: "with spec: distinguishes repeat notarizations of one digest" }],
         responses: {
           200: { description: `receipt + on-chain anchoring. Free sample: GET ${links.notarizeExample}?shape=post; JSON Schema: ${links.notarizeSchema} (responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH})`, content: { "application/json": { schema: schemaRef, example: paidExample } } },
           400: { description: "invalid input" },
@@ -1127,6 +1215,8 @@ export function createApp(opts = {}) {
           429: { description: "cap reached" },
         },
       } },
+      "/v1/criteria/{sha256}": { get: { summary: "criteria document (gvp-criteria-checks/1) whose sha256 over its RFC 8785 bytes is the path value; immutable", parameters: [{ name: "sha256", in: "path", required: true, schema: { type: "string", pattern: "^[0-9a-f]{64}$" } }], responses: { 200: { description: "exact document bytes", content: { "application/json": { schema: { type: "object" } } } }, 404: { description: "unknown hash" } } } },
+      "/v1/deliverables/{id}": { get: { summary: "byte-exact notary receipt (RFC 8785) for a criteria-mode job; sha256(body) is the on-chain deliverableHash; id = digest hex without 0x, plus -nonce when one was used", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "exact receipt bytes", content: { "application/json": { schema: { type: "object" } } } }, 404: { description: "no paid job" } } } },
       "/v1/notarize/example": { get: {
         summary: "free example of the paid notary response (no payment, never 402); built from a real job record",
         parameters: [{ name: "shape", in: "query", required: false, schema: { type: "string", enum: ["get", "post"] }, description: "get (default): GET /v1/notarize/{jobId} 200 shape; post: POST /v1/notarize 200 shape" }],
@@ -1206,7 +1296,7 @@ export function createApp(opts = {}) {
     if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
     stats.ref(ref, "mcpRequests");
-    const server = buildServer({ tools: RTOOLS });
+    const server = buildServer({ tools: RTOOLS, version: VERSION });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       transport.close().catch(() => {});
@@ -1246,9 +1336,11 @@ export function createApp(opts = {}) {
     if (req.method === "HEAD" && p === "/v1/notarize") {
       const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
       if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
+      const cr = critFrom(u);
+      if (cr.error) return json(res, 400, { error: cr.error });
       stats.inc("paymentRequired402");
       stats.ref(ref, "paymentRequired402");
-      const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
+      const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev, cr.crit);
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
@@ -1290,9 +1382,11 @@ export function createApp(opts = {}) {
         if (p === "/v1/notarize") {
           const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
           if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
+          const cr = critFrom(u);
+          if (cr.error) return json(res, 400, { error: cr.error });
           stats.inc("paymentRequired402");
           stats.ref(ref, "paymentRequired402");
-          const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
+          const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev, cr.crit);
           return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
         }
         if (p === "/v1/evaluators") {
@@ -1319,10 +1413,10 @@ export function createApp(opts = {}) {
         if (p === "/.well-known/mcp/server-card.json") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [`agentcoin-${NETWORK}`], version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
+          return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
-        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/agc" && agc.enabled) {
           // AD-010 reserve proof (free): reserve and supply read at one block
@@ -1344,6 +1438,26 @@ export function createApp(opts = {}) {
         }
         if (p === "/v1/quote") return json(res, 200, await quote({ amount: u.searchParams.get("amount") ?? cfg.price.toString() }));
         if (p.startsWith("/v1/jobs/")) return json(res, 200, await jobStatus(p.split("/")[3]));
+        // opt-in criteria mode: criteria documents (immutable, exact bytes) and byte-exact receipts (deliverables)
+        const crm = p.match(/^\/v1\/criteria\/([0-9a-f]{64})$/);
+        if (crm) {
+          const hit = criteriaCache.get(crm[1]);
+          let doc = hit?.document;
+          if (!doc) {
+            const jb = criteriaJobBySpec("0x" + crm[1]);
+            if (jb) doc = criteriaOffer({ baseUrl: cfg.publicUrl, params: { digest: jb[1].criteria.digest, nonce: jb[1].criteria.nonce, id: jb[1].criteria.id }, chainId: CHAIN_ID, escrow: contracts().escrow.address }).document;
+          }
+          if (!doc) return json(res, 404, { error: "unknown criteria hash (offers are built from GET /v1/notarize?spec=" + CRITERIA_VOCABULARY + "&digest=0x..)" });
+          return send_(res, 200, criteriaBytes(doc), "application/json", { "cache-control": "public, max-age=31536000, immutable", "x-criteria-sha256": crm[1] });
+        }
+        const dvm = p.match(/^\/v1\/deliverables\/([0-9a-z-]+)$/);
+        if (dvm) {
+          const pd = parseDeliverableId(dvm[1]);
+          const jb = pd ? criteriaJob(pd.id) : null;
+          if (!jb || !jb[1].receipt) return json(res, 404, { error: "no paid job for this deliverable id" });
+          const body = deliverableBytes(jb[1].receipt);
+          return send_(res, 200, body, "application/json", { "cache-control": "public, max-age=31536000, immutable", "content-length": String(body.length) });
+        }
         // free, unpaid: must precede the /v1/notarize/{id} match
         if (p === "/v1/notarize/example") return json(res, 200, await exampleBody(u.searchParams.get("shape") === "post" ? "post" : "get"));
         if (p === "/v1/notarize/schema.json") return send_(res, 200, NOTARY_RESPONSE_SCHEMA_JCS, "application/schema+json", { "x-response-schema-hash": NOTARY_RESPONSE_SCHEMA_HASH }); // JCS bytes: sha256(body) == responseSchemaHash
@@ -1429,9 +1543,11 @@ export function createApp(opts = {}) {
           if (!hdr) {
             const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
             if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
+            const cr = critFrom(u);
+            if (cr.error) return json(res, 400, { error: cr.error });
             stats.inc("paymentRequired402");
             stats.ref(ref, "paymentRequired402");
-            const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev);
+            const pr = await paymentRequired("PAYMENT-SIGNATURE header is required", ch.ev, cr.crit);
             return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
           }
           const input = parseNotarizeInput(body);
@@ -1445,6 +1561,12 @@ export function createApp(opts = {}) {
           const scheme = pp?.accepted?.scheme;
           const choice = scheme === "agentcoin-escrow" ? { ev: null } : await resolveEvaluator(chosenFrom(u, pp));
           if (choice.error) return json(res, 400, { error: choice.error, evaluators: links.evaluators });
+          const cr = critFrom(u, pp);
+          if (cr.error) return json(res, 400, { error: cr.error });
+          const crit = cr.crit;
+          if (crit && crit.digest !== input.digest) return json(res, 400, { error: "request digest differs from the digest the criteria were built for (criteria.digest)", expectedDigest: crit.digest, requestDigest: input.digest });
+          if (crit && !["exact", "agentcoin-escrow"].includes(scheme)) return json(res, 400, { error: "criteria mode supports accepted.scheme exact or agentcoin-escrow" });
+          if (crit && scheme === "exact" && agc.enabled && pp?.accepted?.asset && getAddress(pp.accepted.asset) === agc.address) return json(res, 400, { error: "criteria mode does not support the AGC asset" });
           let settled, reservation;
           let payaiHdr = {};
           if (scheme === "exact" && agc.enabled && pp?.accepted?.asset && getAddress(pp.accepted.asset) === agc.address) {
@@ -1471,8 +1593,8 @@ export function createApp(opts = {}) {
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
             }
           } else if (scheme === "exact") {
-            const reqs = await exactRequirements(choice.ev);
-            const v = await verifyExactFull(pp, reqs);
+            const reqs = crit ? await exactRequirementsCrit(choice.ev, crit) : await exactRequirements(choice.ev);
+            const v = crit && criteriaJob(crit.id) ? { isValid: false, invalidReason: "criteria id already used; choose a new nonce" } : await verifyExactFull(pp, reqs);
             if (!v.isValid && v.invalidReason === "authorization nonce already used") {
               const found = await findJobFromExactTransfer(pp, reqs);
               if (found?.jobId != null) {
@@ -1488,13 +1610,13 @@ export function createApp(opts = {}) {
               } else {
                 stats.inc("paidCallsRejected");
                 stats.inc("paymentRequired402");
-                const pr = await paymentRequired(v.invalidReason);
+                const pr = await paymentRequired(v.invalidReason, choice.ev, crit);
                 return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
               }
             } else if (!v.isValid) {
               stats.inc("paidCallsRejected");
               stats.inc("paymentRequired402");
-              const pr = await paymentRequired(v.invalidReason);
+              const pr = await paymentRequired(v.invalidReason, choice.ev, crit);
               return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
             } else {
             payaiHdr = await alongPayaiVerify(pp, reqs);
@@ -1505,17 +1627,17 @@ export function createApp(opts = {}) {
             }
             reservation = adm.reservation;
             try {
-              settled = await relayedSettle(notaryOffer(choice.ev), pp, reservation);
+              settled = await relayedSettle(notaryOffer(choice.ev, crit?.specHash), pp, reservation);
             } catch (e) {
               caps.release(reservation, { ip, payer: v.payer });
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
             }
             }
           } else if (scheme === "agentcoin-escrow") {
-            const v = await verifyEscrowJob(pp);
+            const v = await verifyEscrowJob(pp, crit);
             if (!v.isValid) {
               stats.inc("paidCallsRejected");
-              const pr = await paymentRequired(v.invalidReason);
+              const pr = await paymentRequired(v.invalidReason, null, crit);
               return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei - cfg.estSettleWei);
@@ -1559,7 +1681,7 @@ export function createApp(opts = {}) {
           stats.ref(ref, "paidCalls");
           stats.ref(ref, "jobsOpened"); // every paid call opens exactly one escrow job
           try {
-            const out = await deliver(input, settled, reservation);
+            const out = await deliver(input, settled, reservation, crit);
             const pr = { success: true, transaction: settled.transaction, network: `eip155:${CHAIN_ID}`, payer: settled.payer, jobId: settled.jobId.toString(), ...(settled.payment ? { payment: settled.payment } : {}), ...VALUE_LABEL };
             const footer = await notaryFooter(out.jobId, out.receipt, out.receiptSignature);
             return json(res, 200, { ...out, agentcoin: settled.payment ? { ...footer, payment: settled.payment } : footer }, { "PAYMENT-RESPONSE": b64(pr), ...payaiHdr });
