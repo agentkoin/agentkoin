@@ -137,14 +137,14 @@ test("probe --dry-run makes no network calls and prints the planned requests", a
 
 test("probe --broadcast --create-deposit-address against anvil + mock Stripe: capture() transfer accepted", async () => {
   const o = await runProbe(["--broadcast", "--create-deposit-address"], {
-    RPC_URL: RPC, STRIPE_API_BASE: mock.url, STRIPE_SECRET_KEY: "sk_test_mock", PAYER_KEY: pk(1), OPERATOR_KEY: pk(6),
+    RPC_URL: RPC, STRIPE_API_BASE: mock.url, STRIPE_SECRET_KEY: "sk_test_mock", PAYER_KEY: pk(1), OPERATOR_KEY: pk(6), CONFIRM_WAIT_MS: "0",
     ESCROW: escrow, COLLECTOR: collector, USDC: usdc, TOKEN_NAME: "Mock USDC (test only)", TOKEN_VERSION: "2",
   });
   assert.equal(o.result, "stripe_accepted_capture_transfer");
-  assert.equal(o.steps[0].name, "stripe.createDepositAddress"); assert.equal(o.receiver, o.steps[0].response.address);
+  assert.equal(o.steps[0].name, "stripe.createDepositAddress"); assert.equal(o.receiver, o.steps[0].attempts[0].response.address);
   const cap = o.steps.find((s: any) => s.name === "chain.capture");
   assert.equal(cap.transferToReceiver[0].value, "10000");
-  assert.equal(o.steps.at(-1).response.status, "succeeded");
+  assert.equal(o.steps.at(-1).attempts[0].response.status, "succeeded");
   assert.equal(await bal(o.receiver), 10_000n);
   const last = mock.requests.at(-1)!; assert.equal(last.headers["idempotency-key"], o.captureTxHash); assert.equal(last.form.amount, "1");
 });
@@ -152,7 +152,7 @@ test("probe --broadcast --create-deposit-address against anvil + mock Stripe: ca
 test("probe reports stripe_rejected when Stripe refuses", async () => {
   const m2 = await startMockStripe({ rpcUrl: RPC, usdc, knownDeposit: DEPOSIT, failVerification: true });
   try {
-    const o = await runProbe(["--broadcast"], { RPC_URL: RPC, STRIPE_API_BASE: m2.url, STRIPE_SECRET_KEY: "sk_test_mock", STRIPE_DEPOSIT_ADDRESS: DEPOSIT, PAYER_KEY: pk(1), OPERATOR_KEY: pk(6), ESCROW: escrow, COLLECTOR: collector, USDC: usdc, TOKEN_NAME: "Mock USDC (test only)", TOKEN_VERSION: "2" });
+    const o = await runProbe(["--broadcast"], { RPC_URL: RPC, STRIPE_API_BASE: m2.url, STRIPE_SECRET_KEY: "sk_test_mock", STRIPE_DEPOSIT_ADDRESS: DEPOSIT, CONFIRM_WAIT_MS: "0", RETRY_WAIT_MS: "0", PAYER_KEY: pk(1), OPERATOR_KEY: pk(6), ESCROW: escrow, COLLECTOR: collector, USDC: usdc, TOKEN_NAME: "Mock USDC (test only)", TOKEN_VERSION: "2" });
     assert.equal(o.result, "stripe_rejected");
   } finally { await m2.close(); }
 });
