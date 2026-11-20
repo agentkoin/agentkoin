@@ -26,11 +26,27 @@ export const DEFAULT_ESCROWS = {
 
 const lc = (a) => String(a).toLowerCase();
 
+/** Labeled STOS-operated wallets (public address constants from deployments/*.json and Research's ops records). */
+export const INTERNAL_WALLETS = [
+  { label: "deployer", address: "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e" },
+  { label: "reference-evaluator", address: "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a" },
+  { label: "relayer", address: "0x0a7BFbed71B157Eb3Ce3140CA197f41B43D4877C" },
+  { label: "stos-demo-buyer-1", address: "0x600D4d4A0FeeF7877ACCb91351fFe2AA66CF18cb" },
+  { label: "stos-demo-buyer-2", address: "0x0b47dc4d735d37f38Cb74b74A52927DafdeDF388" },
+  { label: "stos-demo-buyer-3", address: "0xA6400ccE36C97Ad47f65047fB3DfCBc345c114bc" },
+  // first Base Sepolia ETH (tx 0x9c972ea2...580b) and first test USDC (tx 0x61f3dbf5...031a) both came from the deployer
+  { label: "stos-internal-deployer-funded", address: "0xbCc3df647a88aF9FF82Df31D74A38F26DDD90E3b" },
+];
+
+/** Outside wallets that are an integrator's own self-test traffic: still outside, tagged, and excluded from the customer count. */
+export const BUILDER_SELF_TESTS = [{ label: "x402toll self-test", address: "0x319f6837c6e7b1a7f1703fd909cdd85416d48c7e" }];
+
 /** Known/internal wallet set from address constants only (never key files). */
 export function knownInternalAddresses({ internalAddrs = [], knownEvaluators = [], deploymentsDir = null } = {}) {
   const s = new Set();
   const add = (a) => ADDR.test(String(a ?? "").trim()) && s.add(lc(a.trim()));
   internalAddrs.forEach(add);
+  INTERNAL_WALLETS.forEach((w) => add(w.address));
   for (const e of knownEvaluators) {
     if (e.role === "independent" || /not STOS/i.test(String(e.label ?? ""))) continue;
     if (e.role === "reference" || e.role === "test" || /STOS/i.test(String(e.operator ?? ""))) add(e.address);
@@ -145,7 +161,8 @@ export class EscrowJobIndex {
    * @param notarizeJobIds ids (on the primary escrow) that /v1/notarize opened; those are not "escrow-direct"
    * @param notarizePayersOutside Set of lowercase outside payer addresses from the notarize path
    */
-  snapshot({ internal = new Set(), notarizeJobIds = [], notarizePayers = [] } = {}) {
+  snapshot({ internal = new Set(), notarizeJobIds = [], notarizePayers = [], builderSelfTests = BUILDER_SELF_TESTS } = {}) {
+    const selfTest = new Map(builderSelfTests.map((b) => [lc(b.address), b.label]));
     const primary = this.escrows.find((e) => e.primary)?.label;
     const viaNotarize = new Set([...notarizeJobIds].map((id) => `${primary}:${Number(id)}`));
     const funded = [...this.jobs.values()].filter((j) => j.funded);
@@ -158,6 +175,8 @@ export class EscrowJobIndex {
     }
     const payersOutside = new Set([...notarizePayers].map(lc).filter((a) => !internal.has(a)));
     const combined = new Set([...payersOutside, ...outC]);
+    const customers = new Set([...outC].filter((a) => !selfTest.has(a)));
+    const customersCombined = new Set([...combined].filter((a) => !selfTest.has(a)));
     return {
       escrows: this.escrows.map((e) => ({ label: e.label, address: e.address, jobCount: this.counts.get(e.label) ?? null, jobsFunded: funded.filter((j) => j.l === e.label).length })),
       jobsFundedTotal: funded.length,
@@ -170,7 +189,10 @@ export class EscrowJobIndex {
       uniqueInternalClientAddresses: inC.size,
       uniqueInternalEvaluatorAddresses: inE.size,
       uniqueOutsideClientAddressesCombined: combined.size,
-      outsideClients: [...outC].sort(),
+      uniqueOutsideCustomerAddresses: customers.size,
+      uniqueOutsideCustomerAddressesCombined: customersCombined.size,
+      builderSelfTestClientAddresses: outC.size - customers.size,
+      outsideClients: [...outC].sort().map((address) => ({ address, builderSelfTest: selfTest.has(address), ...(selfTest.has(address) ? { label: selfTest.get(address) } : {}) })),
       outsideEvaluators: [...outE].sort(),
       method: "JobEscrow.jobCount()+getJob(id) per escrow (public RPC caps eth_getLogs at 200 blocks); funded = state past Open (equivalent to a JobFunded emission); known internal wallets excluded; jobs opened by /v1/notarize are deduplicated",
       freshness: { scannedAt: this.scannedAtMs ? new Date(this.scannedAtMs).toISOString() : null, source: this.source, complete: this.complete, ttlSeconds: Math.round(this.ttlMs / 1000), lastError: this.lastError },

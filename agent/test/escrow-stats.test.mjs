@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EscrowJobIndex, knownInternalAddresses } from "../service/escrow-stats.mjs";
+import { EscrowJobIndex, knownInternalAddresses, INTERNAL_WALLETS, BUILDER_SELF_TESTS } from "../service/escrow-stats.mjs";
 
 const DEPLOYER = "0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e";
 const REF_EVAL = "0xfb0159725FB6169f676ebFd2FA0Ac2C3A184509a";
@@ -30,7 +30,7 @@ test("outside client + outside evaluator counted; known wallets excluded; v0.5 a
   assert.equal(s.jobsFundedTotal, 4); // the Open (unfunded) job is not counted
   assert.deepEqual(s.escrows.map((e) => [e.label, e.jobsFunded]), [["v0.5", 2], ["v0.6", 2]]);
   assert.equal(s.uniqueOutsideClientAddresses, 2);
-  assert.deepEqual(s.outsideClients, [lc(OUT_CLIENT), lc(OTHER_CLIENT)].sort());
+  assert.deepEqual(s.outsideClients.map((c) => c.address), [lc(OUT_CLIENT), lc(OTHER_CLIENT)].sort());
   assert.equal(s.uniqueOutsideEvaluatorAddresses, 1);
   assert.deepEqual(s.outsideEvaluators, [lc(X402TOLL)]);
   assert.equal(s.uniqueInternalClientAddresses, 1);
@@ -54,7 +54,7 @@ test("jobs opened by /v1/notarize are deduplicated against escrow-direct counts;
   assert.equal(s.jobsFundedTotal, 2);
   assert.equal(s.jobsFundedViaNotarize, 1);
   assert.equal(s.jobsFundedEscrowDirect, 1);
-  assert.deepEqual(s.outsideClients, [lc(OUT_CLIENT)]); // job 1's client is the notarize job, not escrow-direct
+  assert.deepEqual(s.outsideClients.map((c) => c.address), [lc(OUT_CLIENT)]); // job 1's client is the notarize job, not escrow-direct
   assert.equal(s.uniqueOutsideClientAddressesCombined, 2); // union of notarize payer and escrow-direct client, no double count
   // a notarize job id only dedupes on the primary (v0.5) escrow, never on v0.6
   const idx2 = new EscrowJobIndex({ escrows: ESCROWS, reader: mkReader({ "v0.5": [], "v0.6": [job(OUT_CLIENT, X402TOLL)] }) });
@@ -112,4 +112,32 @@ test("HTTP: /v1/stats keeps existing fields and adds escrowDirect", async () => 
   } finally {
     await app.stop();
   }
+});
+
+test("labeled internal wallets (demo buyers 1-3, relayer, deployer-funded 0xbcc3) are excluded as clients", async () => {
+  const known = knownInternalAddresses({});
+  for (const w of INTERNAL_WALLETS) assert.equal(known.has(lc(w.address)), true, w.label);
+  assert.deepEqual(INTERNAL_WALLETS.filter((w) => w.label.startsWith("stos-demo-buyer")).map((w) => w.address), ["0x600D4d4A0FeeF7877ACCb91351fFe2AA66CF18cb", "0x0b47dc4d735d37f38Cb74b74A52927DafdeDF388", "0xA6400ccE36C97Ad47f65047fB3DfCBc345c114bc"]);
+  const idx = new EscrowJobIndex({ escrows: ESCROWS, reader: mkReader({ "v0.5": [job("0x600D4d4A0FeeF7877ACCb91351fFe2AA66CF18cb", REF_EVAL), job("0xbCc3df647a88aF9FF82Df31D74A38F26DDD90E3b", REF_EVAL), job(OTHER_CLIENT, REF_EVAL)], "v0.6": [] }) });
+  await idx.refresh();
+  const s = idx.snapshot({ internal: known });
+  assert.equal(s.uniqueOutsideClientAddresses, 1);
+  assert.equal(s.uniqueInternalClientAddresses, 2);
+});
+
+test("builder self-test client stays outside but is tagged and excluded from customer counts", async () => {
+  assert.equal(BUILDER_SELF_TESTS[0].address, lc("0x319f6837c6e7b1a7f1703fd909cdd85416d48c7e"));
+  const self = BUILDER_SELF_TESTS[0].address;
+  const idx = new EscrowJobIndex({ escrows: ESCROWS, reader: mkReader({ "v0.5": [job(OTHER_CLIENT, REF_EVAL)], "v0.6": [job(self, X402TOLL), job(self, X402TOLL, "Settled")] }) });
+  await idx.refresh();
+  const s = idx.snapshot({ internal, notarizePayers: [self, OTHER_CLIENT] });
+  assert.equal(s.uniqueOutsideClientAddresses, 2); // still counted as outside
+  assert.equal(s.uniqueOutsideCustomerAddresses, 1);
+  assert.equal(s.builderSelfTestClientAddresses, 1);
+  assert.equal(s.uniqueOutsideClientAddressesCombined, 2);
+  assert.equal(s.uniqueOutsideCustomerAddressesCombined, 1);
+  const tagged = s.outsideClients.find((c) => c.address === self);
+  assert.equal(tagged.builderSelfTest, true);
+  assert.equal(tagged.label, "x402toll self-test");
+  assert.equal(s.outsideClients.find((c) => c.address === lc(OTHER_CLIENT)).builderSelfTest, false);
 });
