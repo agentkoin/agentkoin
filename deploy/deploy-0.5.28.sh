@@ -39,7 +39,7 @@ mkdir /root/agentcoin-build-$T
 tar xzf /root/agentcoin-context-$T.tgz -C /root/agentcoin-build-$T
 docker build -q -t agentcoin-testnet:$T /root/agentcoin-build-$T
 echo -n "IMAGE_ID="; docker image inspect agentcoin-testnet:$T --format '{{.Id}}'
-docker run --rm --entrypoint node agentcoin-testnet:$T -e 'import("/app/agent/lib/ccd-anchor.mjs").then(async (m)=>{const sdk=await import("@concordium/web-sdk"); console.log("sdk ok", typeof sdk.Transaction.registerData, m.anchorPayloadHex({coreSha256:"0x"+"ab".repeat(32),jobId:1,escrow:"0x"+"11".repeat(20),chainId:84532}).length)})' | grep -q "sdk ok function 136" || { echo "image check failed"; exit 1; }
+docker run --rm -w /app/agent --entrypoint node agentcoin-testnet:$T -e 'import("/app/agent/lib/ccd-anchor.mjs").then(async (m)=>{const sdk=await import("@concordium/web-sdk"); console.log("sdk ok", typeof sdk.Transaction.registerData, m.anchorPayloadHex({coreSha256:"0x"+"ab".repeat(32),jobId:1,escrow:"0x"+"11".repeat(20),chainId:84532}).length)})' | grep -q "sdk ok function 136" || { echo "image check failed"; exit 1; }
 echo "image check ok (SDK loads, payload builder works)"
 echo "=== swap: keep $PREV as stopped rollback agentcoin-testnet-$PREV ==="
 docker stop agentcoin-testnet
