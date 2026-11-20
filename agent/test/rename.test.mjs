@@ -39,11 +39,11 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
     assert.match(openapi.info.description, /Formerly AgentCoin/);
 
     const card = await (await get("/.well-known/mcp/server-card.json")).json();
-    assert.equal(card.serverInfo.name, "agentcoin-local"); // NETWORK defaults to local in tests unless set
-    // Name is the live identifier; on base-sepolia it is agentcoin-base-sepolia. In this unit test the default network may be local.
+    assert.equal(card.serverInfo.name, "agentkoin-local"); // NETWORK defaults to local in tests; on base-sepolia it is agentkoin-base-sepolia
+    assert.equal(card.serverInfo.version, VERSION);
     assert.equal(card.serverInfo.title, "AgentKoin router + escrow (Base Sepolia testnet)");
     assert.equal(card.serverInfo.formerly, "AgentCoin");
-    assert.deepEqual(card.serverInfo.aliases, [card.serverInfo.name]);
+    assert.deepEqual(card.serverInfo.aliases, ["agentcoin-local"]); // former name kept as alias
 
     const brandPath = path.join(AGENT, "static", "agentcoin-brand.json");
     const brandFile = JSON.parse(readFileSync(brandPath, "utf8"));

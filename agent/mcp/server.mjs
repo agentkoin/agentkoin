@@ -8,11 +8,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { TOOLS as LEGACY_TOOLS } from "./tools.mjs";
 import { assertChain } from "../lib/chain.mjs";
 import { NETWORK } from "../lib/config.mjs";
+import { VERSION, mcpServerName } from "../lib/version.mjs";
 
 // tools: the six router tools (find_service, route_task, place_order, get_order, claim_listing, verify) built by
 // service/app.mjs createApp().tools; LEGACY_TOOLS (v0.4 escrow-only set) only when no router is available.
-export function buildServer({ tools = LEGACY_TOOLS } = {}) {
-  const server = new McpServer({ name: NETWORK === "local" ? "agentcoin-local" : `agentcoin-${NETWORK}`, version: "0.5.0" });
+export function buildServer({ tools = LEGACY_TOOLS, version = VERSION } = {}) {
+  const server = new McpServer({ name: mcpServerName(NETWORK), version });
   for (const t of tools) {
     server.registerTool(t.name, t.config, async (args) => {
       try {
