@@ -1,7 +1,7 @@
 // Concordium anchor (scope: docs/concordium-anchor-scope.md). A settled job's frozen proof core is anchored on Concordium
 // testnet with one RegisterData transaction whose payload is:
 //   "AGK1"(4) | sha256(JCS(proof core))(32) | jobId uint64 BE(8) | escrow(20) | chainId uint32 BE(4)  = 68 bytes  (<= 256)
-// "proof core" = the proof bundle without `signature` and without `anchors` (the anchor tx hash cannot be inside what it anchors).
+// "proof core" = the proof bundle without `signature`, `anchors` and `badges` (the anchor tx hash cannot be inside what it anchors).
 // This module is shared by the service and the verify CLI (copied to judge-kit/src/verify by tools/sync-verify.mjs's convention).
 // Nothing here talks to a network except sdkNodeReader(), which does read-only gRPC queries via a lazily imported SDK.
 import { createHash } from "node:crypto";
@@ -18,9 +18,9 @@ const strip0x = (h) => String(h).replace(/^0x/i, "").toLowerCase();
 
 export const sha256Hex0x = (bytes) => "0x" + createHash("sha256").update(bytes).digest("hex");
 
-/** The part of a proof bundle that is anchored: everything except `signature` and `anchors`. */
+/** The part of a proof bundle that is anchored: everything except `signature`, `anchors` and `badges`. */
 export function proofCore(proof) {
-  const { signature: _s, anchors: _a, ...core } = proof ?? {};
+  const { signature: _s, anchors: _a, badges: _b, ...core } = proof ?? {};
   return core;
 }
 export const proofCoreBytes = (proof) => Buffer.from(jcs(proofCore(proof)), "utf8");

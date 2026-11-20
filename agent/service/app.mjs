@@ -666,13 +666,15 @@ export function createApp(opts = {}) {
     const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
     return { proofUrl: proof, verifyCommand: `npx @agentkoin/judge-kit@testnet verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
   };
+  // Badges live OUTSIDE the anchored core (like `anchors`): proofCore() drops `badges`, so adding one never changes a frozen core or its hash.
+  const badgesFor = (addr) => { const b = addr && (evaluatorBadges[addr] ?? evaluatorBadges[String(addr).toLowerCase()] ?? Object.entries(evaluatorBadges).find(([k]) => k.toLowerCase() === String(addr).toLowerCase())?.[1]); return b ? { badges: { concordium: { [addr]: b } } } : {}; };
   async function buildJobProof(escrowAddr, jobId) {
     const escrow = getAddress(escrowAddr);
     const key = `${escrow}:${jobId}`;
     if (proofCache.has(key)) return proofCache.get(key);
     if (ccd) { // frozen core: serve it byte-identical plus the current anchors, re-signed (the signature covers core + anchors)
       const fc = ccd.frozenCore(escrow, jobId);
-      if (fc) return ccdSign({ ...fc, anchors: ccd.anchorsFor(escrow, jobId) });
+      if (fc) return ccdSign({ ...fc, anchors: ccd.anchorsFor(escrow, jobId), ...badgesFor(fc.evaluator?.address) });
     }
     const isDefault = escrow === contracts().escrow.address;
     const st = isDefault ? jobs.get(String(jobId)) : null;
@@ -709,16 +711,16 @@ export function createApp(opts = {}) {
     bundle.deliverable.candidateUrls = hints.deliverableUrls;
     bundle.criteria.candidateUrls = hints.criteriaUrls;
     bundle.evaluator = { ...(bundle.evaluator ?? { address: evaluatorAddr }), stosOperated: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator(), operator: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator() ? "STOS Technologies LLC" : null, trackRecordUrl: URL_("/v1/evaluators/" + evaluatorAddr) };
-    if (evaluatorBadges[evaluatorAddr] || evaluatorBadges[evaluatorAddr.toLowerCase()]) bundle.evaluator.concordiumBadge = evaluatorBadges[evaluatorAddr] ?? evaluatorBadges[evaluatorAddr.toLowerCase()];
     if (ccd && ev.job.state === "Settled") {
       ccd.freeze({ escrow, jobId, chainId: CHAIN_ID, bundle });
-      return ccdSign({ ...ccd.frozenCore(escrow, jobId), anchors: ccd.anchorsFor(escrow, jobId) });
+      { const fc2 = ccd.frozenCore(escrow, jobId); return ccdSign({ ...fc2, anchors: ccd.anchorsFor(escrow, jobId), ...badgesFor(fc2.evaluator?.address) }); }
     }
-    let out = bundle;
+    const bundleB = { ...bundle, ...badgesFor(evaluatorAddr) };
+    let out = bundleB;
     if (wallets().operatorKey) {
-      const signed = await signEip191(bundle, wallets().operatorKey);
+      const signed = await signEip191(bundleB, wallets().operatorKey);
       out = { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${CHAIN_ID}:${signed.signature.signer}#secp256k1` } };
-    } else out = { ...bundle, signature: null };
+    } else out = { ...bundleB, signature: null };
     if (["Settled", "Expired", "Cancelled"].includes(ev.job.state)) proofCache.set(key, out);
     return out;
   }

@@ -274,3 +274,13 @@ test("GET /.well-known/concordium-agent-card.json serves the exact bytes from th
     assert.equal(h.status, 200); assert.equal(h.headers.get("content-length"), String(bytes.length));
   } finally { await app.stop(); }
 });
+
+test("badges sit outside the anchored core: adding/changing them never changes the core hash and the anchor check still passes", async () => {
+  const p = bundle(), h = proofCoreSha256(p);
+  const badges = { concordium: { ["0xFB01aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa509a"]: "JyP9V3Bomo2SSX1Kp8qFb" } };
+  assert.equal(h, proofCoreSha256({ ...p, badges }));
+  assert.equal(Object.keys(proofCore({ ...p, badges })).includes("badges"), false);
+  const { proof, payloadHex } = await anchored();
+  const r = await verifyConcordiumAnchor({ proof: { ...proof, badges }, expect: EXPECT, reader: { getTx: async () => goodTx(payloadHex) } });
+  assert.equal(r.status, "pass");
+});

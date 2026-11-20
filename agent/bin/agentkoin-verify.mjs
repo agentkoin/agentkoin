@@ -64,7 +64,9 @@ export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, server = 
   if (concordium) {
     const [h, pt] = (ccdGrpc ?? "").split(":");
     results.push(await verifyConcordiumAnchor({ proof, expect: { jobId: ev.jobId, escrow: ev.escrow, chainId: ev.chainId }, reader: ccdReader, readerFactory: () => (ccdGrpc ? sdkNodeReader({ host: h || DEFAULT_CCD_GRPC.host, port: Number(pt || DEFAULT_CCD_GRPC.port) }) : proxyNodeReader({ ...(ccdProxy ? { base: ccdProxy } : {}) })), expectedSender: ccdSender }));
-    const b = badge ?? proof?.evaluator?.concordiumBadge ?? null;
+    const evAddr = String(ev.job?.evaluator ?? proof?.evaluator?.address ?? "").toLowerCase();
+    const hosted = Object.entries(proof?.badges?.concordium ?? {}).find(([k]) => k.toLowerCase() === evAddr)?.[1];
+    const b = badge ?? hosted ?? proof?.evaluator?.concordiumBadge ?? null;
     results.push(await checkBadge({ badge: b, evaluator: ev.job?.evaluator ?? proof?.evaluator?.address ?? null, fetchImpl }));
   }
   const failed = results.filter((r) => r.status === "fail").length;
