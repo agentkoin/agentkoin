@@ -37,8 +37,25 @@ if (NETWORK !== "local") {
 }
 
 // ONLY=trust-manifest re-signs the trust manifest alone (registration, card and jwks are left untouched).
+// ONLY=agent-card re-signs the A2A card + jwks; ONLY=agent-card,registration also the ERC-8004 registration + sidecar.
 const only = process.env.ONLY ?? null;
-if (only && only !== "trust-manifest") throw new Error(`ONLY=${only}: only "trust-manifest" is supported`);
+const ONLY_SETS = ["trust-manifest", "agent-card", "agent-card,registration"];
+if (only && !ONLY_SETS.includes(only)) throw new Error(`ONLY=${only}: supported: ${ONLY_SETS.join(" | ")}`);
+if (only && only.startsWith("agent-card")) {
+  const files = [];
+  if (only.includes("registration")) {
+    const registration = await buildRegistration({ agentId });
+    const signedReg = await signEip191(registration, operator.privateKey);
+    write("agent-registration.json", registration);
+    write("agent-registration.sig.json", { document: "agent-registration.json", signature: signedReg.signature });
+    files.push("agent-registration.json", "agent-registration.sig.json");
+  }
+  write("agent-card.json", await signCard(await buildAgentCard(), operator));
+  write("jwks.json", buildJwks(operator));
+  files.push("agent-card.json", "jwks.json");
+  console.log(JSON.stringify({ operator: operator.address, network: NETWORK, agentId: agentId === null ? null : agentId.toString(), files: files.map((f) => path.relative(ROOT, path.join(outDir, f))) }, null, 2));
+  process.exit(0);
+}
 if (only === "trust-manifest") {
   const { knownEvaluators } = await import("../lib/evaluators.mjs");
   const { AGENT_DIR, CHAIN_ID } = await import("../lib/config.mjs");

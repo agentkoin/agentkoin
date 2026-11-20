@@ -164,7 +164,7 @@ export async function buildRegistration({ agentId }) {
     : [];
   return {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-    name: `AgentCoin service index, router and escrow (${label})`,
+    name: `AgentKoin service index, router and escrow (${label})`,
     description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)} ${where}, unaudited.`,
     ...VALUE_LABEL,
     services: [...http, ...onchain],
@@ -181,7 +181,7 @@ export async function buildAgentCard() {
   const where = LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
   return {
     ...VALUE_LABEL,
-    name: `AgentCoin service index, router and escrow (${label})`,
+    name: `AgentKoin service index, router and escrow (${label})`,
     description: `Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: "STOS Technologies LLC", url: URLS.base },

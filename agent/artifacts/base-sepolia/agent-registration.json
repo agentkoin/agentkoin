@@ -1,46 +1,46 @@
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-  "name": "AgentCoin service index, router and escrow (base-sepolia testnet)",
-  "description": "Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints hosted at https://agentcoin.143-244-167-51.sslip.io, unaudited.",
+  "name": "AgentKoin service index, router and escrow (base-sepolia testnet)",
+  "description": "Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. Protocol fee 0% and evaluator fee 0% of provider payout (escrow config read on chain). Base Sepolia (testnet), chainId 84532: testnet only, test USDC, no real value; HTTP endpoints hosted at https://agentcoinhq.com, unaudited.",
   "testnet": true,
   "realValue": false,
   "services": [
     {
       "name": "A2A",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agent-card.json",
+      "endpoint": "https://agentcoinhq.com/.well-known/agent-card.json",
       "version": "1.0"
     },
     {
       "name": "MCP",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/mcp",
+      "endpoint": "https://agentcoinhq.com/mcp",
       "version": "2025-11-25"
     },
     {
       "name": "x402",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/v1/notarize",
+      "endpoint": "https://agentcoinhq.com/v1/notarize",
       "version": "2"
     },
     {
       "name": "trust-manifest",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agentcoin-trust.json",
+      "endpoint": "https://agentcoinhq.com/.well-known/agentcoin-trust.json",
       "version": "agentcoin-trust/0.1"
     },
     {
       "name": "web",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io"
+      "endpoint": "https://agentcoinhq.com"
     },
     {
       "name": "llms.txt",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/llms.txt"
+      "endpoint": "https://agentcoinhq.com/llms.txt"
     },
     {
       "name": "agentcoin-index",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/.well-known/agentcoin-index.json",
+      "endpoint": "https://agentcoinhq.com/.well-known/agentcoin-index.json",
       "version": "agentcoin-index/0.1"
     },
     {
       "name": "router",
-      "endpoint": "https://agentcoin.143-244-167-51.sslip.io/v1/route",
+      "endpoint": "https://agentcoinhq.com/v1/route",
       "version": "agentcoin-router/0.1"
     },
     {

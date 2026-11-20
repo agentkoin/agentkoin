@@ -13,6 +13,12 @@ export function headerCopy(pr, agc = null) {
   const ext = { ...(pr.extensions ?? {}) };
   delete ext["agentcoin-escrow"];
   if (ext.bazaar?.info?.output) ext.bazaar = { ...ext.bazaar, info: { ...ext.bazaar.info, output: { type: ext.bazaar.info.output.type ?? "json" } } };
+  // The full output schema (the published response schema, see responseSchemaUrl / accepts[].extra.responseSchemaHash) is
+  // body-only; the header keeps the generic output shape so the header declaration still validates.
+  if (ext.bazaar?.schema?.properties?.output?.properties?.example) {
+    const sch = ext.bazaar.schema;
+    ext.bazaar = { ...ext.bazaar, schema: { ...sch, properties: { ...sch.properties, output: { ...sch.properties.output, properties: { ...sch.properties.output.properties, example: { type: "object" } } } } } };
+  }
   const hasAgc = pr.accepts.some((a) => isAgcExact(a, agc));
   const bodyOnlySchemes = hasAgc ? [...BODY_ONLY_SCHEMES, "agentcoin-escrow"] : BODY_ONLY_SCHEMES;
   const accepts = pr.accepts.filter((a) => !bodyOnlySchemes.includes(a.scheme)).map((a) => (isAgcExact(a, agc) ? slimAgcForHeader(a) : a));
