@@ -21,6 +21,13 @@ Local/testnet harness. Escrow: AuthCaptureEscrow v1.1. Judge: AgentKoin arbiter 
 - `receiverMode: "deposit_address_direct"` with `IMPERSONATE_RECEIVER=1`: anvil impersonates the deposit address for `submit`. Local anvil only.
 Without either, the lifecycle throws `RECEIVER_CANNOT_SUBMIT`. The probe avoids the arbiter (operator = an EOA) so `receiver = deposit address` works.
 
+## `arbiter_v03_direct` (v0.3 prototype, local only, not deployed)
+`AgentKoinAuthCaptureArbiterV03` adds an optional `Terms.submitter` (part of the terms hash, so the buyer's salt commits to it). `lifecycle-v03.mts` (`runLifecycleV03`) sets `receiver` to a deposit address from `POST /v1/crypto/deposit_addresses` and `submitter` to the seller EOA. The seller submits, the evaluator signs a v0.3 `OutsideVerdict`, and `finalize` captures straight to the deposit address. There is one capture tx, with no forward and no impersonation. `POST /v1/payment_intents` (`transaction_verification`) is called with that finalize tx hash. `test/v03-direct.test.ts` runs this on anvil with the mock Stripe and includes these negative cases:
+- the receiver, payer and relayer cannot submit
+- terms naming a different submitter fail `SaltMismatch`
+- the mock rejects a tx with no deposit transfer, and rejects a wrong amount
+- a 0% verdict refunds the payer, and Stripe is not called
+
 ## Probe
 ```
 node probe-stripe-verification.mts --dry-run [--create-deposit-address]     # plan only, no network
