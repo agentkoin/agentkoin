@@ -46,6 +46,8 @@ import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
 import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
+import { createAnchorQueue, AnchorStore, makeSdkSender } from "../lib/ccd-anchor-queue.mjs";
+import { DEFAULT_CCD_GRPC } from "../lib/ccd-anchor.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
@@ -643,6 +645,22 @@ export function createApp(opts = {}) {
 
   // ---- self-verifying job proofs: GET /v1/jobs/{id}/proof, GET /v1/escrows/{escrow}/jobs/{id}/proof ----
   const proofCache = new Map(); // "<escrow>:<id>" -> signed proof, kept only for terminal jobs (immutable)
+  // ---- Concordium anchor (feature flag CCD_ANCHOR=1, default OFF; opts.ccdAnchor = { sender, storeFile?, noTimer? } for tests) ----
+  // Settled jobs get their proof core frozen (byte-identical forever) and queued for one RegisterData tx on Concordium testnet.
+  const ccdOn = opts.ccdAnchor ?? (process.env.CCD_ANCHOR === "1" ? {} : null);
+  let ccd = null, ccdTimer = null;
+  if (ccdOn) {
+    const host = process.env.CCD_GRPC_HOST ?? DEFAULT_CCD_GRPC.host, port = Number(process.env.CCD_GRPC_PORT ?? DEFAULT_CCD_GRPC.port);
+    let real = null; // created lazily so a missing key/SDK only delays anchoring, never the service
+    const sender = ccdOn.sender ?? {
+      send: async (h) => (real ??= await makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port })).send(h),
+      status: async (t) => (real ??= await makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port })).status(t),
+    };
+    ccd = createAnchorQueue({ store: new AnchorStore(ccdOn.storeFile === undefined ? path.join(cfg.stateDir, "ccd-anchors.json") : ccdOn.storeFile), sender, network: "testnet", genesis: process.env.CCD_TESTNET_GENESIS ?? null, log: (m) => console.error(m) });
+    if (!ccdOn.noTimer) { ccdTimer = setInterval(() => ccd.tick().catch(() => {}), 15000); ccdTimer.unref?.(); }
+  }
+  const evaluatorBadges = (() => { try { return JSON.parse(process.env.CCD_EVALUATOR_BADGES ?? "{}"); } catch { return {}; } })(); // {"0xEvaluator": "<badge token address>"}
+  const ccdSign = async (b) => (wallets().operatorKey ? await (async () => { const signed = await signEip191(b, wallets().operatorKey); return { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${CHAIN_ID}:${signed.signature.signer}#secp256k1` } }; })() : { ...b, signature: null });
   const proofLinks = (jobId, escrowAddr = null) => {
     const isDefault = !escrowAddr || getAddress(escrowAddr) === contracts().escrow.address;
     const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
@@ -652,6 +670,10 @@ export function createApp(opts = {}) {
     const escrow = getAddress(escrowAddr);
     const key = `${escrow}:${jobId}`;
     if (proofCache.has(key)) return proofCache.get(key);
+    if (ccd) { // frozen core: serve it byte-identical plus the current anchors, re-signed (the signature covers core + anchors)
+      const fc = ccd.frozenCore(escrow, jobId);
+      if (fc) return ccdSign({ ...fc, anchors: ccd.anchorsFor(escrow, jobId) });
+    }
     const isDefault = escrow === contracts().escrow.address;
     const st = isDefault ? jobs.get(String(jobId)) : null;
     const hints = { deliverableUrls: [], criteriaUrls: [] };
@@ -687,6 +709,11 @@ export function createApp(opts = {}) {
     bundle.deliverable.candidateUrls = hints.deliverableUrls;
     bundle.criteria.candidateUrls = hints.criteriaUrls;
     bundle.evaluator = { ...(bundle.evaluator ?? { address: evaluatorAddr }), stosOperated: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator(), operator: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator() ? "STOS Technologies LLC" : null, trackRecordUrl: URL_("/v1/evaluators/" + evaluatorAddr) };
+    if (evaluatorBadges[evaluatorAddr] || evaluatorBadges[evaluatorAddr.toLowerCase()]) bundle.evaluator.concordiumBadge = evaluatorBadges[evaluatorAddr] ?? evaluatorBadges[evaluatorAddr.toLowerCase()];
+    if (ccd && ev.job.state === "Settled") {
+      ccd.freeze({ escrow, jobId, chainId: CHAIN_ID, bundle });
+      return ccdSign({ ...ccd.frozenCore(escrow, jobId), anchors: ccd.anchorsFor(escrow, jobId) });
+    }
     let out = bundle;
     if (wallets().operatorKey) {
       const signed = await signEip191(bundle, wallets().operatorKey);
@@ -1068,6 +1095,7 @@ export function createApp(opts = {}) {
           if (j.status !== "settled") {
             jobs.put(id, { status: "settled", settledSeen: Date.now() });
             stats.inc("jobsSettled");
+            if (ccd) buildJobProof(jobEscrow, onchainId).catch(() => {}); // freeze the proof core + queue the anchor
           }
           continue;
         }
@@ -1139,6 +1167,7 @@ export function createApp(opts = {}) {
             reservations.delete(String(id));
             jobs.put(id, { status: "settled", finalizeTx: f.hash });
             stats.inc("jobsSettled");
+            if (ccd) buildJobProof(jobEscrow, onchainId).catch(() => {});
           } catch (e) {
             jobs.put(id, { lastError: String(e.shortMessage ?? e.message).slice(0, 200) });
           }
@@ -1895,7 +1924,9 @@ export function createApp(opts = {}) {
       probeTimer = setInterval(() => probeSeeds().catch(() => {}), cfg.probeMs);
       probeTimer.unref?.();
     },
+    ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script
     stop() {
+      if (ccdTimer) clearInterval(ccdTimer);
       if (timer) clearInterval(timer);
       if (probeTimer) clearInterval(probeTimer);
       stats.flush();
