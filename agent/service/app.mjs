@@ -35,6 +35,7 @@ import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
+import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { buildService } from "../router/parse.mjs";
@@ -293,6 +294,38 @@ export function createApp(opts = {}) {
       const address = getAddress(d.address);
       return { ...d, address, hasPaid: stats.payers.has(address.toLowerCase()) };
     });
+  // Escrow-direct jobs (v0.5/v0.6 escrows) for /v1/stats: lazy, cached, bounded RPC reads (see escrow-stats.mjs).
+  let escrowIdx = opts.escrowStatsIndex ?? null;
+  const escrowStatsIndex = () => {
+    if (escrowIdx) return escrowIdx;
+    const primaryAddr = contracts().escrow.address;
+    const defaults = DEFAULT_ESCROWS[CHAIN_ID] ?? [{ label: "escrow", address: primaryAddr, primary: true }];
+    escrowIdx = new EscrowJobIndex({
+      escrows: defaults.map((e) => ({ ...e, primary: e.address.toLowerCase() === primaryAddr.toLowerCase() })),
+      reader: {
+        jobCount: (e) => read({ address: e.address, abi: ABI.escrow }, "jobCount", []),
+        getJob: async (e, id) => {
+          const j = await read({ address: e.address, abi: ABI.escrow }, "getJob", [BigInt(id)]);
+          return { client: j.client, evaluator: j.evaluator, state: STATES[j.state], slashBase: j.slashBase };
+        },
+      },
+      file: path.join(cfg.stateDir, "escrow-stats-cache.json"),
+      ttlMs: Number(env.AGENTCOIN_ESCROW_STATS_TTL_MS ?? 120_000),
+    });
+    return escrowIdx;
+  };
+  const escrowDirectStats = async () => {
+    try {
+      const idx = escrowStatsIndex();
+      const p = idx.refresh();
+      if (idx.source === "none") await Promise.race([p, new Promise((r) => setTimeout(r, 8000))]);
+      const internal = knownInternalAddresses({ internalAddrs: [...internalAddrs(), referenceEvaluator()], knownEvaluators: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), deploymentsDir: path.join(ROOT, "deployments") });
+      const outsidePayers = [...stats.payers].filter((a) => !internal.has(a));
+      return idx.snapshot({ internal, notarizeJobIds: Object.keys(jobs.jobs).filter((k) => /^\d+$/.test(k)), notarizePayers: outsidePayers });
+    } catch (e) {
+      return { error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 160) };
+    }
+  };
   const chainCtx = {
     get usdc() {
       return contracts().usdc.address;
@@ -1322,7 +1355,7 @@ export function createApp(opts = {}) {
           return json(res, 200, { serverInfo: { name: `agentcoin-${NETWORK}`, title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [`agentcoin-${NETWORK}`], version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
-        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), caps: caps.snapshot() });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/agc" && agc.enabled) {
           // AD-010 reserve proof (free): reserve and supply read at one block
