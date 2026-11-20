@@ -310,12 +310,27 @@ test("HTTP: GET/HEAD /v1/notarize return 402 with bazaar declaration; GET /icon.
     const get = await fetch(base + "/v1/notarize");
     assert.equal(get.status, 402);
     const pr = await get.json();
-    assert.equal(pr.resource.serviceName, "AgentCoin");
-    assert.equal(pr.resource.iconUrl, "http://127.0.0.1:0/icon.png");
+    assert.equal(pr.resource.serviceName, "AgentKoin");
+    assert.equal(pr.resource.iconUrl, "http://127.0.0.1:0/brand/symbol-1024.png");
     assert.deepEqual(pr.resource.tags, ["escrow", "notary", "timestamp", "usdc", "testnet"]);
+    // CDP Bazaar rules: description <= 500 chars, describes the endpoint (no agent instructions), PNG icon
+    assert.ok(pr.resource.description.length <= 500, String(pr.resource.description.length));
+    assert.match(pr.resource.description, /^Timestamp notary on Base Sepolia testnet \(test USDC, no real value\)\./);
+    assert.doesNotMatch(pr.resource.description, /\b(you (must|should)|ignore|always|never|instruct|agents? should)\b/i);
     assert.ok(pr.extensions?.bazaar);
     assert.equal(validateDiscoveryExtension(pr.extensions.bazaar).valid, true);
     assert.equal(pr.extensions.bazaar.info.input.method, "POST");
+    // real input example (example job digest) and the published response schema as the output schema
+    const { NOTARY_RESPONSE_SCHEMA } = await import("../lib/notary-schema.mjs");
+    assert.match(pr.extensions.bazaar.info.input.body.sha256, /^0x[0-9a-f]{64}$/);
+    assert.deepEqual(pr.extensions.bazaar.schema.properties.output.properties.example.required, NOTARY_RESPONSE_SCHEMA.required);
+    assert.deepEqual(pr.extensions.bazaar.schema.properties.output.properties.example.properties, NOTARY_RESPONSE_SCHEMA.properties);
+    assert.ok(pr.extensions.bazaar.info.output.example.receipt);
+    // header copy: same resource metadata, output schema slimmed, still a valid declaration
+    const hdr = JSON.parse(Buffer.from(get.headers.get("payment-required"), "base64").toString("utf8"));
+    assert.deepEqual(hdr.resource, pr.resource);
+    assert.deepEqual(hdr.extensions.bazaar.schema.properties.output.properties.example, { type: "object" });
+    assert.equal(validateDiscoveryExtension(hdr.extensions.bazaar).valid, true);
     const schemes = pr.accepts.map((a) => a.scheme);
     assert.ok(schemes.includes("exact") && schemes.includes("agentcoin-escrow"));
     const head = await fetch(base + "/v1/notarize", { method: "HEAD" });
@@ -359,8 +374,8 @@ test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a 
     const r = await fetch(base + "/v1/notarize", { headers: { "x-forwarded-for": "4.4.4.4" } });
     assert.equal(r.status, 402);
     const pr = await r.json();
-    assert.equal(pr.resource.serviceName, "AgentCoin");
-    assert.ok(String(pr.resource.iconUrl).endsWith("/icon.png"));
+    assert.equal(pr.resource.serviceName, "AgentKoin");
+    assert.ok(String(pr.resource.iconUrl).endsWith("/brand/symbol-1024.png"));
     assert.deepEqual(pr.resource.tags, ["escrow", "notary", "timestamp", "usdc", "testnet"]);
     const schemes = pr.accepts.map((a) => a.scheme);
     assert.ok(schemes.includes("exact") && schemes.includes("agentcoin-escrow"));
@@ -392,7 +407,7 @@ test("HTTP: POST /v1/notarize with {} or an empty body returns 402 with the baza
       });
       assert.equal(r.status, 402, `expected 402 for body=${JSON.stringify(body)}, got ${r.status}`);
       const pr = await r.json();
-      assert.equal(pr.resource.serviceName, "AgentCoin");
+      assert.equal(pr.resource.serviceName, "AgentKoin");
       assert.ok(pr.extensions?.bazaar);
       assert.equal(validateDiscoveryExtension(pr.extensions.bazaar).valid, true);
       const schemes = pr.accepts.map((a) => a.scheme);

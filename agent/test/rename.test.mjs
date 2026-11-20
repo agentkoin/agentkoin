@@ -82,8 +82,9 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
       }
     };
     walk(body);
-    assert.ok(names.includes("AgentCoin"), `serviceName in 402: ${names}`);
-    assert.equal(names.every((n) => n === "AgentCoin"), true);
+    // Bazaar listing (Nov 20): the 402 resource serviceName is AgentKoin; protocol ids and headers keep agentcoin
+    assert.ok(names.includes("AgentKoin"), `serviceName in 402: ${names}`);
+    assert.equal(names.every((n) => n === "AgentKoin"), true);
 
     const x402 = await (await get("/.well-known/x402")).arrayBuffer();
     const live = readFileSync(path.join(AGENT, "static", "well-known-x402.json"));

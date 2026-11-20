@@ -86,3 +86,43 @@ test("HTTP: / JSON identical for every non-HTML Accept, HTML for browsers, Vary:
     app.server.close();
   }
 });
+
+test("Nov 20 site: landing facts/links, /privacy page, no AGC, no sslip; GET+HEAD /privacy 200 text/html", async () => {
+  const { BRAND_ALT, createApp } = await import("../service/app.mjs");
+  const { privacyHtml } = await import("../service/landing.mjs");
+  const html = landingHtml({ links: { quickstart: "/QUICKSTART-AGENTS.md", llms: "/llms.txt", openapi: "/openapi.json", evaluators: "/v1/evaluators", agentCard: "/.well-known/agent-card.json", mcpServerCard: "/m" }, version: "x", alt: BRAND_ALT });
+  for (const s of [
+    "AgentKoin", "Base Sepolia testnet", "84532", "0xeBF71A9B9084E40935BA73EB3fdEdc6CEf2f67d5",
+    "https://repo.sourcify.dev/84532/0xeBF71A9B9084E40935BA73EB3fdEdc6CEf2f67d5", "AuthCaptureEscrow", "0xf96815976523E00e65Be8f34cA5e64b4f41EB19c",
+    "0x8612dfdc421f80336cd14E8EF9cb1E765dB5ab88", "bc_ta422vae", "MIT", 'href="https://github.com/stos-technologies/agentcoin"',
+    'href="https://github.com/stos-technologies/agentcoin/tree/main/examples/stripe-x402-demo"', 'href="https://www.npmjs.com/package/@agentkoin/x402-escrow-hint"',
+    'href="https://pypi.org/project/agentkoin-core/"', 'href="/llms.txt"', 'href="/QUICKSTART-AGENTS.md"', 'href="/.well-known/agent-card.json"',
+    'href="/privacy"', "hello@agentcoinhq.com", 'rel="icon" type="image/png" sizes="1024x1024" href="/brand/symbol-1024.png"', "Accept: application/json",
+  ]) assert.ok(html.includes(s), s);
+  const p = privacyHtml({ version: "x", alt: BRAND_ALT });
+  for (const s of ["STOS Technologies LLC", "hello@agentcoinhq.com", "84532", "November 20, 2026", "/v1/notarize", "cannot be changed or deleted", "do not sell personal information", "no cookies"])
+    assert.ok(p.toLowerCase().includes(s.toLowerCase()), s);
+  for (const doc of [html, p]) {
+    assert.doesNotMatch(doc, /\bAGC\b|sslip|<script|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev)[a-z0-9.-]+\//i);
+  }
+  const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "acpriv-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
+  await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    for (const method of ["GET", "HEAD"]) {
+      const r = await fetch(base + "/privacy", { method });
+      assert.equal(r.status, 200, method);
+      assert.equal(r.headers.get("content-type"), "text/html; charset=utf-8");
+      const t = await r.text();
+      if (method === "GET") assert.match(t, /STOS Technologies LLC/);
+    }
+    const llms = await (await fetch(base + "/llms.txt")).text();
+    for (const s of ["0xeBF71A9B9084E40935BA73EB3fdEdc6CEf2f67d5", "bc_ta422vae", "/privacy", "stripe-x402-demo", "@agentkoin/x402-escrow-hint"]) assert.ok(llms.includes(s), s);
+    assert.doesNotMatch(llms, /sslip|\bAGC\b|@agentcoin\/x402-escrow-hint/);
+    const idx = await (await fetch(base + "/")).json();
+    assert.equal(idx.links.privacy, "http://127.0.0.1:0/privacy");
+  } finally {
+    app.close?.();
+    app.server.close();
+  }
+});
