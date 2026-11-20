@@ -35,8 +35,16 @@ export async function startMockStripe(o: { rpcUrl: string; usdc: Address; knownD
         const r = await pc.getTransactionReceipt({ hash: tx });
         const logs = parseEventLogs({ abi: [transferEvt], logs: r.logs }).filter((l) => l.address.toLowerCase() === o.usdc.toLowerCase() && deposits.includes(l.args.to.toLowerCase()));
         if (!logs.length) return bad("no USDC transfer to a deposit address in tx");
-        const atomic = logs.reduce((s, l) => s + l.args.value, 0n);
-        if (Number(atomic / 10_000n) !== Number(form.amount)) return bad(`amount mismatch: chain ${atomic / 10_000n} cents, request ${form.amount}`);
+        // Exact whole-cent match on one transfer: no flooring, no summing (1 cent = 10_000 atomic USDC).
+        const invalidAmount = (message: string) => reply(400, { error: { type: "invalid_request_error", code: "invalid_amount", message } });
+        if (!/^[1-9][0-9]*$/.test(String(form.amount ?? ""))) return invalidAmount(`amount must be a positive integer of cents, got ${form.amount}`);
+        const requested = BigInt(form.amount) * 10_000n;
+        const whole = (v: bigint) => v >= 10_000n && v % 10_000n === 0n;
+        if (!logs.some((l) => l.args.value === requested)) {
+          const odd = logs.find((l) => !whole(l.args.value));
+          if (odd) return invalidAmount(`non-whole-cent USDC transfer: ${odd.args.value} atomic`);
+          return invalidAmount(`amount mismatch: chain ${logs.map((l) => `${l.args.value / 10_000n}`).join("+")} cents, request ${form.amount}`);
+        }
         return reply(200, { id: `pi_mock_${tx.slice(2, 14)}`, object: "payment_intent", status: "succeeded", amount: Number(form.amount), currency: form.currency, metadata: Object.fromEntries(Object.entries(form).filter(([k]) => k.startsWith("metadata[")).map(([k, v]) => [k.slice(9, -1), v])) });
       } catch (e: any) { return bad(`tx not found: ${e.shortMessage ?? e.message}`); }
     }

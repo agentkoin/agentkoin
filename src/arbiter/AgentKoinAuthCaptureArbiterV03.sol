@@ -20,7 +20,7 @@ import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/Signa
 ///         (capture bps share, void remainder). Missed verdict => full void + slash.
 ///         No owner, no admin setters, no proxy. Spec: research/adoption-week1/arbiter-spec.md;
 ///         compliance table: docs/AUTH-CAPTURE-ARBITER.md.
-///         v0.2 (source only; the Base Sepolia deployment 0x8b4B...453A is v0.1): the receiver commits a
+///         v0.2 (source only; the Base Sepolia deployment 0x8b4B...453A is v0.1): the submitting party commits a
 ///         `resultDigest` (sha256 of the canonical result bytes) at submit; every verdict must name the same
 ///         digest (`ResultDigestMismatch` otherwise). Verdicts can be relayed as EIP-712 `OutsideVerdict`
 ///         signatures. An optional, separate `BuyerAcceptance` record (payer-signed, own typehash and storage)
@@ -65,7 +65,7 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
     struct OutsideVerdict {
         bytes32 paymentInfoHash; // escrow getHash(paymentInfo) == payment key
         bytes32 termsHash;
-        bytes32 deliverableHash; // as submitted by the receiver
+        bytes32 deliverableHash; // as submitted by the effective submitter
         bytes32 resultDigest; // sha256 of the canonical result bytes the evaluator judged
         uint16 passMask;
         uint16 payoutBps; // must equal bpsTable[popcount(passMask)]
@@ -236,6 +236,7 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
     error InvalidTerms();
     error EvaluatorInactive();
     error EvaluatorConflict();
+    error SubmitterIsPayer();
     error WrongState(State current);
     error Unauthorized();
     error SubmitWindowClosed();
@@ -347,6 +348,8 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
         if (terms.evaluator == info.payer || terms.evaluator == info.receiver || terms.evaluator == sub) {
             revert EvaluatorConflict();
         }
+        // The buyer cannot be its own submitter (it would collect both the void refund and a missed-verdict slash).
+        if (sub == info.payer) revert SubmitterIsPayer();
         if (!REGISTRY.isActive(terms.evaluator)) revert EvaluatorInactive();
         if (
             terms.evalWindow < _evalWindow || terms.scheduleHash == bytes32(0)
@@ -371,9 +374,10 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
         emit TermsBound(key, th, BINDING_MODE_COMMITTED, terms.evaluator, sub);
     }
 
-    /// @notice Receiver, by submitBy. `resultDigest` = sha256 of the canonical bytes of the result being
-    ///         delivered (raw bytes, or RFC 8785 JSON). It is fixed here, so any later swap of the artifact is
-    ///         detectable: a verdict naming a different digest reverts with ResultDigestMismatch.
+    /// @notice Effective submitter (terms.submitter, or info.receiver when zero), by submitBy. `resultDigest` =
+    ///         sha256 of the canonical bytes of the result being delivered (raw bytes, or RFC 8785 JSON). It is
+    ///         fixed here, so any later swap of the artifact is detectable: a verdict naming a different digest
+    ///         reverts with ResultDigestMismatch.
     function submit(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 deliverableHash, bytes32 resultDigest)
         external
         nonReentrant
@@ -453,7 +457,8 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
         emit BuyerAcceptanceRecorded(key, info.payer, BuyerDecision(a.decision), a.resultDigest, a.noteHash);
     }
 
-    /// @notice Payer or receiver, within challengeWindow, when an arbitrator is configured. Pulls
+    /// @notice Payer, receiver or effective submitter, within challengeWindow, when an arbitrator is configured.
+    ///         An overturn pays bond + fee reimbursement + the slash harmed share to the challenger. Pulls
     ///         minChallengeBond + the arbitrator's quoted cost from the challenger (held here until ruling).
     function challenge(IAuthCaptureEscrow.PaymentInfo calldata info, bytes32 reasonHash) external nonReentrant {
         (bytes32 key, Payment storage p) = _load(info, State.Verdict);
@@ -527,14 +532,15 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
         _settle(key, p);
     }
 
-    /// @notice Anyone, when no verdict arrived within evalWindow: slash (reason 1, harmed = receiver, as
-    ///         JobEscrow v0.6) and void the full hold to the payer.
+    /// @notice Anyone, when no verdict arrived within evalWindow: slash (reason 1, harmed = the effective
+    ///         submitter, which equals info.receiver when terms.submitter is zero, as v0.2) and void the full hold
+    ///         to the payer. Routing to the submitter keeps slash payouts off keyless receivers (deposit addresses).
     function timeoutRelease(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
         (bytes32 key, Payment storage p) = _load(info, State.Submitted);
         if (block.timestamp <= uint256(p.submittedAt) + p.evalWindow) revert EvalWindowOpen();
         p.state = State.Voided;
         uint256 slashed = REGISTRY.slash(
-            p.evaluator, uint256(key), (p.slashBase * _missedBps) / BPS, info.receiver, SLASH_MISSED_VERDICT
+            p.evaluator, uint256(key), (p.slashBase * _missedBps) / BPS, p.submitter, SLASH_MISSED_VERDICT
         );
         emit Slashed(key, p.evaluator, SLASH_MISSED_VERDICT, slashed);
         emit TimedOut(key, slashed);
@@ -555,7 +561,7 @@ contract AgentKoinAuthCaptureArbiterV03 is IArbitrable, ReentrancyGuard, EIP712 
         _voidHeld(key, info, VOID_UNBOUND);
     }
 
-    /// @notice Anyone, after submitBy when bound but the receiver never submitted. No slash.
+    /// @notice Anyone, after submitBy when bound but the effective submitter never submitted. No slash.
     function voidNoSubmit(IAuthCaptureEscrow.PaymentInfo calldata info) external nonReentrant {
         (bytes32 key, Payment storage p) = _load(info, State.Bound);
         if (block.timestamp <= p.submitBy) revert SubmitWindowOpen();

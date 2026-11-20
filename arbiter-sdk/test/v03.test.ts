@@ -136,6 +136,28 @@ test("checkBeforeSigningV03 flags evaluator == submitter", async () => {
   assert.ok(v03.checkBeforeSigningV03(p, { ...t, submitter: acc(9).address }, cfg, 1n).some((e) => e.includes("salt")));
 });
 
+test("SubmitterIsPayer: SDK rejects submitter == payer and (submitter 0, receiver == payer); contract agrees", async () => {
+  const cfg = { evalWindow: 3600, challengeWindow: 600, rulingWindow: 86400, minMarginSeconds: 3600 };
+  const now = Number((await pc.getBlock()).timestamp);
+  const args = (t: v03.TermsV03, receiver: Address) => ({ arbiter: arb03, payer: payer.address, receiver, token: usdc, maxAmount: 1_000_000n,
+    preApprovalExpiry: now + 600, authorizationExpiry: now + 3 * 86400, terms: t, saltNonce: 31n });
+  const asPayer = await terms(payer.address);
+  const zero = await terms();
+  const upper = { ...asPayer, submitter: payer.address.toLowerCase() as Address }; // case-insensitive vs checksummed payer
+  for (const [t, r] of [[asPayer, DEPOSIT], [upper, DEPOSIT], [zero, payer.address.toLowerCase() as Address]] as const) {
+    assert.ok(v03.submitterIsPayer({ payer: payer.address, receiver: r }, t));
+    assert.throws(() => v03.buildPaymentInfoV03(args(t, r)), /SubmitterIsPayer/);
+    const p = { ...v03.buildPaymentInfoV03(args({ ...t, submitter: seller.address }, r)), receiver: r, salt: v03.termsSalt(v03.hashTermsV03(t), 31n) };
+    assert.ok(v03.checkBeforeSigningV03(p, t, cfg, 31n).some((e) => e.includes("SubmitterIsPayer")));
+  }
+  assert.ok(!v03.submitterIsPayer({ payer: payer.address, receiver: DEPOSIT }, zero));
+  // On-chain: authorize with submitter == payer, bindTerms reverts SubmitterIsPayer.
+  const p = { ...v03.buildPaymentInfoV03(args({ ...asPayer, submitter: seller.address }, DEPOSIT)), salt: v03.termsSalt(v03.hashTermsV03(asPayer), 31n) };
+  const td = sdk.receiveWithAuthorizationTypedData({ p, chainId: CHAIN_ID, escrow, collector, tokenName: "Mock USDC (test only)", tokenVersion: "2" });
+  await send(acc(5), arb03, v03.ARBITER_V03_ABI, "authorize", [p, p.maxAmount, collector, await payer.signTypedData(td)]);
+  await assert.rejects(pc.simulateContract({ address: arb03, abi: v03.ARBITER_V03_ABI, functionName: "bindTerms", args: [p, v03.termsV03Args(asPayer), 31n], account: evaluator }), /SubmitterIsPayer/);
+});
+
 test("zero-hop on anvil: seller submits for a keyless receiver; SDK-signed verdict; finalize pays the receiver", async () => {
   const nonce = 0x03n;
   const t = await terms(seller.address);

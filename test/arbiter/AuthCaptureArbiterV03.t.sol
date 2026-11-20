@@ -530,11 +530,48 @@ contract AuthCaptureArbiterV03Test is ArbiterTestBase {
         preExp = uint48(block.timestamp + 10 minutes);
         submitBy = uint48(block.timestamp + 1 hours);
         (IAuthCaptureEscrow.PaymentInfo memory q,,) = _submittedZeroHop(v3, 14);
+        uint256 sellerBefore = usdc.balanceOf(seller);
         vm.warp(block.timestamp + EVAL + 1);
         v3.timeoutRelease(q);
         uint256 slash = (2 * U * 1000) / 10_000;
         assertEq(usdc.balanceOf(payer), 10 * U, "full void");
-        assertEq(usdc.balanceOf(DEPOSIT), slash / 2, "harmed share goes to info.receiver, not the submitter");
+        assertEq(usdc.balanceOf(seller), sellerBefore + slash / 2, "harmed share goes to the submitter");
+        assertEq(usdc.balanceOf(DEPOSIT), 0, "nothing lands on the keyless receiver");
+    }
+
+    function test_V03_MissedVerdict_ZeroSubmitter_SlashPaysReceiver() public {
+        (IAuthCaptureEscrow.PaymentInfo memory p,,) = _authBind(v3, receiverEoa, address(0), 18);
+        vm.prank(receiverEoa);
+        v3.submit(p, keccak256("deliverable"), RD);
+        vm.warp(block.timestamp + EVAL + 1);
+        v3.timeoutRelease(p);
+        assertEq(usdc.balanceOf(receiverEoa), (2 * U * 1000) / 10_000 / 2, "v0.2 behaviour: harmed = info.receiver");
+        assertEq(usdc.balanceOf(payer), 10 * U);
+    }
+
+    function _authorizeOnly(address receiver, Arb.Terms memory t, uint256 nonce)
+        internal
+        returns (IAuthCaptureEscrow.PaymentInfo memory p)
+    {
+        p = _p(v3, receiver, t, nonce);
+        bytes memory sig = _sign3009(escrow, address(usdc), payerKey, address(collector), p);
+        v3.authorize(p, p.maxAmount, address(collector), sig);
+    }
+
+    function test_V03_SubmitterCannotBePayer() public {
+        Arb.Terms memory t = _t(payer);
+        IAuthCaptureEscrow.PaymentInfo memory p = _authorizeOnly(DEPOSIT, t, 19);
+        vm.expectRevert(Arb.SubmitterIsPayer.selector);
+        vm.prank(evaluator);
+        v3.bindTerms(p, t, 19);
+    }
+
+    function test_V03_ZeroSubmitter_ReceiverIsPayer_Rejected() public {
+        Arb.Terms memory t = _t(address(0));
+        IAuthCaptureEscrow.PaymentInfo memory p = _authorizeOnly(payer, t, 20);
+        vm.expectRevert(Arb.SubmitterIsPayer.selector);
+        vm.prank(evaluator);
+        v3.bindTerms(p, t, 20);
     }
 
     function test_V03_AfterAuthExpiry_PayerReclaims() public {

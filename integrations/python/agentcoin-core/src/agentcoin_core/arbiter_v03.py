@@ -45,6 +45,22 @@ def effective_submitter(receiver: str, t: TermsV03) -> str:
     return receiver if int(t.submitter, 16) == 0 else t.submitter
 
 
+def submitter_is_payer(payer: str, receiver: str, t: TermsV03) -> bool:
+    """Mirrors bindTerms' SubmitterIsPayer guard (case-insensitive)."""
+    return effective_submitter(receiver, t).lower() == payer.lower()
+
+
+def validate_bind_v03(payer: str, receiver: str, t: TermsV03) -> list[str]:
+    """Role checks bindTerms enforces. Empty list = OK."""
+    errs = []
+    sub = effective_submitter(receiver, t).lower()
+    if t.evaluator.lower() in (payer.lower(), receiver.lower(), sub):
+        errs.append("evaluator must differ from payer, receiver and submitter (EvaluatorConflict)")
+    if submitter_is_payer(payer, receiver, t):
+        errs.append("effective submitter must differ from the payer (SubmitterIsPayer)")
+    return errs
+
+
 def hash_terms_v03(t: TermsV03) -> str:
     enc = encode(
         ["bytes32", "address", "bytes32", "bytes32", "uint8", "uint256", "uint48", "uint32", "address"],

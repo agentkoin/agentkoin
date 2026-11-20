@@ -31,6 +31,11 @@ export function effectiveSubmitter(p: Pick<PaymentInfo, "receiver">, t: TermsV03
   return s.toLowerCase() === ZERO ? p.receiver : s;
 }
 
+/** Mirrors bindTerms' SubmitterIsPayer guard: the effective submitter must not be the payer. */
+export function submitterIsPayer(p: Pick<PaymentInfo, "payer" | "receiver">, t: TermsV03): boolean {
+  return effectiveSubmitter(p, t).toLowerCase() === p.payer.toLowerCase();
+}
+
 export function hashTermsV03(t: TermsV03): Hex {
   return keccak256(
     encodeAbiParameters(
@@ -51,6 +56,7 @@ export function buildPaymentInfoV03(a: {
   arbiter: Address; payer: Address; receiver: Address; token: Address; maxAmount: bigint;
   preApprovalExpiry: number; authorizationExpiry: number; terms: TermsV03; saltNonce: bigint;
 }): PaymentInfo {
+  if (submitterIsPayer(a, a.terms)) throw new Error("SubmitterIsPayer: effective submitter must differ from the payer");
   return {
     operator: a.arbiter, payer: a.payer, receiver: a.receiver, token: a.token, maxAmount: a.maxAmount,
     preApprovalExpiry: a.preApprovalExpiry, authorizationExpiry: a.authorizationExpiry, refundExpiry: a.authorizationExpiry,
@@ -67,6 +73,7 @@ export function checkBeforeSigningV03(p: PaymentInfo, t: TermsV03, cfg: ArbiterC
   if (p.salt !== termsSalt(hashTermsV03(t), saltNonce)) errs.push("salt does not commit to these terms");
   if (eq(t.evaluator, p.payer) || eq(t.evaluator, p.receiver) || eq(t.evaluator, effectiveSubmitter(p, t)))
     errs.push("evaluator must differ from payer, receiver and submitter");
+  if (submitterIsPayer(p, t)) errs.push("effective submitter must differ from the payer (SubmitterIsPayer)");
   if (t.evalWindow < cfg.evalWindow) errs.push("evalWindow below arbiter floor");
   const span = t.evalWindow + cfg.challengeWindow + cfg.rulingWindow + cfg.minMarginSeconds;
   if (t.submitBy + span > p.authorizationExpiry) errs.push(`authorizationExpiry too early: need >= ${t.submitBy + span}`);
@@ -165,6 +172,7 @@ export const ARBITER_V03_ABI = parseAbi([
   "error Unauthorized()",
   "error BadSignature()",
   "error EvaluatorConflict()",
+  "error SubmitterIsPayer()",
   "error SaltMismatch()",
   "error VerdictFieldMismatch()",
   "error SubmitWindowClosed()",

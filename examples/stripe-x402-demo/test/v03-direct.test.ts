@@ -11,7 +11,7 @@ import { createPublicClient, createWalletClient, defineChain, http, toHex, kecca
 import { mnemonicToAccount } from "viem/accounts";
 import * as sdk from "../../../arbiter-sdk/src/index.ts";
 import * as v03 from "../../../arbiter-sdk/src/v03.ts";
-import { runLifecycleV03, type LifecycleV03Opts } from "../lifecycle-v03.mts";
+import { runLifecycleV03, isWholeCents, exactCents, type LifecycleV03Opts } from "../lifecycle-v03.mts";
 import { startMockStripe, type MockStripe } from "../mock-stripe.mts";
 import { createVerificationIntent, stripePost, verificationParams } from "../stripe.mts";
 
@@ -26,7 +26,7 @@ const pc = createPublicClient({ chain, transport: http(RPC), cacheTime: 0, polli
 const art = (f: string) => JSON.parse(readFileSync(path.join(OUT, `${f}.sol`, `${f}.json`), "utf8"));
 const erc = parseAbi(["function approve(address,uint256) returns (bool)", "function mint(address,uint256)", "function balanceOf(address) view returns (uint256)"]);
 const transferEvt = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
-let anvil: ChildProcess; let usdc: Address, escrow: Address, collector: Address, arbiterV03: Address;
+let anvil: ChildProcess; let usdc: Address, escrow: Address, collector: Address, arbiterV03: Address, arbiterV03Arb: Address, arbitrator: Address;
 let mock: MockStripe;
 const send = async (a: ReturnType<typeof acc>, address: Address, abi: any, functionName: string, args: unknown[]) => {
   const { request } = await pc.simulateContract({ address, abi, functionName, args, account: a } as any);
@@ -45,9 +45,15 @@ before(async () => {
   collector = await deploy("ERC3009PaymentCollector", [escrow, "0x000000000000000000000000000000000000ca11"]);
   arbiterV03 = await deploy("AgentKoinAuthCaptureArbiterV03", [escrow, registry, sdk.ZERO, usdc, 1_000_000n,
     { evalWindow: 3600, challengeWindow: 600, rulingWindow: 86400, minMarginSeconds: 3600, missedVerdictSlashBps: 1000, wrongVerdictSlashBps: 2500, materialDiffBps: 2000, minChallengeBond: 500_000n }]);
+  arbitrator = await deploy("MockArbitrator", [deployer.address, 300_000n]);
+  arbiterV03Arb = await deploy("AgentKoinAuthCaptureArbiterV03", [escrow, registry, arbitrator, usdc, 1_000_000n,
+    { evalWindow: 3600, challengeWindow: 600, rulingWindow: 86400, minMarginSeconds: 3600, missedVerdictSlashBps: 1000, wrongVerdictSlashBps: 2500, materialDiffBps: 2000, minChallengeBond: 500_000n }]);
   const reg = art("EvaluatorRegistry").abi;
-  await send(deployer, registry, reg, "proposeSlasher", [arbiterV03, true]);
-  await send(deployer, registry, reg, "executeSlasher", [arbiterV03]);
+  for (const a of [arbiterV03, arbiterV03Arb]) {
+    await send(deployer, registry, reg, "proposeSlasher", [a, true]);
+    await send(deployer, registry, reg, "executeSlasher", [a]);
+  }
+  await send(deployer, usdc, erc, "mint", [seller.address, 2_000_000n]);
   await send(deployer, usdc, erc, "mint", [payer.address, 100_000_000n]);
   await send(deployer, usdc, erc, "mint", [evaluator.address, 2_000_000n]);
   await send(evaluator, usdc, erc, "approve", [registry, 2_000_000n]);
@@ -84,24 +90,25 @@ test("arbiter_v03_direct: mock deposit address is the receiver, seller submits, 
   assert.equal(await bal(seller.address), sellerBefore, "seller never held the funds");
   assert.deepEqual(r.amounts, { authorizedAtomic: "1000000", capturedToReceiverAtomic: "1000000", refundedToPayerAtomic: "0", toSubmitterAtomic: "0" });
   assert.equal(r.captureTransferCount, 1);
-  const fin = await pc.getTransactionReceipt({ hash: r.txs.finalize! });
+  const fin = await pc.getTransactionReceipt({ hash: r.txs.settlement! });
   const t = parseEventLogs({ abi: [transferEvt], logs: fin.logs }).filter((l) => l.address.toLowerCase() === usdc.toLowerCase());
   assert.equal(t.length, 1); assert.equal(t[0]!.args.to.toLowerCase(), dep.toLowerCase()); assert.equal(t[0]!.args.value, 1_000_000n);
   assert.equal(r.verdict.digest, v03.verdictDigestV03(CHAIN_ID, arbiterV03, r.verdict));
   assert.equal(r.outcome.settledBy, "verdict"); assert.equal(r.outcome.payoutBps, 10000);
   // Stripe recorded the finalize (capture) tx
+  assert.equal(r.settlementStep, "finalize"); assert.equal(r.stripe.settlementStep, "finalize");
   assert.equal(r.stripe.verification, "succeeded"); assert.match(r.stripe.paymentIntentId, /^pi_mock_/);
-  assert.equal(r.stripe.settlementTx, r.txs.finalize); assert.equal(r.stripe.amountCents, 100);
+  assert.equal(r.stripe.settlementTx, r.txs.settlement); assert.equal(r.stripe.amountCents, 100);
   const pi = mock.requests.filter((q) => q.path === "/v1/payment_intents").at(-1)!;
   assert.equal(pi.form["payment_method_options[crypto][mode]"], "transaction_verification");
-  assert.equal(pi.form["payment_method_options[crypto][transaction_verification_options][transaction_hash]"], r.txs.finalize);
-  assert.equal(pi.headers["idempotency-key"], r.txs.finalize);
+  assert.equal(pi.form["payment_method_options[crypto][transaction_verification_options][transaction_hash]"], r.txs.settlement);
+  assert.equal(pi.headers["idempotency-key"], r.txs.settlement);
   assert.equal(pi.form["metadata[agentkoin_arbiter_version]"], "0.3");
   // negative: Stripe refuses to verify a tx with no capture to the deposit address (the submit tx), and a wrong amount
   const noTransfer = await createVerificationIntent(stripeCfg(), { amountCents: 100, txHash: r.txs.submit! });
   assert.equal(noTransfer.status, 400); assert.match(noTransfer.body.error.message, /no USDC transfer to a deposit address/);
-  const wrongAmount = await stripePost(stripeCfg(), "/v1/payment_intents", verificationParams({ amountCents: 99, txHash: r.txs.finalize! }), `${r.txs.finalize}-wrong-amount`);
-  assert.equal(wrongAmount.status, 400); assert.match(wrongAmount.body.error.message, /amount mismatch/);
+  const wrongAmount = await stripePost(stripeCfg(), "/v1/payment_intents", verificationParams({ amountCents: 99, txHash: r.txs.settlement! }), `${r.txs.settlement}-wrong-amount`);
+  assert.equal(wrongAmount.status, 400); assert.equal(wrongAmount.body.error.code, "invalid_amount"); assert.match(wrongAmount.body.error.message, /amount mismatch/);
 });
 
 test("negative: only the submitter may submit; the receiver, payer and a relayer are refused", async () => {
@@ -131,4 +138,46 @@ test("negative: zero-pass verdict refunds the payer, nothing reaches the deposit
   assert.deepEqual(r.amounts, { authorizedAtomic: "1000000", capturedToReceiverAtomic: "0", refundedToPayerAtomic: "1000000", toSubmitterAtomic: "0" });
   assert.equal(r.stripe.status, "not_called");
   assert.equal(mock.requests.filter((q) => q.path === "/v1/payment_intents").length, n);
+});
+
+test("negative: a non-whole-cent partial capture is not sent to Stripe, and the mock rejects it as invalid_amount", async () => {
+  const n = mock.requests.filter((q) => q.path === "/v1/payment_intents").length;
+  const r = await runLifecycleV03({ ...base(), amount: 999_990n, passMask: 0x1 }); // 25% of 999_990 -> 249_997 atomic (not whole cents)
+  const captured = BigInt(r.amounts.capturedToReceiverAtomic);
+  assert.equal(captured, 249_997n);
+  assert.equal(await bal(r.receiver), captured);
+  assert.equal(isWholeCents(captured), false);
+  assert.throws(() => exactCents(captured), /NON_WHOLE_CENT_AMOUNT/);
+  assert.deepEqual([r.stripe.status, r.stripe.reason], ["not_called", "non_whole_cent_amount"]);
+  assert.equal(mock.requests.filter((q) => q.path === "/v1/payment_intents").length, n, "helper never floors and calls Stripe");
+  // The mock refuses the floored amount (24 cents) for that tx: no silent flooring there either.
+  const floored = await stripePost(stripeCfg(), "/v1/payment_intents", verificationParams({ amountCents: 24, txHash: r.txs.settlement! }), r.txs.settlement!);
+  assert.equal(floored.status, 400); assert.equal(floored.body.error.code, "invalid_amount"); assert.match(floored.body.error.message, /non-whole-cent/);
+  assert.equal(isWholeCents(9_999n), false); assert.equal(isWholeCents(10_000n), true); assert.equal(isWholeCents(0n), false);
+});
+
+test("dispute: payer challenges, ruling window lapses, resolveStaleDispute captures to the deposit address, Stripe verifies that tx", async () => {
+  const r = await runLifecycleV03({ ...base(), arbiterV03: arbiterV03Arb, passMask: 0x3, // 50%
+    dispute: { challenger: "payer", arbitrator, arbitratorOwnerKey: pk(0), stale: true } });
+  assert.equal(r.settlementStep, "resolveStaleDispute");
+  const tx = await pc.getTransaction({ hash: r.txs.settlement! });
+  assert.equal(tx.to?.toLowerCase(), arbiterV03Arb.toLowerCase());
+  assert.equal(await bal(r.receiver), 500_000n); assert.equal(r.captureTransferCount, 1);
+  assert.equal(r.stripe.verification, "succeeded"); assert.equal(r.stripe.settlementTx, r.txs.settlement); assert.equal(r.stripe.amountCents, 50);
+  const pi = mock.requests.filter((q) => q.path === "/v1/payment_intents").at(-1)!;
+  assert.equal(pi.form["metadata[agentkoin_settlement_step]"], "resolveStaleDispute");
+});
+
+test("dispute: seller (submitter) challenges, arbitrator overturns, rule() capture tx is what Stripe verifies", async () => {
+  const r = await runLifecycleV03({ ...base(), arbiterV03: arbiterV03Arb, passMask: 0x1, // verdict 25%, ruled 100%
+    dispute: { challenger: "seller", arbitrator, arbitratorOwnerKey: pk(0), ruling: 10_000 } });
+  assert.equal(r.settlementStep, "rule");
+  const tx = await pc.getTransaction({ hash: r.txs.settlement! });
+  assert.equal(tx.to?.toLowerCase(), arbitrator.toLowerCase(), "giveRuling -> arbiter.rule() -> capture in one tx");
+  assert.notEqual(r.txs.settlement, r.txs.verdict);
+  assert.equal(await bal(r.receiver), 1_000_000n); assert.equal(r.captureTransferCount, 1);
+  assert.equal(r.outcome.payoutBps, 10_000);
+  assert.equal(r.stripe.verification, "succeeded"); assert.equal(r.stripe.settlementStep, "rule"); assert.equal(r.stripe.amountCents, 100);
+  const pi = mock.requests.filter((q) => q.path === "/v1/payment_intents").at(-1)!;
+  assert.equal(pi.form["payment_method_options[crypto][transaction_verification_options][transaction_hash]"], r.txs.settlement);
 });

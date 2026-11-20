@@ -1,19 +1,30 @@
 // v0.3 zero-hop lifecycle ("arbiter_v03_direct"): receiver = a Stripe crypto deposit address (no key anywhere),
-// Terms.submitter = the seller EOA. authorize -> bindTerms -> submit (seller EOA) -> verdictBySig -> finalize.
-// finalize is the single capture tx: escrow token store -> deposit address. Stripe transaction_verification is
-// asked to record that finalize tx hash. No impersonation, no forward. Contract ABIs come from ../../out (run
-// `forge build`); all transactions go to opts.rpcUrl. LOCAL PROTOTYPE: v0.3 is not deployed anywhere.
+// Terms.submitter = the seller EOA. authorize -> bindTerms -> submit (seller EOA) -> verdictBySig -> settle.
+// Settlement (the single capture tx: escrow token store -> deposit address) is finalize(), or rule() (reached via
+// the arbitrator's giveRuling) or resolveStaleDispute() after a challenge. Stripe transaction_verification is asked
+// to record that settlement tx hash, only for an exact whole-cent amount (never floored). No impersonation, no
+// forward. ABIs come from ../../out (run `forge build`); all txs go to opts.rpcUrl. LOCAL PROTOTYPE: v0.3 is not deployed.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createPublicClient, createWalletClient, defineChain, http, keccak256, toHex, parseAbiItem, parseEventLogs, getAddress, type Address, type Hex } from "viem";
+import { createPublicClient, createWalletClient, defineChain, http, keccak256, toHex, parseAbi, parseAbiItem, parseEventLogs, getAddress, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import * as sdk from "../../arbiter-sdk/src/index.ts";
 import * as v03 from "../../arbiter-sdk/src/v03.ts";
-import { createDepositAddress, createVerificationIntent, usdcToCents, type StripeConfig } from "./stripe.mts";
+import { createDepositAddress, createVerificationIntent, type StripeConfig } from "./stripe.mts";
 
 const OUT = path.resolve(import.meta.dirname, "..", "..", "out");
 const ARB = JSON.parse(readFileSync(path.join(OUT, "AgentKoinAuthCaptureArbiterV03.sol", "AgentKoinAuthCaptureArbiterV03.json"), "utf8")).abi;
 const transferEvt = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+const arbitratorAbi = parseAbi(["function giveRuling(uint256 disputeId, uint16 payoutBps)", "function disputeCount() view returns (uint256)", "function fee() view returns (uint256)"]);
+const erc20 = parseAbi(["function approve(address,uint256) returns (bool)"]);
+
+/** 1 cent = 10_000 atomic USDC. Only exact whole-cent amounts are sent to Stripe; never floored. */
+export const isWholeCents = (atomic: bigint) => atomic >= 10_000n && atomic % 10_000n === 0n;
+export function exactCents(atomic: bigint): number {
+  if (!isWholeCents(atomic)) throw new Error(`NON_WHOLE_CENT_AMOUNT: ${atomic} atomic USDC is not a positive whole number of cents`);
+  return Number(atomic / 10_000n);
+}
+export type SettlementStep = "finalize" | "rule" | "resolveStaleDispute";
 
 export type LifecycleV03Opts = {
   rpcUrl: string; chainId?: number; escrow: Address; arbiterV03: Address; usdc: Address; collector: Address;
@@ -23,6 +34,8 @@ export type LifecycleV03Opts = {
   stripeDepositAddress?: Address;
   keys: { payer: Hex; evaluator: Hex; seller: Hex; relayer: Hex };
   amount: bigint; passMask: number; timeTravel?: boolean; saltNonce?: bigint; result?: unknown;
+  /** Challenge after the verdict, then settle by rule() (arbitrator ruling) or resolveStaleDispute() (after rulingWindow). */
+  dispute?: { challenger: "seller" | "payer"; arbitrator: Address; arbitratorOwnerKey: Hex; ruling?: number; stale?: boolean };
 };
 
 export async function runLifecycleV03(o: LifecycleV03Opts) {
@@ -30,9 +43,9 @@ export async function runLifecycleV03(o: LifecycleV03Opts) {
   const chain = defineChain({ id: chainId, name: "demo", nativeCurrency: { name: "E", symbol: "E", decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } });
   const pc = createPublicClient({ chain, transport: http(o.rpcUrl), cacheTime: 0, pollingInterval: 200 });
   const [payer, evaluator, seller, relayer] = [o.keys.payer, o.keys.evaluator, o.keys.seller, o.keys.relayer].map((k) => privateKeyToAccount(k));
-  const txs: Record<string, Hex | null> = { authorize: null, bindTerms: null, submit: null, verdict: null, finalize: null };
-  const send = async (who: any, functionName: string, args: unknown[]) => {
-    const { request } = await pc.simulateContract({ address: o.arbiterV03, abi: ARB, functionName, args, account: who } as any);
+  const txs: Record<string, Hex | null> = { authorize: null, bindTerms: null, submit: null, verdict: null, challenge: null, settlement: null };
+  const send = async (who: any, functionName: string, args: unknown[], address: Address = o.arbiterV03, abi: any = ARB) => {
+    const { request } = await pc.simulateContract({ address, abi, functionName, args, account: who } as any);
     const hash = await createWalletClient({ account: who, chain, transport: http(o.rpcUrl) }).writeContract(request as any);
     const rc = await pc.waitForTransactionReceipt({ hash });
     if (rc.status !== "success") throw new Error(`${functionName} reverted`);
@@ -68,19 +81,43 @@ export async function runLifecycleV03(o: LifecycleV03Opts) {
   txs.verdict = (await send(relayer, "verdictBySig", [p, v, vsig])).hash;
 
   const cfg = (await pc.readContract({ address: o.arbiterV03, abi: ARB, functionName: "config" }) as any);
-  if (o.timeTravel) { await pc.request({ method: "evm_increaseTime" as any, params: [Number(cfg.challengeWindow) + 1] as any }); await pc.request({ method: "evm_mine" as any, params: [] as any }); }
-  const fin = await send(relayer, "finalize", [p]);
-  txs.finalize = fin.hash;
-  const transfers = parseEventLogs({ abi: [transferEvt], logs: fin.rc.logs }).filter((l) => l.address.toLowerCase() === o.usdc.toLowerCase());
+  const warp = async (sec: number) => { await pc.request({ method: "evm_increaseTime" as any, params: [sec] as any }); await pc.request({ method: "evm_mine" as any, params: [] as any }); };
+  let step: SettlementStep = "finalize";
+  let settled: Awaited<ReturnType<typeof send>>;
+  if (o.dispute) {
+    const challenger = o.dispute.challenger === "seller" ? seller : payer;
+    const cost = BigInt(cfg.minChallengeBond) + (await pc.readContract({ address: o.dispute.arbitrator, abi: arbitratorAbi, functionName: "fee" }) as bigint);
+    await send(challenger, "approve", [o.arbiterV03, cost], o.usdc, erc20);
+    txs.challenge = (await send(challenger, "challenge", [p, keccak256(toHex("stripe-x402-demo/challenge"))])).hash;
+    if (o.dispute.stale) {
+      if (o.timeTravel) await warp(Number(cfg.rulingWindow) + 1);
+      step = "resolveStaleDispute";
+      settled = await send(relayer, "resolveStaleDispute", [p]);
+    } else {
+      const disputeId = await pc.readContract({ address: o.dispute.arbitrator, abi: arbitratorAbi, functionName: "disputeCount" }) as bigint;
+      step = "rule"; // giveRuling -> arbiter.rule() -> capture, all inside this one tx
+      settled = await send(privateKeyToAccount(o.dispute.arbitratorOwnerKey), "giveRuling", [disputeId, o.dispute.ruling ?? v.payoutBps], o.dispute.arbitrator, arbitratorAbi);
+    }
+  } else {
+    if (o.timeTravel) await warp(Number(cfg.challengeWindow) + 1);
+    settled = await send(relayer, "finalize", [p]);
+  }
+  txs.settlement = settled.hash;
+  const transfers = parseEventLogs({ abi: [transferEvt], logs: settled.rc.logs }).filter((l) => l.address.toLowerCase() === o.usdc.toLowerCase());
   const sum = (to: Address) => transfers.filter((l) => l.args.to.toLowerCase() === to.toLowerCase()).reduce((s, l) => s + l.args.value, 0n);
+  const captureTransfers = transfers.filter((l) => l.args.to.toLowerCase() === receiver.toLowerCase());
   const toReceiver = sum(receiver), toPayer = sum(payer.address), toSeller = sum(seller.address);
 
   let stripe: any = { status: "not_called", reason: "zero_capture", paymentIntentId: null, verification: null };
-  if (toReceiver > 0n) {
-    const r = await createVerificationIntent(o.stripe, { amountCents: usdcToCents(toReceiver), txHash: txs.finalize, network: o.stripeNetwork,
-      metadata: { agentkoin_payment_info_hash: key, agentkoin_verdict_digest: v03.verdictDigestV03(chainId, o.arbiterV03, v), agentkoin_arbiter_version: "0.3" } });
+  if (toReceiver > 0n && (captureTransfers.length !== 1 || !isWholeCents(toReceiver))) {
+    stripe = { status: "not_called", reason: captureTransfers.length !== 1 ? "multiple_capture_transfers" : "non_whole_cent_amount",
+      capturedAtomic: toReceiver.toString(), paymentIntentId: null, verification: null };
+  } else if (toReceiver > 0n) {
+    const cents = exactCents(toReceiver);
+    const r = await createVerificationIntent(o.stripe, { amountCents: cents, txHash: settled.hash, network: o.stripeNetwork,
+      metadata: { agentkoin_payment_info_hash: key, agentkoin_verdict_digest: v03.verdictDigestV03(chainId, o.arbiterV03, v), agentkoin_arbiter_version: "0.3", agentkoin_settlement_step: step } });
     stripe = { status: "called", httpStatus: r.status, paymentIntentId: r.body?.id ?? null, verification: r.ok ? r.body.status : "rejected",
-      settlementTx: txs.finalize, amountCents: usdcToCents(toReceiver), apiVersion: o.stripe.version, apiVersionStatus: "unverified", error: r.ok ? null : r.body?.error ?? r.body };
+      settlementTx: settled.hash, settlementStep: step, amountCents: cents, apiVersion: o.stripe.version, apiVersionStatus: "unverified", error: r.ok ? null : r.body?.error ?? r.body };
   }
   const outcome = sdk.describeOutcome(await pc.readContract({ address: o.arbiterV03, abi: ARB, functionName: "outcome", args: [key] }) as any);
 
@@ -89,7 +126,7 @@ export async function runLifecycleV03(o: LifecycleV03Opts) {
     paymentInfoHash: key, termsHash: th, payer: payer.address, receiver, submitter: seller.address,
     stripeDepositAddress: receiver, stripeDepositAddressId: depositAddressId, receiverMode: "arbiter_v03_direct" as const,
     amounts: { authorizedAtomic: o.amount.toString(), capturedToReceiverAtomic: toReceiver.toString(), refundedToPayerAtomic: toPayer.toString(), toSubmitterAtomic: toSeller.toString() },
-    txs, captureTransferCount: transfers.filter((l) => l.args.to.toLowerCase() === receiver.toLowerCase()).length,
+    txs, settlementTx: settled.hash, settlementStep: step, captureTransferCount: captureTransfers.length,
     verdict: { ...v, digest: v03.verdictDigestV03(chainId, o.arbiterV03, v), signer: evaluator.address, deliverableHash },
     outcome, stripe,
   };

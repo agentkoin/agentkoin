@@ -51,3 +51,18 @@ def test_verdict_and_acceptance_digests_and_domain_separation():
     assert Account.recover_message(encode_typed_data(full_message=td), signature=sig) == acct.address
     td2 = v02.verdict_typed_data(V["chainId"], V["arbiter"], v)
     assert Account.recover_message(encode_typed_data(full_message=td2), signature=sig) != acct.address
+
+
+def test_submitter_is_payer_rejected():
+    t = _terms(V["terms"])
+    payer = "0x" + "ab" * 20
+    other = "0x" + "cd" * 20
+    assert a.validate_bind_v03(payer, V["receiver"], t) == []
+    as_payer = replace(t, submitter=payer.upper().replace("0X", "0x"))
+    assert a.submitter_is_payer(payer, V["receiver"], as_payer)
+    assert any("SubmitterIsPayer" in e for e in a.validate_bind_v03(payer, V["receiver"], as_payer))
+    zero = replace(t, submitter=a.ZERO_ADDRESS)
+    assert a.submitter_is_payer(payer, payer, zero)
+    assert any("SubmitterIsPayer" in e for e in a.validate_bind_v03(payer, payer, zero))
+    assert not a.submitter_is_payer(payer, other, zero)
+    assert any("EvaluatorConflict" in e for e in a.validate_bind_v03(payer, V["receiver"], replace(t, submitter=t.evaluator)))
