@@ -1,6 +1,6 @@
 {
   "name": "@agentkoin/judge-kit",
-  "version": "0.1.1-testnet",
+  "version": "0.1.2-testnet",
   "type": "module",
   "description": "AgentKoin evaluator starter kit and evalWindow watcher (JobEscrow v0.6, AD-014 verdictScheduled) and trustless job verifier (verify <jobId>). Base Sepolia testnet only.",
   "license": "MIT",
