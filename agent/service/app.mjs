@@ -1450,6 +1450,15 @@ export function createApp(opts = {}) {
       res.writeHead(200, { "content-type": b.type, "cache-control": "public, max-age=3600", "access-control-allow-origin": "*", ...LABEL_HEADER, "content-length": String(b.buf.length) });
       return res.end(b.buf);
     }
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/concordium-agent-card.json") {
+      // Agent Card for the Concordium Agent Registry badge. The exact bytes live in the state dir (the registry commits to their sha256),
+      // so the card can be updated (e.g. after the badge token id is known) without a redeploy. 404 until the file exists.
+      const f = path.join(cfg.stateDir, "concordium-agent-card.json");
+      if (!existsSync(f)) return json(res, 404, { error: "no Concordium agent card published" });
+      const buf = readFileSync(f);
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
+      return res.end(req.method === "HEAD" ? undefined : buf);
+    }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
       if (req.method === "HEAD") {
         const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));

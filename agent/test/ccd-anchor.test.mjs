@@ -255,3 +255,22 @@ test("makeProxySender: builds a signed RegisterData offline, submits raw bytes, 
   const bad = await makeProxySender({ keyFile: kf, fetchImpl: async (u) => (u.includes("accNonce") ? { ok: true, json: async () => ({ nonce: 1 }) } : { ok: true, json: async () => ({}) }) });
   await assert.rejects(bad.send(hex), /no submissionId/);
 });
+
+test("GET /.well-known/concordium-agent-card.json serves the exact bytes from the state dir (404 until present), GET and HEAD", async () => {
+  const { createApp } = await import("../service/app.mjs");
+  const { mkdtempSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const path = await import("node:path");
+  const dir = mkdtempSync(path.join(tmpdir(), "ccd-card-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", loopMs: 1e9 });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    assert.equal((await fetch(base + "/.well-known/concordium-agent-card.json")).status, 404);
+    const bytes = Buffer.from('{"name":"x","note":"  exact  bytes\\u00e9"}');
+    writeFileSync(path.join(dir, "concordium-agent-card.json"), bytes);
+    const r = await fetch(base + "/.well-known/concordium-agent-card.json");
+    assert.equal(r.status, 200); assert.match(r.headers.get("content-type"), /json/);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), bytes);
+    const h = await fetch(base + "/.well-known/concordium-agent-card.json", { method: "HEAD" });
+    assert.equal(h.status, 200); assert.equal(h.headers.get("content-length"), String(bytes.length));
+  } finally { await app.stop(); }
+});

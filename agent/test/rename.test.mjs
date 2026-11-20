@@ -11,7 +11,7 @@ const AGENT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 identifiers stay", async () => {
   const { createApp, VERSION } = await import("../service/app.mjs");
-  assert.equal(VERSION, "0.5.27");
+  assert.equal(VERSION, "0.5.28");
 
   const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "acrename-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
   await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
@@ -22,7 +22,7 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
     assert.equal(index.service, "AgentKoin testnet service");
     assert.equal(index.formerly, "AgentCoin");
     assert.equal(index.ticker, "AGK");
-    assert.equal(index.version, "0.5.27");
+    assert.equal(index.version, "0.5.28");
     assert.ok(index.links.trustManifest.endsWith("/.well-known/agentcoin-trust.json"));
     assert.ok(index.links.index.endsWith("/.well-known/agentcoin-index.json"));
     const firstKeys = Object.keys(index).slice(0, 7);
