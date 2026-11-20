@@ -10,6 +10,9 @@ import { jcs } from "./canonical.mjs";
 export const ANCHOR_MAGIC = "AGK1";
 export const ANCHOR_MAX_BYTES = 256; // MAX_REGISTERED_DATA_SIZE (Concordium docs)
 export const DEFAULT_CCD_GRPC = { host: "grpc.testnet.concordium.com", port: 20000 };
+// Public Concordium-run REST gateway (the wallet's backend). Needs no SDK and, unlike gRPC :20000, is reachable through ordinary HTTPS egress.
+export const DEFAULT_CCD_PROXY = "https://wallet-proxy.testnet.concordium.com";
+export const DEFAULT_CCDSCAN = "https://api-ccdscan.testnet.concordium.com/api/graphql";
 const HEX = /^0x[0-9a-fA-F]*$/;
 const strip0x = (h) => String(h).replace(/^0x/i, "").toLowerCase();
 
@@ -67,6 +70,35 @@ export function normalizeBlockItemStatus(st, { hex = defHex, addr = defHex } = {
     blockHash: outcome.blockHash != null ? hex(outcome.blockHash) : null,
   };
 }
+/** Normalise a wallet-proxy GET /v0/submissionStatus/{hash} body. Shape VERIFIED live 2026-11-20 against a real testnet RegisterData tx:
+ *  {status:"finalized", outcome:"success", registeredData:"<raw hex>", sender, blockHashes:[..], cost, transactionHash}; unknown tx -> {status:"absent"}. */
+export function normalizeProxyStatus(j) {
+  if (!j || j.status === "absent") return { state: "unknown" };
+  if (j.status === "received") return { state: "received" };
+  const success = j.outcome === "success";
+  return { state: j.status, kind: j.registeredData != null ? "registerData" : success ? "other" : null, success, dataHex: j.registeredData != null ? String(j.registeredData).toLowerCase() : null, sender: j.sender ?? null, blockHash: j.blockHashes?.[0] ?? null };
+}
+
+/** Read-only reader over the public wallet-proxy REST (no SDK). Block height is looked up on CCDScan (optional, best effort). */
+export function proxyNodeReader({ base = DEFAULT_CCD_PROXY, scan = DEFAULT_CCDSCAN, fetchImpl = fetch, timeoutMs = 20000 } = {}) {
+  return {
+    endpoint: base,
+    async getTx(txHash) {
+      const res = await fetchImpl(`${base}/v0/submissionStatus/${strip0x(txHash)}`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new Error(`wallet-proxy answered HTTP ${res.status}`);
+      const n = normalizeProxyStatus(await res.json());
+      if (n.blockHash && scan) {
+        try {
+          const r = await fetchImpl(scan, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "query($h:String!){blockByBlockHash(blockHash:$h){blockHeight}}", variables: { h: n.blockHash } }), signal: AbortSignal.timeout(timeoutMs) });
+          const h = (await r.json())?.data?.blockByBlockHash?.blockHeight;
+          if (h != null) n.blockHeight = String(h);
+        } catch { /* optional */ }
+      }
+      return n;
+    },
+  };
+}
+
 const defHex = (x) => (typeof x === "string" ? x : x?.address ?? String(x));
 
 /** Read-only node reader over the Concordium JS SDK (lazy import, so judge-kit stays light until an anchor exists). */

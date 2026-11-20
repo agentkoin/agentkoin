@@ -46,7 +46,7 @@ import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
 import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
-import { createAnchorQueue, AnchorStore, makeSdkSender } from "../lib/ccd-anchor-queue.mjs";
+import { createAnchorQueue, AnchorStore, makeSdkSender, makeProxySender } from "../lib/ccd-anchor-queue.mjs";
 import { DEFAULT_CCD_GRPC } from "../lib/ccd-anchor.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 export { VERSION };
@@ -653,8 +653,8 @@ export function createApp(opts = {}) {
     const host = process.env.CCD_GRPC_HOST ?? DEFAULT_CCD_GRPC.host, port = Number(process.env.CCD_GRPC_PORT ?? DEFAULT_CCD_GRPC.port);
     let real = null; // created lazily so a missing key/SDK only delays anchoring, never the service
     const sender = ccdOn.sender ?? {
-      send: async (h) => (real ??= await makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port })).send(h),
-      status: async (t) => (real ??= await makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port })).status(t),
+      send: async (h) => (real ??= await (process.env.CCD_GRPC_HOST ? makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port }) : makeProxySender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, base: process.env.CCD_PROXY_URL ?? undefined }))).send(h),
+      status: async (t) => (real ??= await (process.env.CCD_GRPC_HOST ? makeSdkSender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, host, port }) : makeProxySender({ keyFile: process.env.CCD_ANCHOR_KEY_FILE, base: process.env.CCD_PROXY_URL ?? undefined }))).status(t),
     };
     ccd = createAnchorQueue({ store: new AnchorStore(ccdOn.storeFile === undefined ? path.join(cfg.stateDir, "ccd-anchors.json") : ccdOn.storeFile), sender, network: "testnet", genesis: process.env.CCD_TESTNET_GENESIS ?? null, log: (m) => console.error(m) });
     if (!ccdOn.noTimer) { ccdTimer = setInterval(() => ccd.tick().catch(() => {}), 15000); ccdTimer.unref?.(); }

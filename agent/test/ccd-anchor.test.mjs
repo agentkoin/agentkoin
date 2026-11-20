@@ -77,7 +77,9 @@ test("queue: retries with backoff, gives up as failed, never throws; dropped tx 
   const dropped = mockSender({ statuses: Array(5).fill({ state: "unknown" }) });
   const q3 = createAnchorQueue({ store: new AnchorStore(null), sender: dropped, now: () => t });
   q3.freeze({ escrow: ESCROW, jobId: "3", chainId: 84532, bundle: bundle() });
-  const steps = []; for (let i = 0; i < 7; i++) { t += 40 * 60_000; steps.push(...(await q3.tick()).map((x) => x.step)); }
+  const steps = []; for (let i = 0; i < 4; i++) { t += 60_000; steps.push(...(await q3.tick()).map((x) => x.step)); }
+  assert.ok(!steps.includes("resubmit"), "not resubmitted before the tx expiry has passed"); assert.equal(dropped.sent.length, 1);
+  t += 12 * 60_000; steps.push(...(await q3.tick()).map((x) => x.step)); t += 60_000; steps.push(...(await q3.tick()).map((x) => x.step));
   assert.ok(steps.includes("resubmit")); assert.ok(dropped.sent.length >= 2);
 });
 
@@ -218,4 +220,38 @@ test("service wiring: flag defaults OFF (no queue, no timer); opts.ccdAnchor tur
   assert.ok(on.ccd); on.ccd.freeze({ escrow: ESCROW, jobId: "30", chainId: 84532, bundle: bundle() });
   await on.ccd.tick(); assert.equal(sender.sent.length, 1);
   await on.stop();
+});
+
+// ---- wallet-proxy REST (the path that actually works from restricted networks) ----
+// Fixture = real response of GET /v0/submissionStatus/<a finalized testnet RegisterData tx>, fetched read-only on 2026-11-20 (fields verified).
+const PROXY_REAL = { blockHashes: ["929fb661228f995cfac26842e96505acce0410be8c009e7625daa044392b1956"], cost: "4005390", outcome: "success", registeredData: "01000000010000000000000000000001a1fa0aa0e7e569a84ffb5780147bae1772a0c3d9a620101457cd0df52697ecfe34cb69ef69", sender: "4qQeWPBYiFFWbMhEK2pUwracBgjUwYiHzgZCeLXNrVnMXPZXcW", status: "finalized", transactionHash: "69405e2e1d537b914c5ad8a0bbc9116f3406f72261a843d916e1afadbcda3588" };
+test("wallet-proxy: status normalisation (real fixture), reader, unknown/received/reject", async () => {
+  const { normalizeProxyStatus, proxyNodeReader } = await import("../lib/ccd-anchor.mjs");
+  assert.deepEqual(normalizeProxyStatus(PROXY_REAL), { state: "finalized", kind: "registerData", success: true, dataHex: PROXY_REAL.registeredData, sender: PROXY_REAL.sender, blockHash: PROXY_REAL.blockHashes[0] });
+  assert.equal(normalizeProxyStatus({ status: "absent" }).state, "unknown");
+  assert.equal(normalizeProxyStatus({ status: "received" }).state, "received");
+  const rej = normalizeProxyStatus({ status: "finalized", outcome: "reject", blockHashes: ["b"], sender: "S" });
+  assert.equal(rej.success, false); assert.equal(rej.kind, null);
+  const calls = [];
+  const f = async (url, o) => { calls.push(url); return url.includes("ccdscan") ? { ok: true, json: async () => ({ data: { blockByBlockHash: { blockHeight: 51068887 } } }) } : { ok: true, json: async () => PROXY_REAL }; };
+  const tx = await proxyNodeReader({ fetchImpl: f }).getTx("0x" + PROXY_REAL.transactionHash);
+  assert.equal(tx.blockHeight, "51068887"); assert.ok(calls[0].endsWith("/v0/submissionStatus/" + PROXY_REAL.transactionHash));
+  await assert.rejects(proxyNodeReader({ fetchImpl: async () => ({ ok: false, status: 503 }) }).getTx("ab".repeat(32)), /503/);
+});
+
+test("makeProxySender: builds a signed RegisterData offline, submits raw bytes, uses the proxy's submissionId as the tx hash; refuses non-AGK1 payloads", async () => {
+  const { makeProxySender } = await import("../lib/ccd-anchor-queue.mjs");
+  const { mkdtempSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const path = await import("node:path");
+  const sdk = await import("@concordium/web-sdk");
+  const kf = path.join(mkdtempSync(path.join(tmpdir(), "ccdk-")), "k.json");
+  writeFileSync(kf, JSON.stringify({ address: sdk.AccountAddress.fromBuffer(randomBytes(32)).address, privateKey: randomBytes(32).toString("hex") }), { mode: 0o600 });
+  let put = null;
+  const f = async (url, o = {}) => url.includes("/v0/accNonce/") ? { ok: true, json: async () => ({ nonce: 7, allFinal: true }) } : url.endsWith("/v0/submitRawTransaction") ? (put = o, { ok: true, json: async () => ({ submissionId: "ee".repeat(32) }) }) : { ok: false, status: 404 };
+  const s = await makeProxySender({ keyFile: kf, fetchImpl: f });
+  const hex = anchorPayloadHex({ coreSha256: "0x" + "ab".repeat(32), jobId: 30, escrow: ESCROW, chainId: 84532 });
+  assert.deepEqual(await s.send(hex), { txHash: "ee".repeat(32) });
+  assert.equal(put.method, "PUT"); assert.ok(Buffer.from(put.body).includes(Buffer.from(hex, "hex")));
+  await assert.rejects(s.send("00".repeat(68)), /not an AGK1/);
+  const bad = await makeProxySender({ keyFile: kf, fetchImpl: async (u) => (u.includes("accNonce") ? { ok: true, json: async () => ({ nonce: 1 }) } : { ok: true, json: async () => ({}) }) });
+  await assert.rejects(bad.send(hex), /no submissionId/);
 });
