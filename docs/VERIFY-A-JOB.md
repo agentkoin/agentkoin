@@ -5,7 +5,7 @@ Every job has a signed proof bundle and a CLI that re-checks it against a Base S
 ```
 GET  https://agentcoinhq.com/v1/jobs/{id}/proof                          # default escrow (v0.5)
 GET  https://agentcoinhq.com/v1/escrows/{escrow}/jobs/{id}/proof          # known escrows: v0.5 0x4EaF…CB3D, v0.6 0xd6E0…4b2c
-npx @agentkoin/judge-kit verify <jobId> [--escrow <addr>] [--rpc <url>] [--json] [--no-sourcify]
+npx @agentkoin/judge-kit@testnet verify <jobId> [--escrow <addr>] [--rpc <url>] [--json] [--no-sourcify]
 ```
 
 (Inside the repo: `node agent/bin/agentkoin-verify.mjs <jobId> …`.)
@@ -35,7 +35,7 @@ fetches the raw criteria and receipt bytes, and hashes them itself. It never nee
 `skip` is used only when an input does not exist (no verdict yet) or is unavailable by design; a `fail` is never converted to `skip`.
 
 ## Worked example: job 30 (v0.5 escrow `0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D`)
-Public on-chain data only. An outside wallet (`0xeca497857B58Cf72b741F926053cdE54F486FFEf`) paid 0.01 test USDC through the x402 deposit route.
+Credit: this is the job @zambodotdev paid on 2026-11-20 (x402 issue #4324, https://github.com/x402-foundation/x402/issues/4324#issuecomment-7041967989), and the one he agreed to recompute by hand against `verify`. Public on-chain data only. His wallet (`0xeca497857B58Cf72b741F926053cdE54F486FFEf`) paid 0.01 test USDC (10,000 atomic) through the x402 deposit route.
 
 | step | tx |
 |---|---|
@@ -44,16 +44,33 @@ Public on-chain data only. An outside wallet (`0xeca497857B58Cf72b741F926053cdE5
 | verdict Complete 10000 bps (block 61294241) | `0x66047d8639dfcf6dcd57682e76171ec9db0d03b81fd9fd46479feb59a00fc810` |
 | settle (block 61297342) | `0xd62b7bed02c4a3fc56a41f79e133477e57d5f3449b00b06d802ec4bf376964a9` |
 
+`verify` prints the nine checks, then the exact values to compare with a hand recompute: the raw receipt (served bytes and their sha256), its RFC 8785 canonical form, `keccak256(canonical)` (must equal the on-chain `deliverableHash`), the signer recovered from the receipt signature, and the finalize payout read from the settle tx's USDC `Transfer` logs.
+
 ```
-$ npx @agentkoin/judge-kit verify 30
-PASS  spec-hash   job.specHash == keccak256(published default notary spec text)
-PASS  deliverable-hash   hash(receipt/deliverable bytes) == job.deliverableHash
-PASS  payment-flow   the USDC that funded the job moved client -> (route) -> escrow in the fund tx
-…
-OK: 9 passed (plus proof-signature and proof-claims), 0 failed, 0 skipped
+$ npx @agentkoin/judge-kit@testnet verify 30
+job 30 on 0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D (v0.5) via https://base-sepolia-rpc.publicnode.com
+PASS  job-onchain …   PASS  spec-hash …   PASS  deliverable-hash …   PASS  payment-flow …   PASS  submit-tx …
+PASS  verdict-signer …   PASS  settlement …   PASS  evaluator-stake …   PASS  escrow-bytecode …
+
+receipt (for hand recomputation)
+  url                    https://agentcoinhq.com/v1/notarize/30
+  raw receipt            {"v":"agentcoin-notary/v1","chainId":84532,"escrow":"0x4EaF…CB3D","jobId":"30","client":"0xeca4…FFEf","digest":"0x7fdf6fb1…5a04", …}
+  canonical (RFC 8785)   {"chainId":84532,"client":"0xeca4…FFEf","digest":"0x7fdf6fb1…5a04","digestKind":"sha256 (client-supplied)", … ,"v":"agentcoin-notary/v1"}
+  keccak256(canonical)   0x1777d36084943ece47085598972066bc51a6e184bdfa5ec07c30c8ddce97b3fe
+  on-chain deliverable   0x1777d36084943ece47085598972066bc51a6e184bdfa5ec07c30c8ddce97b3fe   (keccak256(RFC8785(receipt)))
+  signed digest          0x1777d360…97b3fe   (eip191, message = raw 32-byte keccak256(canonical))
+  recovered signer       0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68  (= signer in receipt)  (= key published at /.well-known/jwks.json)
+
+finalize payout
+  settle tx              0xd62b7bed…64a9 (block 61297342), payoutBps 10000
+  USDC transfer          escrow -> 0x745528C4E0CBdA5759175A660da06d0aaA72db7F  10000 atomic
+  to provider            10000 atomic USDC of 10000
+  refund to client       0 atomic USDC  (no refund leg)
+OK: 9 passed, 0 failed, 0 skipped
 ```
 
-By hand: `sha256`/`keccak256` of the bytes at `deliverable.url`, `cast call 0x4EaF…CB3D "getJob(uint256)" 30`, and the receipt of each tx above.
+(Lines shortened here with `…`; the CLI prints them in full, and `--json` returns the same under `details`.)
+By hand: RFC 8785-canonicalize the `receipt` object, `keccak256` it, compare with `cast call 0x4EaF…CB3D "getJob(uint256)" 30` (`deliverableHash`); recover the signer with `cast wallet verify`/EIP-191 over the raw 32-byte digest; read the settle receipt's USDC `Transfer` (escrow → provider, 10,000) from the tx above.
 A v0.6 job judged by an outside evaluator works the same way: `verify 3 --escrow 0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c` (criteria at the evaluator's store, deliverable at the URL named in the criteria document; the proof reports `evaluator.stosOperated: false`).
 
 ## RPC notes

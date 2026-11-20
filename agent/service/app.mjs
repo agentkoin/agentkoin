@@ -646,7 +646,7 @@ export function createApp(opts = {}) {
   const proofLinks = (jobId, escrowAddr = null) => {
     const isDefault = !escrowAddr || getAddress(escrowAddr) === contracts().escrow.address;
     const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
-    return { proofUrl: proof, verifyCommand: `npx @agentkoin/judge-kit verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
+    return { proofUrl: proof, verifyCommand: `npx @agentkoin/judge-kit@testnet verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
   };
   async function buildJobProof(escrowAddr, jobId) {
     const escrow = getAddress(escrowAddr);
@@ -770,7 +770,9 @@ export function createApp(opts = {}) {
   // agentcoin.payment (non-USDC payments only) sits in the footer, outside the receipt, so responseSchemaHash is unchanged.
   const statusBody = async (jobId, j) => {
     const footer = await notaryFooter(jobId, j.receipt);
-    return { jobId, status: j.status, receipt: j.receipt, deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, ...(j.criteria ? { criteria: criteriaRefs(j.criteria) } : {}), agentcoin: j.payment ? { ...footer, payment: j.payment } : footer };
+    // Re-derived (ECDSA signing here is deterministic): lets anyone recover the signer from the status URL, incl. jobs paid before 0.5.27.
+    const receiptSignature = wallets().operatorKey && j.receipt ? (await signEip191(j.receipt, wallets().operatorKey).catch(() => null))?.signature ?? null : null;
+    return { jobId, status: j.status, receipt: j.receipt, ...(receiptSignature ? { receiptSignature } : {}), deliverableHash: j.deliverableHash, settleTx: j.settleTx, submitTx: j.submitTx, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, ...(j.criteria ? { criteria: criteriaRefs(j.criteria) } : {}), agentcoin: j.payment ? { ...footer, payment: j.payment } : footer };
   };
   // Jobs settled through the CrossCurrencySettler before v0.5.15 have no stored payment record: rebuild it once from the
   // settle tx's CrossCurrencySettled event and store it. Checked at most once per job per process for other jobs.
@@ -1168,7 +1170,7 @@ export function createApp(opts = {}) {
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
-- Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx @agentkoin/judge-kit verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
+- Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx @agentkoin/judge-kit@testnet verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}

@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { createPublicClient, http } from "viem";
 import { baseSepolia } from "viem/chains";
-import { collect, evaluateChecks, verifyProofSignature, crossCheck, addressFromProofJwk, ESCROWS } from "../lib/job-proof.mjs";
+import { collect, evaluateChecks, describeEvidence, verifyProofSignature, crossCheck, addressFromProofJwk, ESCROWS } from "../lib/job-proof.mjs";
 
 const DEFAULT_ESCROW = "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D";
 const DEFAULT_RPCS = ["https://base-sepolia-rpc.publicnode.com", "https://sepolia.base.org"];
@@ -60,7 +60,40 @@ export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, server = 
     for (const c of crossCheck(proof, checks)) results.push({ id: `proof-claims:${c.id}`, claim: `the proof's expected value for ${c.id} equals the independently derived one`, how: "compare proof.checks[].expected with the recomputed expected", expected: null, actual: null, status: c.status, ...(c.reason ? { reason: c.reason } : {}) });
   }
   const failed = results.filter((r) => r.status === "fail").length;
-  return { jobId: String(jobId), escrow, escrowVersion: ev.escrowVersion, rpc: url, ok: failed === 0, failed, passed: results.filter((r) => r.status === "pass").length, skipped: results.filter((r) => r.status === "skip").length, evaluator: ev.evaluator?.address ?? null, errors: ev.errors, notes, results };
+  let published = null;
+  if (!proofFile && !noServer) { try { const jwks = await (await fetch(`${server}/.well-known/jwks.json`, { signal: AbortSignal.timeout(15000) })).json(); published = addressFromProofJwk(jwks.keys?.[0]); } catch { /* optional */ } }
+  if (ev.deliverable?.raw && !ev.deliverable.receiptSignature && !noServer && !proofFile) {
+    try { const st = await (await fetch(`${server}/v1/notarize/${jobId}`, { signal: AbortSignal.timeout(15000) })).json(); if (st?.receiptSignature?.value) ev.deliverable.receiptSignature = st.receiptSignature; } catch { /* optional */ }
+  }
+  const details = await describeEvidence(ev, { expectedSigner: published });
+  return { details, jobId: String(jobId), escrow, escrowVersion: ev.escrowVersion, rpc: url, ok: failed === 0, failed, passed: results.filter((r) => r.status === "pass").length, skipped: results.filter((r) => r.status === "skip").length, evaluator: ev.evaluator?.address ?? null, errors: ev.errors, notes, results };
+}
+
+function printDetails(d) {
+  if (d?.receipt) {
+    const x = d.receipt;
+    console.log("\nreceipt (for hand recomputation)");
+    console.log(`  url                    ${x.url}`);
+    console.log(`  raw bytes              ${x.rawByteLength}  sha256 ${x.rawSha256}`);
+    console.log(`  raw receipt            ${JSON.stringify(x.receipt)}`);
+    console.log(`  canonical (RFC 8785)   ${x.canonical}`);
+    console.log(`  keccak256(canonical)   ${x.canonicalKeccak256}`);
+    console.log(`  sha256(canonical)      ${x.canonicalSha256}`);
+    console.log(`  on-chain deliverable   ${x.onchainDeliverableHash}   (${x.hashAlgorithm})`);
+  }
+  if (d?.signature) {
+    const s = d.signature;
+    console.log(`  signed digest          ${s.signedDigest}   (${s.scheme}, message = raw 32-byte keccak256(canonical))`);
+    console.log(`  recovered signer       ${s.recoveredSigner}${s.matchesClaimed ? "  (= signer in receipt)" : "  (DIFFERS from receipt signer " + s.claimedSigner + ")"}${s.matchesPublishedKey == null ? "" : s.matchesPublishedKey ? "  (= key published at /.well-known/jwks.json)" : "  (NOT the published jwks key)"}`);
+  }
+  if (d?.settlement) {
+    const t = d.settlement;
+    console.log("\nfinalize payout");
+    console.log(`  settle tx              ${t.txHash} (block ${t.blockNumber}), payoutBps ${t.payoutBps}`);
+    for (const x of t.transfers) console.log(`  USDC transfer          escrow -> ${x.to}  ${x.value} atomic`);
+    console.log(`  to provider            ${t.toProvider} atomic USDC of ${t.jobAmount}`);
+    console.log(`  refund to client       ${t.toClient} atomic USDC${t.toClient === "0" ? "  (no refund leg)" : ""}`);
+  }
 }
 
 const fmt = (r) => `${r.status === "pass" ? "PASS" : r.status === "skip" ? "skip" : "FAIL"}  ${r.id.padEnd(34)} ${r.claim}${r.reason ? `  [${r.reason}]` : ""}`;
@@ -76,6 +109,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   else {
     console.log(`job ${r.jobId} on ${r.escrow} (${r.escrowVersion}) via ${r.rpc}`);
     for (const x of r.results) console.log(fmt(x));
+    printDetails(r.details);
     for (const n of r.notes) console.log("note: " + n);
     console.log(`${r.ok ? "OK" : "FAILED"}: ${r.passed} passed, ${r.failed} failed, ${r.skipped} skipped${r.evaluator ? `; evaluator ${r.evaluator}` : ""}`);
   }

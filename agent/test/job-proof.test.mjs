@@ -231,7 +231,14 @@ t("local: /v1/jobs/{id}/proof is signed, and verifyJob re-derives every check fr
     for (const out of [crit, dflt]) {
       const r = await verifyJob({ jobId: out.jobId, escrow, client: publicClient, server: base, sourcify: false, window: 50000, fetchBytes });
       for (const id of ["verdict-signer", "settlement", "evaluator-stake", "payment-flow", "submit-tx"]) assert.equal(r.results.find((x) => x.id === id)?.status, "pass", `${out.jobId} ${id}`);
-    }
+      // explicit values for hand recomputation: finalize payout split, canonical digest, and the signer recovered from the receipt signature
+      assert.equal(r.details.settlement.payoutBps, 10000);
+      assert.equal(r.details.settlement.transfers.reduce((t, x) => t + BigInt(x.value), 0n), BigInt(r.details.settlement.jobAmount)); // provider + any fee leg = amount
+      assert.equal(r.details.settlement.toClient, "0");
+      assert.equal(r.details.receipt.onchainDeliverableHash, r.details.receipt.hashAlgorithm === "sha256" ? r.details.receipt.canonicalSha256 : r.details.receipt.canonicalKeccak256);
+      assert.equal(r.details.signature.recoveredSigner, signer);
+      assert.equal(r.details.signature.matchesClaimed, true);
+          }
     // a lying server proof is caught: tamper txs hint + claims; the chain-derived checks still pass but the claim cross-check and signature fail
     const proof = await (await fetch(`${base}/v1/jobs/${crit.jobId}/proof`)).json();
     proof.checks.find((c) => c.id === "spec-hash").expected = H("lie");

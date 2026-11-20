@@ -217,6 +217,14 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   ev.submit = submit && { provider: submit.provider, deliverableHash: submit.deliverableHash, timestamp: submit.tx.timestamp, blockNumber: String(submit.tx.blockNumber) };
   ev.verdict = verdict && { evaluator: verdict.evaluator, outcome: OUTCOMES[verdict.outcome], payoutBps: Number(verdict.payoutBps), reasonHash: verdict.reasonHash, txFrom: verdict.tx.from, timestamp: verdict.tx.timestamp, blockNumber: String(verdict.tx.blockNumber) };
   ev.settled = settled && { payoutBps: Number(settled.payoutBps) };
+  if (settled) {
+    const usdc = ev.chainId === 84532 ? USDC_84532 : null;
+    const xs = parseEventLogs({ abi: ERC20_EVENTS, logs: settled.tx.logs.filter((l) => (usdc ? same(l.address, usdc) : true)), eventName: "Transfer", strict: false });
+    const out = xs.filter((x) => same(x.args.from, escrow)).map((x) => ({ from: getAddress(x.args.from), to: getAddress(x.args.to), value: String(x.args.value), logIndex: x.logIndex }));
+    const sum = (a) => out.filter((x) => same(x.to, a)).reduce((t, x) => t + BigInt(x.value), 0n);
+    ev.settlement = { txHash: settled.tx.hash, blockNumber: String(settled.tx.blockNumber), payoutBps: Number(settled.payoutBps), transfers: out,
+      toProvider: String(sum(ev.job.provider)), toClient: String(sum(ev.job.client)), jobAmount: ev.job.amount };
+  }
   ev.payment = payment;
 
   // --- evaluator stake at the verdict block ---
@@ -254,7 +262,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       const { bytes } = await fetchBytes(url);
       const s = sha256Hex(bytes), k = keccakBytes(bytes);
       ev.deliverable.candidates.push({ url, bytes: bytes.length, sha256: s, keccak256: k });
-      if (s === lc(ev.job.deliverableHash) || k === lc(ev.job.deliverableHash)) { ev.deliverable.url = url; ev.deliverable.length = bytes.length; ev.deliverable.hashAlgorithm = s === lc(ev.job.deliverableHash) ? "sha256" : "keccak256"; ev.deliverable.bytes = bytes; break; }
+      if (s === lc(ev.job.deliverableHash) || k === lc(ev.job.deliverableHash)) { ev.deliverable.url = url; ev.deliverable.length = bytes.length; ev.deliverable.hashAlgorithm = s === lc(ev.job.deliverableHash) ? "sha256" : "keccak256"; ev.deliverable.bytes = bytes; ev.deliverable.raw = bytes; break; }
     } catch (e) { ev.deliverable.candidates.push({ url, error: String(e.message).slice(0, 120) }); }
   }
   // keccak(JCS(receipt)) form used by default-mode notarize jobs: the receipt JSON is canonicalised before hashing
@@ -265,7 +273,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
         const { bytes } = await fetchBytes(c.url);
         const body = JSON.parse(bytes.toString("utf8"));
         const r = body.receipt ?? body;
-        if (keccak256(toBytes(jcs(r))) === lc(ev.job.deliverableHash)) { ev.deliverable.url = c.url; ev.deliverable.hashAlgorithm = "keccak256(RFC8785(receipt))"; ev.deliverable.length = bytes.length; ev.deliverable.bytes = Buffer.from(jcs(r)); break; }
+        if (keccak256(toBytes(jcs(r))) === lc(ev.job.deliverableHash)) { ev.deliverable.url = c.url; ev.deliverable.hashAlgorithm = "keccak256(RFC8785(receipt))"; ev.deliverable.length = bytes.length; ev.deliverable.bytes = Buffer.from(jcs(r)); ev.deliverable.raw = bytes; ev.deliverable.receiptSignature = body.receiptSignature ?? null; break; }
       } catch { /* next */ }
     }
   }
@@ -354,7 +362,7 @@ export function proofBundle(ev, extra = {}) {
 export const canonicalProof = (bundleWithoutSignature) => jcs(bundleWithoutSignature);
 
 // ---------- proof signature (EIP-191 over keccak256(RFC 8785(proof without "signature"))) ----------
-import { verifyMessage, getAddress as _ga } from "viem";
+import { verifyMessage, recoverMessageAddress, getAddress as _ga } from "viem";
 /** Verifies the bundle signature and, when `expectedSigner` is given, that the signer is that address. Read-only (no account objects). */
 export async function verifyProofSignature(proof, expectedSigner = null) {
   const s = proof?.signature;
@@ -386,4 +394,36 @@ export function addressFromProofJwk(jwk) {
   if (!jwk?.x || !jwk?.y) return null;
   const pub = Buffer.concat([Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
   return _ga("0x" + keccak256(pub).slice(-40));
+}
+
+
+// ---------- explicit values for hand recomputation ----------
+/**
+ * The numbers a person recomputing by hand compares: the raw receipt, its canonical (RFC 8785) bytes and digests, the signer recovered
+ * from the receipt signature, and the finalize payout split read from the settle tx's USDC Transfer logs. Recovery only (no signing).
+ */
+export async function describeEvidence(ev, { expectedSigner = null } = {}) {
+  const d = ev.deliverable ?? {};
+  const out = { receipt: null, signature: null, settlement: ev.settlement ?? null };
+  if (d.url && d.raw) {
+    let receipt = null, body = null;
+    try { body = JSON.parse(d.raw.toString("utf8")); receipt = body.receipt ?? body; } catch { /* not JSON */ }
+    const canon = receipt ? Buffer.from(jcs(receipt)) : null;
+    out.receipt = {
+      url: d.url, hashAlgorithm: d.hashAlgorithm, onchainDeliverableHash: ev.job.deliverableHash,
+      rawByteLength: d.raw.length, rawSha256: sha256Hex(d.raw),
+      receipt, canonical: canon ? canon.toString("utf8") : null,
+      canonicalKeccak256: canon ? keccak256(canon) : null, canonicalSha256: canon ? sha256Hex(canon) : null,
+    };
+    const rs = d.receiptSignature ?? body?.receiptSignature ?? null;
+    if (rs?.value && canon) {
+      const digest = keccak256(canon);
+      let recovered = null;
+      try { recovered = getAddress(await recoverMessageAddress({ message: { raw: digest }, signature: rs.value })); } catch { /* bad signature */ }
+      out.signature = { scheme: rs.scheme, signedDigest: digest, claimedSigner: rs.signer ? getAddress(rs.signer) : null, recoveredSigner: recovered,
+        matchesClaimed: !!recovered && !!rs.signer && recovered === getAddress(rs.signer),
+        matchesPublishedKey: expectedSigner ? recovered === getAddress(expectedSigner) : null };
+    }
+  }
+  return out;
 }
