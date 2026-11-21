@@ -1,5 +1,7 @@
 // Jobs 1-4 on the v0.5 escrow predate the service's local job state. Their chain tx hashes were found once by scanning JobCreated/JobSubmitted/Verdict/Settled
 // logs (indexed by jobId) from the escrow's deployment block (52030644); the verifier still checks every one of them against the chain.
+// NOTE (0.5.30): these jobs are anchored on Concordium, so the service serves their frozen core (which has no tx hashes) and these hints are not used for them;
+// the core cannot change without invalidating its anchor. The hashes are published on /trust instead. Kept for any unanchored re-build of these proofs.
 // The criteria and deliverable bytes of these jobs are not published anywhere, so spec-hash and deliverable-hash remain unverifiable.
 export const LEGACY_JOB_HINTS = {
   "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D": {
