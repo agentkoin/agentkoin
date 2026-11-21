@@ -1458,6 +1458,14 @@ export function createApp(opts = {}) {
       res.writeHead(200, { "content-type": b.type, "cache-control": "public, max-age=3600", "access-control-allow-origin": "*", ...LABEL_HEADER, "content-length": String(b.buf.length) });
       return res.end(b.buf);
     }
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
+      // factual index of discovery URLs; optional state-dir files are listed only when they exist
+      const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: true, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt") } };
+      if (existsSync(path.join(cfg.stateDir, "concordium-agent-card.json"))) d.discovery.concordiumAgentCard = URL_("/.well-known/concordium-agent-card.json");
+      if (readTrust(cfg.stateDir, "json")) d.discovery.trustJobs = URL_("/trust/jobs.json");
+      return json(res, 200, d, { "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
+    }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/concordium-agent-card.json") {
       // Agent Card for the Concordium Agent Registry badge. The exact bytes live in the state dir (the registry commits to their sha256),
       // so the card can be updated (e.g. after the badge token id is known) without a redeploy. 404 until the file exists.
@@ -1527,13 +1535,13 @@ export function createApp(opts = {}) {
         if (p === "/EVALUATORS.md") return send_(res, 200, fileText("docs/EVALUATORS.md"), "text/markdown; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
         if (p === "/openapi.json") return json(res, 200, await openapi());
-        if (p === "/.well-known/agent-card.json") return rawJson(res, 200, artifact("agent-card.json"));
+        if (p === "/.well-known/agent-card.json" || p === "/.well-known/agent.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
         // signed artifact body is served unchanged; the onboarding pointer rides in a Link header (RFC 8288)
         if (p === "/.well-known/agentcoin-trust.json" || p === "/.well-known/agentkoin-trust.json") return rawJson(res, 200, artifact("trust-manifest.json"), { link: `<${links.evaluatorOnboarding}>; rel="https://agentcoinhq.com/rel/evaluator-onboarding"; type="application/json"` });
         if (p === "/.well-known/agent-registration.json") return rawJson(res, 200, artifact("agent-registration.json"));
         if (p === "/.well-known/agent-registration.json.sig") return rawJson(res, 200, artifact("agent-registration.sig.json"));
-        if (p === "/.well-known/mcp/server-card.json") {
+        if (p === "/.well-known/mcp/server-card.json" || p === "/.well-known/mcp") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
           return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });

@@ -48,3 +48,19 @@ test("legacy hints: jobs 1-4 each carry four tx hashes", async () => {
   assert.deepEqual(Object.keys(h), ["1", "2", "3", "4"]);
   for (const v of Object.values(h)) for (const k of ["fundTx", "submitTx", "verdictTx", "settleTx"]) assert.match(v[k], /^0x[0-9a-f]{64}$/);
 });
+
+test("0.5.31 discovery paths: robots.txt, agent.json and mcp aliases, agents.json index", async () => {
+  await withApp(async (base, dir) => {
+    const r = await fetch(base + "/robots.txt"); assert.equal(r.status, 200); assert.match(r.headers.get("content-type"), /^text\/plain/);
+    assert.equal(await r.text(), "User-agent: *\nAllow: /\n");
+    const a = await fetch(base + "/.well-known/agent.json"), b = await fetch(base + "/.well-known/agent-card.json");
+    assert.equal(a.status, 200); assert.equal(a.headers.get("content-type"), b.headers.get("content-type")); assert.equal(await a.text(), await b.text());
+    const m = await fetch(base + "/.well-known/mcp"), n = await fetch(base + "/.well-known/mcp/server-card.json");
+    assert.equal(m.status, 200); assert.equal(m.headers.get("content-type"), n.headers.get("content-type")); assert.equal(await m.text(), await n.text());
+    const g = await fetch(base + "/.well-known/agents.json"); assert.equal(g.status, 200); assert.match(g.headers.get("content-type"), /json/);
+    const d = await g.json(); assert.equal(d.discovery.concordiumAgentCard, undefined); assert.equal(d.discovery.trustJobs, undefined);
+    for (const [k, u] of Object.entries(d.discovery)) if (k !== "openapi") assert.equal((await fetch(u.replace("http://127.0.0.1:0", base))).status, 200, u);
+    writeFileSync(path.join(dir, "concordium-agent-card.json"), "{}"); mkdirSync(path.join(dir, "trust")); writeFileSync(path.join(dir, "trust", "jobs.json"), "{}");
+    const d2 = await (await fetch(base + "/.well-known/agents.json")).json(); assert.ok(d2.discovery.concordiumAgentCard && d2.discovery.trustJobs);
+  });
+});
