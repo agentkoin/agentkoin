@@ -1,0 +1,50 @@
+// /free and /trust: JSON by default, HTML when the client asks for it; /free never sends funds; /trust serves state-dir files; legacy hints are well-formed.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+async function withApp(fn) {
+  const { createApp } = await import("../service/app.mjs");
+  const dir = mkdtempSync(path.join(tmpdir(), "pages-"));
+  const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", loopMs: 1e9 });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
+  try { await fn(`http://127.0.0.1:${app.server.address().port}`, dir); } finally { await app.stop(); }
+}
+const HTML = { accept: "text/html,application/xhtml+xml" };
+
+test("/free: JSON by default, HTML for browsers; testnet flags; manual fulfilment, no funds endpoint", async () => {
+  await withApp(async (base) => {
+    const j = await fetch(base + "/free"); assert.equal(j.status, 200); assert.match(j.headers.get("content-type"), /json/);
+    const o = await j.json();
+    assert.equal(o.v, "agentkoin-free-offer/v1"); assert.equal(typeof o.testnet, "boolean"); assert.equal(o.realValue, false); // testnet label is stamped by the service from its network mode assert.equal(o.chainId, 84532);
+    assert.equal(o.offer.amountPerClaim.atomic, "50000"); assert.equal(o.offer.maxClaims, 50);
+    assert.equal(o.request.automated, false); assert.equal(o.fulfilment.automated, false); assert.equal(o.fulfilment.endpointThatSendsFunds, null);
+    const h = await fetch(base + "/free", { headers: HTML }); assert.equal(h.status, 200); assert.match(h.headers.get("content-type"), /html/);
+    const t = await h.text(); assert.match(t, /testnet/i); assert.doesNotMatch(t, /<script/i);
+    assert.equal((await fetch(base + "/free.json")).headers.get("content-type").includes("json"), true);
+    assert.equal((await fetch(base + "/free", { method: "POST", body: "{}" })).status === 200, false); // nothing to claim through
+    assert.equal((await (await fetch(base + "/")).json()).links.free, "http://127.0.0.1:0/free");
+  });
+});
+
+test("/trust: 404 until files exist; then JSON by default and HTML for browsers; /trust/jobs.json always JSON", async () => {
+  await withApp(async (base, dir) => {
+    assert.equal((await fetch(base + "/trust")).status, 404);
+    mkdirSync(path.join(dir, "trust"));
+    writeFileSync(path.join(dir, "trust", "jobs.json"), '{"v":"agentkoin-trust-page/v1","jobs":[]}');
+    writeFileSync(path.join(dir, "trust", "index.html"), "<!doctype html><title>t</title>");
+    const j = await fetch(base + "/trust"); assert.equal(j.status, 200); assert.equal((await j.json()).v, "agentkoin-trust-page/v1");
+    const h = await fetch(base + "/trust", { headers: HTML }); assert.match(h.headers.get("content-type"), /html/); assert.match(await h.text(), /<title>t<\/title>/);
+    const jj = await fetch(base + "/trust/jobs.json", { headers: HTML }); assert.match(jj.headers.get("content-type"), /json/);
+    assert.equal((await fetch(base + "/trust", { method: "HEAD", headers: HTML })).status, 200);
+  });
+});
+
+test("legacy hints: jobs 1-4 each carry four tx hashes", async () => {
+  const { LEGACY_JOB_HINTS } = await import("../lib/legacy-job-hints.mjs");
+  const h = LEGACY_JOB_HINTS["0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D"];
+  assert.deepEqual(Object.keys(h), ["1", "2", "3", "4"]);
+  for (const v of Object.values(h)) for (const k of ["fundTx", "submitTx", "verdictTx", "settleTx"]) assert.match(v[k], /^0x[0-9a-f]{64}$/);
+});

@@ -48,6 +48,8 @@ import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swa
 import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
 import { createAnchorQueue, AnchorStore, makeSdkSender, makeProxySender } from "../lib/ccd-anchor-queue.mjs";
 import { DEFAULT_CCD_GRPC } from "../lib/ccd-anchor.mjs";
+import { freeOffer, freeHtml, readTrust } from "../lib/pages.mjs";
+import { LEGACY_JOB_HINTS } from "../lib/legacy-job-hints.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
@@ -284,6 +286,8 @@ export function createApp(opts = {}) {
     index: URL_("/.well-known/agentcoin-index.json"),
     repository: "https://github.com/stos-technologies/agentcoin",
     privacy: URL_("/privacy"),
+    trust: URL_("/trust"),
+    free: URL_("/free"),
   };
 
   // ---- seller-side router (index + route + orders + claims + scores), SQLite in this process ----
@@ -685,7 +689,9 @@ export function createApp(opts = {}) {
         hints.deliverableUrls.push(URL_("/v1/deliverables/" + st.criteria.id));
         hints.criteriaUrls.push(URL_("/v1/criteria/" + st.criteria.specHash.slice(2)));
       } else hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId));
-    } else if (isDefault) hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId)); // default-mode notarize jobs: receipt at the status URL
+    } else if (isDefault) { hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId)); // default-mode notarize jobs: receipt at the status URL
+      if (NETWORK === "base-sepolia") Object.assign(hints, LEGACY_JOB_HINTS[escrow]?.[String(jobId)] ?? {}); // jobs 1-4 predate local job state: chain tx hashes found by an event scan
+    }
     // our own URLs are answered from local state (no self-HTTP); everything else is fetched
     const fetchBytes = async (url) => {
       const cm = url.startsWith(URL_("/v1/criteria/")) ? url.slice(URL_("/v1/criteria/").length).match(/^[0-9a-f]{64}$/) : null;
@@ -1460,6 +1466,19 @@ export function createApp(opts = {}) {
       const buf = readFileSync(f);
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
       return res.end(req.method === "HEAD" ? undefined : buf);
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/trust" || p === "/trust/" || p === "/trust/jobs.json" || p === "/trust.json")) {
+      // job table + machine-readable twin; files in the state dir (trust/index.html, trust/jobs.json)
+      const asJson = p.endsWith(".json") || !wantsHtml(req.headers.accept, u.searchParams.get("format"));
+      const buf = readTrust(cfg.stateDir, asJson ? "json" : "html");
+      if (!buf) return json(res, 404, { error: "no trust page published" });
+      res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
+      return res.end(req.method === "HEAD" ? undefined : buf);
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/free" || p === "/free/" || p === "/free.json")) {
+      const o = freeOffer({ baseUrl: cfg.publicUrl });
+      if (p === "/free.json" || !wantsHtml(req.headers.accept, u.searchParams.get("format"))) return json(res, 200, o, { "cache-control": "public, max-age=300", vary: "Accept" });
+      return send_(res, 200, freeHtml(o), "text/html; charset=utf-8", { "cache-control": "public, max-age=300", vary: "Accept" });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
       if (req.method === "HEAD") {
