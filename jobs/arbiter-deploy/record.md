@@ -75,3 +75,10 @@ Scripts: `script/DeployAuthCaptureArbiter.s.sol` and `script/ProposeArbiterSlash
 
 - Deployer balance left: **0.000029958515949913 ETH**
 - Total spent: 0.000021299838007822 test ETH.
+
+## executeSlasher (Nov 20 2026)
+- tx: 0xef37de760ed5d66890f592e9729cb3493d366375c6fb589532357bb40ccee0e1
+- block: 61555628
+- status: 0x1
+- time: 2026-11-20 10:49:54 PM ET
+- isSlasher(0x8b4B3A8c6389a17AA7f66e18F59Afb36Cc9C453A) readback: true

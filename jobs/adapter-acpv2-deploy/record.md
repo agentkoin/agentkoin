@@ -14,3 +14,10 @@ Source commit: 8a8579e (hook refusal, acceptedToken) + deploy scripts (this comm
 - Not done: Virtuals hook-whitelist application, push, posts, Arc, mainnet.
 - Deployer balance after: 0.000051258353957735 ETH.
 - Note: a first cast send attempt failed locally (no signer), nothing sent; the proposeSlasher was then sent via script/ProposeSlasherAdapterACPv2.s.sol.
+
+## executeSlasher (Nov 20 2026)
+- tx: 0x1532ae99af761e9c8f80fa1a87f583c8494c8927e8f19dbd244746d77fb39851
+- block: 61555622
+- status: 0x1
+- time: 2026-11-20 10:49:53 PM ET
+- isSlasher(0xc8eD835872CFEe62Bc5E55Ee4B537B2817f48B8B) readback: true
