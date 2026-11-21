@@ -1458,11 +1458,20 @@ export function createApp(opts = {}) {
       res.writeHead(200, { "content-type": b.type, "cache-control": "public, max-age=3600", "access-control-allow-origin": "*", ...LABEL_HEADER, "content-length": String(b.buf.length) });
       return res.end(b.buf);
     }
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/specs/criteria/notarize-binding-v1.json" || p === "/specs/criteria/notarize-binding-v1.sha256")) {
+      // pinned criteria spec: immutable bytes from agent/criteria/; the .sha256 alias is computed from those exact bytes
+      const buf = readFileSync(path.join(AGENT_DIR, "criteria", "notarize-binding-v1.json"));
+      const isDigest = p.endsWith(".sha256");
+      const out = isDigest ? Buffer.from("0x" + createHash("sha256").update(buf).digest("hex") + "\n") : buf;
+      res.writeHead(200, { "content-type": isDigest ? "text/plain; charset=utf-8" : "application/json", "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*", "content-length": String(out.length) });
+      return res.end(req.method === "HEAD" ? undefined : out);
+    }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
       // factual index of discovery URLs; optional state-dir files are listed only when they exist
       const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: true, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt") } };
       if (existsSync(path.join(cfg.stateDir, "concordium-agent-card.json"))) d.discovery.concordiumAgentCard = URL_("/.well-known/concordium-agent-card.json");
+      d.criteria = { notarizeBindingV1: { specId: "agentkoin-notarize-binding-criteria/v1", url: URL_("/specs/criteria/notarize-binding-v1.json"), sha256: "0x" + createHash("sha256").update(readFileSync(path.join(AGENT_DIR, "criteria", "notarize-binding-v1.json"))).digest("hex"), digestUrl: URL_("/specs/criteria/notarize-binding-v1.sha256") } };
       if (readTrust(cfg.stateDir, "json")) d.discovery.trustJobs = URL_("/trust/jobs.json");
       return json(res, 200, d, { "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
     }

@@ -64,3 +64,23 @@ test("0.5.31 discovery paths: robots.txt, agent.json and mcp aliases, agents.jso
     const d2 = await (await fetch(base + "/.well-known/agents.json")).json(); assert.ok(d2.discovery.concordiumAgentCard && d2.discovery.trustJobs);
   });
 });
+
+test("criteria spec: served bytes equal the file, digest alias and agents.json agree, content constraints hold", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const file = readFileSync(new URL("../criteria/notarize-binding-v1.json", import.meta.url));
+  const want = "0x" + createHash("sha256").update(file).digest("hex");
+  await withApp(async (base) => {
+    const r = await fetch(base + "/specs/criteria/notarize-binding-v1.json"); assert.equal(r.status, 200);
+    const buf = Buffer.from(await r.arrayBuffer()); assert.equal(Buffer.compare(buf, file), 0);
+    assert.match(r.headers.get("cache-control"), /immutable/);
+    assert.equal((await (await fetch(base + "/specs/criteria/notarize-binding-v1.sha256")).text()).trim(), want);
+    const ag = await (await fetch(base + "/.well-known/agents.json")).json();
+    assert.equal(ag.criteria.notarizeBindingV1.sha256, want);
+    const s = JSON.parse(buf.toString("utf8"));
+    assert.equal(s.specId, "agentkoin-notarize-binding-criteria/v1"); assert.equal(s.testnet, true);
+    assert.ok(s.checks.length >= 6); assert.ok(s.outOfScope.length >= 1);
+    assert.ok(s.verdictFields.required.includes("specDigest"));
+    for (const c of s.checks) assert.ok(c.id && c.pass && c.recompute);
+  });
+});
