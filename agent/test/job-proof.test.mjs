@@ -9,7 +9,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { keccak256, toBytes } from "viem";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { evaluateChecks, proofBundle, verifyProofSignature, crossCheck, collect, NOTARY_SPEC_TEXT, sha256Hex } from "../lib/job-proof.mjs";
+import { evaluateChecks, proofBundle, verifyProofSignature, crossCheck, collect, NOTARY_SPEC_TEXT, sha256Hex, ESCROWS, LEGACY_SPEC_TEXTS, LEGACY_DELIVERABLES, CROSS_CURRENCY_SETTLERS } from "../lib/job-proof.mjs";
 import { jcs } from "../lib/canonical.mjs";
 import { signEip191 } from "../lib/sign.mjs";
 
@@ -267,4 +267,58 @@ live("LIVE (read-only Base Sepolia): verify job 30 (v0.5), job 3 (v0.6, non-STOS
   const b = await verifyJob({ jobId: 3, escrow: "0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c", noServer: true });
   assert.equal(b.ok, true, JSON.stringify(b.results.filter((x) => x.status === "fail")));
   assert.equal(b.evaluator, "0x3E8B7382fd85dbad659B2887D88D020C05ca5f93");
+});
+
+// ---- legacy v0.5 jobs #1-4 and #26 (0.5.33) ----
+test("v0.5 escrow deployBlock is at or before the first legacy job (jobs 1-4 were funded at block 52030872)", () => {
+  assert.ok(ESCROWS["0x4eaf6d09f8c22980bb16e719779ace73a7b1cb3d"].deployBlock <= 52030872);
+});
+
+test("legacy smoke spec/deliverable strings: hashes equal the on-chain values of jobs 1-4; an unknown hash still fails", () => {
+  const k = (t) => keccak256(toBytes(t));
+  const specs = new Set(LEGACY_SPEC_TEXTS.map(k));
+  for (const h of ["0xdacf18a0d92fe6936233925bb81a36174d456126e865d8bfaa8d39fbf9c2285f", "0xc56624b115881570ec9d8355bb842b5fb25e166c0b573b7ddab45a71405382b9", "0x62b2866853905cb4a639cc033fc42f5e70ce3c12bf9f4f2b136b1b1c4ea34125", "0x40d7d0bdc27b24c4fad9a08f9d49074a051e3f30db87cbab807dc75ff8c6d7a8"]) assert.ok(specs.has(h), h);
+  const dels = new Set(LEGACY_DELIVERABLES.map((d) => k(d.kind === "text" ? d.text : jcs(d.value))));
+  for (const h of ["0x4289f164ef1c6abf11032d4261bcccce30dbe0e72cb75d2f7907f6fc4f683ab5", "0xa2d320e126448e1f42533e61d45ed39f481df953b39573cc155a91f4f061a52e", "0xdd240568fe8c3547dc45dfef45ea641098c43ab9bee18be8a2a1d10a8be4074e", "0x9705bd2d78116238d889ebb7dc1bb6d235cc0c056b205d4dd8e64201dd4960a7"]) assert.ok(dels.has(h), h);
+  const unknown = "0x" + "ab".repeat(32);
+  const ev = evidence({ criteria: { specHash: unknown, candidates: [], legacySpec: null, defaultSpec: { text: NOTARY_SPEC_TEXT, keccak256: keccak256(toBytes(NOTARY_SPEC_TEXT)) } }, deliverable: { deliverableHash: unknown, candidates: [], legacy: null } });
+  ev.job.specHash = unknown; ev.job.deliverableHash = unknown;
+  assert.equal(status(ev, "spec-hash"), "fail");
+  assert.equal(status(ev, "deliverable-hash"), "fail");
+  const ok = evidence({ criteria: { specHash: "0xdacf", candidates: [], legacySpec: { text: LEGACY_SPEC_TEXTS[0], keccak256: "0xdacf" } }, deliverable: { deliverableHash: "0x4289", candidates: [], legacy: { keccak256: "0x4289" } } });
+  ok.job.specHash = "0xdacf"; ok.job.deliverableHash = "0x4289";
+  assert.equal(status(ok, "spec-hash"), "pass");
+  assert.equal(status(ok, "deliverable-hash"), "pass");
+});
+
+test("payment-flow: cross-currency settler path passes only when the amount and client match; 'other' still fails", () => {
+  const SETTLER = A(0x66);
+  const ev = evidence();
+  Object.assign(ev.payment, { path: "cross-currency settler (client -> settler [other token, swapped] -> escrow USDC)", route: null, settler: SETTLER, intoEscrow: [{ from: SETTLER, value: "10000" }] });
+  assert.equal(status(ev, "payment-flow"), "pass");
+  const short = clone(ev); short.payment.intoEscrow = [{ from: SETTLER, value: "9999" }];
+  assert.equal(status(short, "payment-flow"), "fail");
+  const other = clone(ev); other.payment.path = "other";
+  assert.equal(status(other, "payment-flow"), "fail");
+  assert.ok(CROSS_CURRENCY_SETTLERS.includes("0x6258d112bf27006287253424a1fa877c607b564a"));
+});
+
+test("verdict-signer: a payout that differs from the Verdict event passes only with a matching arbitrator Ruled event", () => {
+  const ev = evidence(); ev.verdict.outcome = "Reject"; ev.verdict.payoutBps = 0; ev.job.outcome = "Reject"; ev.job.payoutBps = 10000;
+  assert.equal(status(ev, "verdict-signer"), "fail");
+  ev.ruled = { arbitrator: A(0x44), verdictPayoutBps: 0, rulingPayoutBps: 10000, overturned: true };
+  assert.equal(status(ev, "verdict-signer"), "pass");
+  ev.ruled.rulingPayoutBps = 5000;
+  assert.equal(status(ev, "verdict-signer"), "fail");
+  ev.ruled = { arbitrator: A(0x44), verdictPayoutBps: 7000, rulingPayoutBps: 10000, overturned: true };
+  assert.equal(status(ev, "verdict-signer"), "fail");
+});
+
+test("LIVE_VERIFY: legacy jobs 1-4 and 26 verify OK on Base Sepolia (read-only)", { skip: process.env.LIVE_VERIFY !== "1", timeout: 600000 }, async () => {
+  const { createPublicClient, http } = await import("viem");
+  const client = createPublicClient({ transport: http(process.env.BASE_SEPOLIA_RPC ?? "https://base-sepolia-rpc.publicnode.com") });
+  for (const id of [1, 2, 3, 4, 26]) {
+    const ev = await collect({ client, escrow: "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D", jobId: id, sourcify: false, hints: id === 26 ? { deliverableUrls: ["https://agentcoinhq.com/v1/notarize/26"] } : {} });
+    for (const c of evaluateChecks(ev)) if (c.id !== "escrow-bytecode") assert.notEqual(c.status, "fail", `job ${id} ${c.id}`);
+  }
 });

@@ -9,11 +9,29 @@ import { jcs } from "./canonical.mjs";
 
 export const PROOF_SCHEMA = "agentkoin-job-proof/v1";
 export const ESCROWS = {
-  "0x4eaf6d09f8c22980bb16e719779ace73a7b1cb3d": { version: "v0.5", deployBlock: 57000000 },
+  "0x4eaf6d09f8c22980bb16e719779ace73a7b1cb3d": { version: "v0.5", deployBlock: 52030644 },
   "0xd6e00d3419c16a3bee1b8cc030a7062bf2014b2c": { version: "v0.6", deployBlock: 59708557 },
 };
+// Known CrossCurrencySettler contracts (AD-009). A job funded through one of these is paid in another token by the client, swapped to USDC by the settler,
+// and the settler transfers the USDC into the escrow. The path is accepted only when ALL on-chain facts below hold in the fund tx.
+export const CROSS_CURRENCY_SETTLERS = ["0x6258d112bf27006287253424a1fa877c607b564a"];
 export const USDC_84532 = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 export const NOTARY_SPEC_TEXT = "agentcoin-notary/v1: JSON receipt {v, digest, note, jobId, client, settleTx, notarizedAt, chainId}; deliverableHash = keccak256(RFC8785(receipt))";
+// Legacy v0.5 testnet jobs #1-4 were opened by STOS's own smoke scripts (script/SmokeTestnet.s.sol, agent/scripts/sepolia-v03.mjs, agent/x402/server.mjs) with
+// literal strings as spec/deliverable commitments, so no criteria or receipt document was ever published. The strings are public here; a job verifies only
+// when keccak256 of one of them equals the on-chain value, recomputed by the verifier. Nothing is trusted: an unknown hash still fails.
+export const LEGACY_SPEC_TEXTS = [
+  "agentcoin smoke: happy path",
+  "agentcoin smoke: reject path",
+  "agentcoin v0.3 smoke: dispute path",
+  "agentcoin-demo-resource/v1: JSON object with fields resource, jobId, payload",
+];
+export const LEGACY_DELIVERABLES = [
+  { kind: "text", text: "deliverable A" },
+  { kind: "text", text: "deliverable B" },
+  { kind: "text", text: "v0.3 dispute deliverable" },
+  { kind: "json-rfc8785", value: { resource: "agentcoin-demo", jobId: "4", payload: { n: 4, servedAt: "2026-10-30T03:12:51.441Z" } } }, // the x402 demo resource served for job 4 (stored in deployments/base-sepolia-v03.json)
+];
 export const KNOWN_CRITERIA_STORES = ["https://x402toll.com/v1/evaluator/criteria/"];
 const STATES = ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"];
 const OUTCOMES = ["None", "Complete", "Reject", "Partial"];
@@ -29,6 +47,7 @@ export const ESCROW_ABI = parseAbi([
   "event JobSubmitted(uint256 indexed jobId, address indexed provider, bytes32 deliverableHash)",
   "event Verdict(uint256 indexed jobId, address indexed evaluator, uint8 outcome, uint16 payoutBps, bytes32 reasonHash)",
   "event Settled(uint256 indexed jobId, uint16 payoutBps)",
+  "event Ruled(uint256 indexed jobId, address indexed arbitrator, uint16 verdictPayoutBps, uint16 rulingPayoutBps, bool overturned)",
 ]);
 const REGISTRY_ABI = parseAbi([
   "function minStake() view returns (uint256)",
@@ -182,16 +201,27 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   }
   // --- settled ---
   let settled = null;
+  let ruled = null; // an arbitrator ruling on a challenged verdict; it settles the job inside the ruling tx, before the unchallenged settle time
   if (ev.job.state === "Settled" || ev.job.state === "Expired") {
     let f = await getFacts(hints.settleTx);
     let e = eventIn(f, escrow, "Settled", id);
     if (!e && verdict) {
       const b = await blockAtOrAfter(client, ev.job.verdictAt + challengeWindow, { lo: verdict.tx.blockNumber });
-      const r = await findJobLogs(client, { address: escrow, event: "Settled", jobId: id, from: b, to: head.number, window: W, maxCalls });
-      const lg = r.logs[0];
-      if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Settled", id); }
+      if (b > verdict.tx.blockNumber) {
+        const early = await findJobLogs(client, { address: escrow, event: "Settled", jobId: id, from: verdict.tx.blockNumber, to: b - 1n, window: W, maxCalls });
+        if (early.logs[0]) { f = await getFacts(early.logs[0].transactionHash); e = eventIn(f, escrow, "Settled", id); }
+      }
+      if (!e) {
+        const r = await findJobLogs(client, { address: escrow, event: "Settled", jobId: id, from: b, to: head.number, window: W, maxCalls });
+        const lg = r.logs[0];
+        if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Settled", id); }
+      }
     }
-    if (e) settled = { ...e, tx: f };
+    if (e) {
+      settled = { ...e, tx: f };
+      const rl = eventIn(f, escrow, "Ruled", id);
+      if (rl) ruled = { ...rl, tx: f };
+    }
   }
   // --- payment path inside the fund tx ---
   let payment = null;
@@ -201,13 +231,18 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     const xfers = parseEventLogs({ abi: ERC20_EVENTS, logs: tf.logs.filter((l) => (usdc ? same(l.address, usdc) : true)), eventName: "Transfer", strict: false });
     const intoEscrow = xfers.filter((x) => same(x.args.to, escrow));
     const first = intoEscrow[0];
-    const routeIn = first && !same(first.args.from, ev.job.client) ? xfers.find((x) => same(x.args.to, first.args.from) && same(x.args.from, ev.job.client)) : null;
+    const anyXfers = parseEventLogs({ abi: ERC20_EVENTS, logs: tf.logs, eventName: "Transfer", strict: false });
+    const settlerIn = first && CROSS_CURRENCY_SETTLERS.includes(lc(first.args.from))
+      ? anyXfers.find((x) => same(x.args.from, ev.job.client) && same(x.args.to, first.args.from) && !same(x.address, usdc)) : null;
+    const routeIn = first && !same(first.args.from, ev.job.client) && !settlerIn ? xfers.find((x) => same(x.args.to, first.args.from) && same(x.args.from, ev.job.client)) : null;
     payment = {
       txHash: tf.hash, blockNumber: String(tf.blockNumber), logIndex: created.logIndex, txSender: tf.from,
       client: ev.job.client, amount: ev.job.amount, token: usdc,
       transfers: xfers.map((x) => ({ from: getAddress(x.args.from), to: getAddress(x.args.to), value: String(x.args.value), logIndex: x.logIndex })),
       intoEscrow: intoEscrow.map((x) => ({ from: getAddress(x.args.from), value: String(x.args.value) })),
-      path: !first ? "none" : same(first.args.from, ev.job.client) ? "direct (client -> escrow)" : routeIn ? "deposit route (client -> route -> escrow)" : "other",
+      path: !first ? "none" : same(first.args.from, ev.job.client) ? "direct (client -> escrow)" : routeIn ? "deposit route (client -> route -> escrow)" : settlerIn ? "cross-currency settler (client -> settler [other token, swapped] -> escrow USDC)" : "other",
+      settler: settlerIn ? getAddress(first.args.from) : null,
+      swapIn: settlerIn ? { token: getAddress(settlerIn.address), from: getAddress(settlerIn.args.from), value: String(settlerIn.args.value) } : null,
       route: routeIn ? getAddress(first.args.from) : null,
       facilitator: routeIn || !first || same(first.args.from, ev.job.client) ? (same(tf.from, ev.job.client) ? null : tf.from) : tf.from,
     };
@@ -216,6 +251,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   ev.created = created && { blockNumber: String(created.tx.blockNumber), amount: String(created.amount), client: created.client, provider: created.provider, evaluator: created.evaluator, specHash: created.specHash, deadline: Number(created.deadline) };
   ev.submit = submit && { provider: submit.provider, deliverableHash: submit.deliverableHash, timestamp: submit.tx.timestamp, blockNumber: String(submit.tx.blockNumber) };
   ev.verdict = verdict && { evaluator: verdict.evaluator, outcome: OUTCOMES[verdict.outcome], payoutBps: Number(verdict.payoutBps), reasonHash: verdict.reasonHash, txFrom: verdict.tx.from, timestamp: verdict.tx.timestamp, blockNumber: String(verdict.tx.blockNumber) };
+  ev.ruled = ruled && { arbitrator: getAddress(ruled.arbitrator), verdictPayoutBps: Number(ruled.verdictPayoutBps), rulingPayoutBps: Number(ruled.rulingPayoutBps), overturned: !!ruled.overturned, txHash: ruled.tx.hash, blockNumber: String(ruled.tx.blockNumber) };
   ev.settled = settled && { payoutBps: Number(settled.payoutBps) };
   if (settled) {
     const usdc = ev.chainId === 84532 ? USDC_84532 : null;
@@ -252,6 +288,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     } catch (e) { ev.criteria.candidates.push({ url, error: String(e.message).slice(0, 120) }); }
   }
   ev.criteria.defaultSpec = { text: NOTARY_SPEC_TEXT, keccak256: keccak256(toBytes(NOTARY_SPEC_TEXT)) };
+  ev.criteria.legacySpec = LEGACY_SPEC_TEXTS.map((t) => ({ text: t, keccak256: keccak256(toBytes(t)) })).find((c) => lc(c.keccak256) === lc(ev.job.specHash)) ?? null;
   let docUrls = [];
   if (ev.criteria.bytes) {
     try { docUrls = [...new Set(JSON.parse(ev.criteria.bytes.toString("utf8")).criteria.map((c) => c?.check?.url).filter(Boolean))]; } catch { /* not a checks document */ }
@@ -265,6 +302,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       if (s === lc(ev.job.deliverableHash) || k === lc(ev.job.deliverableHash)) { ev.deliverable.url = url; ev.deliverable.length = bytes.length; ev.deliverable.hashAlgorithm = s === lc(ev.job.deliverableHash) ? "sha256" : "keccak256"; ev.deliverable.bytes = bytes; ev.deliverable.raw = bytes; break; }
     } catch (e) { ev.deliverable.candidates.push({ url, error: String(e.message).slice(0, 120) }); }
   }
+  ev.deliverable.legacy = LEGACY_DELIVERABLES.map((d) => ({ d, keccak256: keccak256(toBytes(d.kind === "text" ? d.text : jcs(d.value))) })).find((c) => lc(c.keccak256) === lc(ev.job.deliverableHash)) ?? null;
   // keccak(JCS(receipt)) form used by default-mode notarize jobs: the receipt JSON is canonicalised before hashing
   if (!ev.deliverable.url) {
     for (const c of ev.deliverable.candidates) {
@@ -301,18 +339,20 @@ export function evaluateChecks(ev) {
   const sha = ev.criteria?.sha256;
   if (sha) add("spec-hash", "sha256(criteria bytes) == job.specHash", "GET the criteria bytes, sha256 them, compare with getJob(jobId).specHash", j.specHash, sha, pass(lc(sha) === lc(j.specHash)));
   else if (lc(j.specHash) === lc(ev.criteria?.defaultSpec?.keccak256)) add("spec-hash", "job.specHash == keccak256(published default notary spec text)", "keccak256(utf8(spec text)) compared with getJob(jobId).specHash", j.specHash, ev.criteria.defaultSpec.keccak256, "pass");
+  else if (ev.criteria?.legacySpec) add("spec-hash", "job.specHash == keccak256(published legacy smoke-test spec text)", "keccak256(utf8(text)) of a published legacy spec string compared with getJob(jobId).specHash (jobs opened by STOS smoke scripts, no criteria document)", j.specHash, ev.criteria.legacySpec.keccak256, "pass");
   else add("spec-hash", "criteria bytes hash to job.specHash", "fetch candidate criteria URLs and hash the bytes (sha256 or keccak256 of the default spec text)", j.specHash, (ev.criteria?.candidates ?? []).map((c) => c.sha256).filter(Boolean), "fail", "no candidate criteria bytes hash to specHash");
   // deliverable
   if (j.submittedAt > 0) {
     if (ev.deliverable?.url) add("deliverable-hash", "hash(receipt/deliverable bytes) == job.deliverableHash", "GET the deliverable bytes, hash them (sha256, or keccak256 of the RFC 8785 receipt), compare with getJob(jobId).deliverableHash", j.deliverableHash, ev.deliverable.hashAlgorithm, "pass");
+    else if (ev.deliverable?.legacy) add("deliverable-hash", "keccak256(published legacy smoke-test deliverable) == job.deliverableHash", "keccak256 of a published legacy deliverable (text, or RFC 8785 JSON) compared with getJob(jobId).deliverableHash (jobs opened by STOS smoke scripts, no receipt document)", j.deliverableHash, ev.deliverable.legacy.keccak256, "pass");
     else add("deliverable-hash", "hash(receipt/deliverable bytes) == job.deliverableHash", "GET candidate deliverable URLs and hash the bytes", j.deliverableHash, (ev.deliverable?.candidates ?? []).map((c) => c.sha256).filter(Boolean), "fail", "no candidate deliverable bytes hash to deliverableHash");
   } else add("deliverable-hash", "deliverable hash committed on chain", "job not submitted yet", null, null, "skip", "job has no submission");
   // payment
   const p = ev.payment;
   if (p) {
     const total = p.intoEscrow.reduce((a, x) => a + BigInt(x.value), 0n);
-    const okPath = p.path.startsWith("direct") || p.path.startsWith("deposit route");
-    add("payment-flow", "the USDC that funded the job moved client -> (route) -> escrow in the fund tx", "read the fund tx receipt: JobCreated(jobId) plus USDC Transfer logs into the escrow; amount equals job.amount and the first hop is the client", { amount: j.amount, client: j.client }, { path: p.path, intoEscrow: p.intoEscrow, route: p.route }, pass(okPath && total >= BigInt(j.amount) && ev.created && ev.created.amount === j.amount && same(ev.created.client, j.client)));
+    const okPath = p.path.startsWith("direct") || p.path.startsWith("deposit route") || p.path.startsWith("cross-currency settler");
+    add("payment-flow", "the USDC that funded the job moved client -> (route) -> escrow in the fund tx", "read the fund tx receipt: JobCreated(jobId) plus USDC Transfer logs into the escrow; amount equals job.amount and the first hop is the client", { amount: j.amount, client: j.client }, { path: p.path, intoEscrow: p.intoEscrow, route: p.route ?? p.settler ?? null }, pass(okPath && total >= BigInt(j.amount) && ev.created && ev.created.amount === j.amount && same(ev.created.client, j.client)));
   } else add("payment-flow", "the USDC that funded the job moved client -> (route) -> escrow in the fund tx", "locate JobCreated(jobId), read the tx receipt", { amount: j.amount, client: j.client }, null, "fail", "JobCreated not located");
   // submit
   if (j.submittedAt > 0) {
@@ -322,7 +362,7 @@ export function evaluateChecks(ev) {
   // verdict
   if (j.verdictAt > 0) {
     const v = ev.verdict;
-    add("verdict-signer", "the verdict tx was sent by job.evaluator with the on-chain outcome and payout", "locate the Verdict log; its tx `from` must equal getJob.evaluator; outcome and payoutBps equal the job's", { evaluator: j.evaluator, outcome: j.outcome, payoutBps: j.payoutBps }, v && { evaluator: v.txFrom, event_evaluator: v.evaluator, outcome: v.outcome, payoutBps: v.payoutBps }, pass(!!v && same(v.txFrom, j.evaluator) && same(v.evaluator, j.evaluator) && (v.outcome === j.outcome || j.state === "Disputed") && (v.payoutBps === j.payoutBps || j.state === "Disputed")));
+    add("verdict-signer", "the verdict tx was sent by job.evaluator with the on-chain outcome and payout", "locate the Verdict log; its tx `from` must equal getJob.evaluator; outcome and payoutBps equal the job's", { evaluator: j.evaluator, outcome: j.outcome, payoutBps: j.payoutBps }, v && { evaluator: v.txFrom, event_evaluator: v.evaluator, outcome: v.outcome, payoutBps: v.payoutBps }, pass(!!v && same(v.txFrom, j.evaluator) && same(v.evaluator, j.evaluator) && (v.outcome === j.outcome || j.state === "Disputed") && (v.payoutBps === j.payoutBps || j.state === "Disputed" || (!!ev.ruled && ev.ruled.verdictPayoutBps === v.payoutBps && ev.ruled.rulingPayoutBps === j.payoutBps))));
   } else add("verdict-signer", "verdict tx sent by the evaluator", "no verdict yet", null, null, "skip", "job has no verdict");
   // settle
   if (j.state === "Settled") {
