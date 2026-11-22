@@ -60,8 +60,10 @@ contract KlerosArbitratorAdapter is IArbitrator, IERC792Arbitrable {
     error AlreadyRuled();
     error InsufficientPrepayment(uint256 balance, uint256 cost);
     error InvalidRuling(uint256 ruling);
+    error ZeroAddress();
 
     constructor(IERC792Arbitrator kleros_, bytes memory extraData_, address owner_, uint256 tokenFee_) {
+        if (address(kleros_) == address(0) || owner_ == address(0)) revert ZeroAddress();
         kleros = kleros_;
         extraData = extraData_;
         owner = owner_;
@@ -91,6 +93,7 @@ contract KlerosArbitratorAdapter is IArbitrator, IERC792Arbitrable {
     }
 
     function withdrawNative(address payable to, uint256 amount) external onlyOwner {
+        if (to == address(0)) revert ZeroAddress();
         (bool ok,) = to.call{value: amount}("");
         require(ok, "native transfer");
     }
