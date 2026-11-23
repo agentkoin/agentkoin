@@ -28,7 +28,8 @@ function mk(over = {}) {
   let t = Date.parse("2026-11-23T12:00:00Z");
   const ex = new Exchange({
     db, publicUrl: "https://ex.test", now: () => t, signerKey: opKey, internalAddresses: () => [internal.address, REF.address], referenceEvaluator: REF.address,
-    chain: { usdc: USDC, escrow: ESCROW, escrowAbi: ABI.escrow, routeFactory: FACTORY, registry: "0x30576DE005df028D1947C56dEcc85a2a5612036a", readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async (o) => getAddress("0x" + keccak256(toBytes(jcs({ ...o, amount: String(o.amount), deadlineSeconds: String(o.deadlineSeconds) }))).slice(26)) },
+    erc8004Lookup: over.erc8004 ?? null,
+    chain: { usdc: USDC, escrow: ESCROW, escrowAbi: ABI.escrow, routeFactory: FACTORY, identityRegistry: "0x8004A818BFB912233c491871b3d84c89A494BD9e", registry: "0x30576DE005df028D1947C56dEcc85a2a5612036a", readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async (o) => getAddress("0x" + keccak256(toBytes(jcs({ ...o, amount: String(o.amount), deadlineSeconds: String(o.deadlineSeconds) }))).slice(26)) },
     evaluators: async () => over.evaluators ?? [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true, label: "reference" }, { address: EV2.address, active: true, stake: "5000000", availableExposure: "100" }],
     probe: over.probe ?? (async (u) => ({ status: u.includes("down") ? 503 : u.includes("mcp") ? 405 : 200, latencyMs: 5 })),
     fetchBytes: async () => Buffer.from("{}"),
@@ -339,4 +340,23 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
   } finally {
     await app.stop();
   }
+});
+
+test("ERC-8004 linkage: read-only ownerOf/getAgentWallet; linked only when the seller is owner or agent wallet (seeds: both AgentKoin wallets)", async () => {
+  const owners = { 7: { owner: sellerA.address, agentWallet: "0x0000000000000000000000000000000000000000" }, 8: { owner: internal.address, agentWallet: sellerB.address }, 10494: { owner: REF.address, agentWallet: "0x0000000000000000000000000000000000000000" } };
+  const { ex, now } = mk({ erc8004: async (id) => owners[id] ?? null });
+  const a = await signedCreate(ex, sellerA, listing({ erc8004_id: "7" }), now());
+  assert.equal(a.listing.erc8004.linked, true);
+  assert.equal(a.listing.erc8004.basis, "seller == ownerOf(agentId)");
+  assert.equal(a.listing.erc8004.registry, "eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e");
+  const b = await signedCreate(ex, sellerB, listing({ title: "B", erc8004_id: "8" }), now());
+  assert.equal(b.listing.erc8004.basis, "seller == getAgentWallet(agentId)");
+  const c = await signedCreate(ex, sellerB, listing({ title: "C", endpoint: "https://c.example/x", erc8004_id: "7" }), now());
+  assert.equal(c.listing.erc8004.linked, false);
+  const s = await ex.createListing({ listing: seedListings("https://ex.test")[0], seller: internal.address }, { skipAuth: true });
+  assert.equal(s.listing.erc8004.linked, true);
+  assert.match(s.listing.erc8004.basis, /AgentKoin seed/);
+  const p = await ex.agentProfile(sellerA.address);
+  assert.equal(p.erc8004.agentId, "7");
+  assert.equal(p.erc8004.linked, true);
 });

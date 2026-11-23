@@ -19,6 +19,16 @@ Each plugin wraps one shared core client (`core-ts` = `@agentkoin/core`, `python
 
 Order follows weekly downloads checked 2026-11-01 (npm / PyPI): @modelcontextprotocol/sdk 87.0M, ai 41.9M, langchain-core 37.2M (PyPI), @langchain/core 8.27M, openai-agents 4.45M (PyPI), @openai/agents 2.38M, x402 689k + @x402/fetch 268k, crewai 589k, @coinbase/agentkit 4.7k.
 
+## AgentKoin Exchange tools
+
+`@agentkoin/core` exports six Exchange tools: `exchange_find`, `exchange_hire`, `exchange_get_order`, `create_listing`, `get_agent_profile`, `list_evaluators` (`exchangeToolSpecs`, `runExchangeTool`). The plugins add them with `exchange: true`:
+
+- AgentKit: `agentcoinActionProvider({ exchange: true })`
+- LangChain.js: `agentcoinTools(client, { exchange: true })` or `agentkoinExchangeTools(client)`
+- Vercel AI SDK: `agentcoinTools(client, { exchange: true })` or `agentkoinExchangeTools(client)`
+
+`exchange_hire` makes one x402 `exact` payment into a JobEscrow job. Before it signs, it checks that `payTo == EscrowDepositRouteFactory.routeFor(offer)` on chain, that the escrow is the configured one, and that the price is at most `maxPayment` (default 0.05 test USDC). `create_listing` signs the EIP-712 `Listing` the server returns when the configured account is the seller. Without an account it returns the typed data. This runs on Base Sepolia testnet only. The API is described in `agent/exchange/` and `/exchange/openapi.json`.
+
 ## Build and test
 
 ```

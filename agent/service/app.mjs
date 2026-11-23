@@ -461,6 +461,14 @@ export function createApp(opts = {}) {
           const r = await exchangeProbeFetch(url, { text: true });
           return { status: r.status, error: r.error ?? null, latencyMs: Math.round(performance.now() - t0) };
         }),
+      erc8004Lookup:
+        opts.exchangeErc8004 ??
+        (async (id) => {
+          const c = contracts();
+          if (!c.identity?.address) return null;
+          const [owner, agentWallet] = await Promise.all([read(c.identity, "ownerOf", [BigInt(id)]), read(c.identity, "getAgentWallet", [BigInt(id)]).catch(() => null)]);
+          return { owner, agentWallet };
+        }),
       fetchBytes: opts.exchangeFetchBytes ?? (async (url) => (await fetchBytesDefault(url)).bytes),
       trustJobs: readTrustJobs,
       isOptedOut: (endpoint, seller) => {

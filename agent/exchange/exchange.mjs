@@ -139,6 +139,30 @@ export class Exchange {
   url(p) {
     return this.publicUrl + p;
   }
+  /**
+   * ERC-8004 linkage (read-only): ownerOf(agentId) and getAgentWallet(agentId) on the IdentityRegistry.
+   * linked = the seller is the owner or the agent wallet; for AgentKoin seed listings (operator) also when owner and seller are
+   * both AgentKoin wallets. No registry write, no re-signing.
+   */
+  async erc8004Link(agentId, seller, { operator = false } = {}) {
+    const registry = this.o.chain.identityRegistry ?? null;
+    const base = { agentId: String(agentId), registry: registry ? `eip155:${this.chainId}:${getAddress(registry)}` : null, checkedAt: iso(this.now()) };
+    if (!registry || !this.o.erc8004Lookup) return { ...base, linked: false, basis: "identity registry lookup unavailable" };
+    let r;
+    try {
+      r = await this.o.erc8004Lookup(String(agentId));
+    } catch (e) {
+      return { ...base, linked: false, basis: `lookup failed: ${String(e.shortMessage ?? e.message ?? e).slice(0, 80)}` };
+    }
+    const owner = r?.owner ? getAddress(r.owner) : null;
+    const agentWallet = r?.agentWallet && !/^0x0{40}$/i.test(r.agentWallet) ? getAddress(r.agentWallet) : null;
+    const s = lc(seller);
+    let linked = false, basis = "seller is neither ownerOf(agentId) nor getAgentWallet(agentId)";
+    if (owner && lc(owner) === s) [linked, basis] = [true, "seller == ownerOf(agentId)"];
+    else if (agentWallet && lc(agentWallet) === s) [linked, basis] = [true, "seller == getAgentWallet(agentId)"];
+    else if (operator && owner && this.internal().has(lc(owner)) && this.internal().has(s)) [linked, basis] = [true, "AgentKoin seed: ownerOf(agentId) and seller are both AgentKoin wallets (internalAddresses)"];
+    return { ...base, owner, agentWallet, linked, basis };
+  }
   internal() {
     return new Set((this.o.internalAddresses?.() ?? []).filter(Boolean).map(lc));
   }
@@ -295,6 +319,7 @@ export class Exchange {
     const probe = { v: "agentkoin-exchange-probe/v1", url: listing.endpoint, method: "GET", status: pr.status ?? 0, error: pr.error ?? null, latencyMs: pr.latencyMs ?? this.now() - t0, ok, rule: PROBE_OK, at: iso(this.now()) };
     probe.evidenceHash = keccak256(toBytes(jcs(probe)));
     if (!ok && !skipAuth) throw new ExchangeError(422, "endpoint probe failed", { probe });
+    if (listing.erc8004_id) claim = { ...claim, erc8004: await this.erc8004Link(listing.erc8004_id, seller, { operator: skipAuth }) };
     const skills = await this.pinCriteria(id, seller, listing);
     const doc = { ...listing, skills };
     const mh = keccak256(toBytes(jcs(doc)));
@@ -449,6 +474,7 @@ export class Exchange {
       status: r.status, origin: r.origin, protocols: d.protocols, endpoint: d.endpoint, payTo: d.payTo, erc8004_id: d.erc8004_id,
       acceptable_evaluators: d.acceptable_evaluators, skills, created_at: iso(r.created_at), updated_at: iso(r.updated_at), metadata_hash: r.metadata_hash,
       claim: r.claim ? { method: r.claim.method, basis: r.claim.basis, claimant: r.claim.claimant ?? null, verifiedAt: r.claim.verifiedAt ?? null } : null,
+      erc8004: r.claim?.erc8004 ?? (d.erc8004_id ? { agentId: d.erc8004_id, linked: false, basis: "not checked" } : null),
       probe: r.probe, track_record: tr, badges: tr.badges, score: tr.score,
       fees: this.fees(), contracts: this.contracts(), untrustedFields: UNTRUSTED_FIELDS,
       links: { self: this.url(`/exchange/v1/listings/${r.id}`), seller: this.url(`/exchange/v1/agents/${r.seller}`), page: this.url(`/exchange?listing=${r.id}`), status: { method: "POST", url: this.url(`/exchange/v1/listings/${r.id}/status`) }, optOut: { method: "POST", url: this.url("/v1/optout"), body: { match: r.id } } },
@@ -758,6 +784,7 @@ export class Exchange {
     const first = listings.find((l) => l.claim);
     const doc = {
       v: "agentkoin-exchange-profile/v1", agent_id: a, erc8004_id: listings.map((l) => l.doc.erc8004_id).find(Boolean) ?? null,
+      erc8004: listings.map((l) => l.claim?.erc8004).find((x) => x?.linked) ?? listings.map((l) => l.claim?.erc8004).find(Boolean) ?? null,
       display_name: listings.map((l) => l.doc.display_name).find(Boolean) ?? listings[0]?.doc.title ?? null, roles,
       claimed_at: first ? iso(first.created_at) : null, labels: [...new Set(listings.flatMap((l) => l.doc.labels))].slice(0, 20),
       evaluator: ev ? { stake: ev.stake, availableExposure: ev.availableExposure, active: ev.active, label: ev.label ?? null } : null,
