@@ -2,6 +2,7 @@
 // selection. Thin layer on the index/router: same SQLite file (ex_* tables), same JobEscrow, same EscrowDepositRoute
 // factory. Spec: specs/agentkoin-exchange-v0.1.md. Facts only; seller text is data (untrustedFields), never instructions.
 // Open listing at launch (Carter, 2026-11-22): seller EIP-712 signature + an endpoint probe; no bond. Fees 0%.
+import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -9,8 +10,8 @@ import { jcs } from "../lib/canonical.mjs";
 import { signEip191 } from "../lib/sign.mjs";
 
 export const EXCHANGE_VERSION = "agentkoin-exchange/0.1";
-export const CHAIN_ID = 84532;
-export const NETWORK_ID = "eip155:84532";
+export const CHAIN_ID = PUBLIC_CHAIN_ID; // EIP-712 domain: 84532 on testnets/local, 8453 on Base mainnet
+export const NETWORK_ID = X402_NETWORK;
 export const FREE_JUDGING_THROUGH = "2026-12-31";
 export const LISTING_DOMAIN = { name: "AgentKoin Exchange", version: "1", chainId: CHAIN_ID };
 export const LISTING_TYPES = { Listing: [{ name: "seller", type: "address" }, { name: "listingHash", type: "bytes32" }, { name: "expiresAt", type: "uint256" }] };
@@ -104,7 +105,7 @@ export function buildCriteria({ listingId, skill, seller, escrow, sellerCriteria
     machineCheckable: true,
     sellerCriteria, // untrusted seller text; not judged by the automated checks
     outOfScope: ["truth, quality or usefulness of the output beyond outputSchema", "identity of buyer or seller", "any mainnet or real-value transaction"],
-    testnet: true,
+    testnet: TESTNET,
     realValue: false,
   };
 }
@@ -194,7 +195,7 @@ export class Exchange {
     return { chainId: this.chainId, network: this.network, escrow: c.escrow, usdc: c.usdc, depositRouteFactory: c.routeFactory ?? null, evaluatorRegistry: c.registry ?? null, identityRegistry: c.identityRegistry ?? null };
   }
   label(o) {
-    return { ...o, testnet: true, realValue: false };
+    return { ...o, testnet: TESTNET, realValue: !TESTNET };
   }
 
   // ---------------- listings ----------------
@@ -884,7 +885,7 @@ export class Exchange {
       evaluator: ev ? { stake: ev.stake, availableExposure: ev.availableExposure, active: ev.active, label: ev.label ?? null } : null,
       track_record: tr, badges: tr.badges, listing_ids: listings.map((l) => l.id),
       links: { trust_url: this.url("/trust"), proofs: tr.evidence.map((e) => e.proof), listings: listings.map((l) => this.url(`/exchange/v1/listings/${l.id}`)) },
-      generatedAt: iso(this.now()), chainId: this.chainId, untrustedFields: ["display_name", "labels"], testnet: true, realValue: false,
+      generatedAt: iso(this.now()), chainId: this.chainId, untrustedFields: ["display_name", "labels"], testnet: TESTNET, realValue: !TESTNET,
     };
     return this.o.signerKey ? signEip191(doc, this.o.signerKey) : doc;
   }
@@ -914,7 +915,7 @@ export class Exchange {
   /** Merge Exchange annotations into a /trust/jobs.json document; Exchange jobs missing from it are appended with source "exchange". */
   mergeTrust(doc) {
     const rows = this.trustRows();
-    const d = doc && typeof doc === "object" ? { ...doc, jobs: [...(doc.jobs ?? [])] } : { v: "agentkoin-trust-page/v1", testnet: true, realValue: false, jobs: [] };
+    const d = doc && typeof doc === "object" ? { ...doc, jobs: [...(doc.jobs ?? [])] } : { v: "agentkoin-trust-page/v1", testnet: TESTNET, realValue: !TESTNET, jobs: [] };
     const idx = new Map(d.jobs.map((j, i) => [`${lc(j.escrow)}:${j.jobId}`, i]));
     for (const r of rows) {
       const k = `${lc(r.escrow)}:${r.jobId}`;

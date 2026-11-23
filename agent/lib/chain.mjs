@@ -1,12 +1,12 @@
 import { createPublicClient, createWalletClient, http, defineChain, parseEventLogs, encodeFunctionData, keccak256 } from "viem";
 import { retryTx } from "./txretry.mjs";
-import { baseSepolia } from "viem/chains";
+import { baseSepolia, base as baseMainnet } from "viem/chains";
 import { privateKeyToAccount, nonceManager } from "viem/accounts";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { RPC_URL, CHAIN_ID, NETWORK, NET, MAX_LOG_RANGE, AGENT_DIR, loadDeployment, ABI, isLoopback } from "./config.mjs";
 
-const base = NETWORK === "base-sepolia" ? baseSepolia : { nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 } };
+const base = NETWORK === "base-sepolia" ? baseSepolia : NETWORK === "base" ? baseMainnet : { nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 } };
 export const chain = defineChain({ ...base, id: CHAIN_ID, name: NET.name, rpcUrls: { default: { http: [RPC_URL] } } });
 /** @deprecated name kept for older imports */
 export const anvil = chain;

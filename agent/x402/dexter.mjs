@@ -4,6 +4,7 @@
 // This module never prints keys. Callers decide whether to settle; self-hosted
 // factory.settle remains the default path on the AgentCoin service.
 import { CHAIN_ID } from "../lib/config.mjs";
+import { X402_V1_NETWORK } from "../lib/network.mjs"; // "base-sepolia" on testnets, "base" on Base mainnet
 
 export const DEXTER_FACILITATOR_URL = "https://x402.dexter.cash";
 
@@ -57,7 +58,7 @@ export function v1ExactRequirements(req, { resource, description } = {}) {
   const url = typeof resource === "string" ? resource : resource?.url;
   return {
     scheme: "exact",
-    network: "base-sepolia",
+    network: X402_V1_NETWORK,
     maxAmountRequired: String(req.amount),
     resource: url,
     description: description ?? (typeof resource === "object" ? resource?.description : "") ?? "",
@@ -75,7 +76,7 @@ export function v1ExactPayload({ authorization, signature, resource }) {
   return {
     x402Version: 1,
     scheme: "exact",
-    network: "base-sepolia",
+    network: X402_V1_NETWORK,
     payload: { signature, authorization },
     resource: url,
   };

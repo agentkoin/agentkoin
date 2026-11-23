@@ -2,10 +2,14 @@
 //   "local" (default): Anvil, chainId 31337, loopback RPC only, deployments/local.json.
 //   "base-sepolia":    Base Sepolia TESTNET, chainId 84532, deployments/base-sepolia.json.
 //                      RPC default https://sepolia.base.org (public, rate-limited, eth_getLogs <= 200 blocks);
-//                      a loopback RPC is accepted for a local fork rehearsal. Mainnets are refused.
+//                      a loopback RPC is accepted for a local fork rehearsal.
+//   "base":            Base MAINNET, chainId 8453, Circle USDC, deployments/8453.json (written by
+//                      script/DeployMainnet.s.sol) with per-address env overrides; keys from env only;
+//                      requires AGENTCOIN_EXCHANGE_FEE_RECIPIENT (see lib/network.mjs). Other mainnets are refused.
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { BASE_MAINNET_USDC } from "./network.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const AGENT_DIR = path.join(ROOT, "agent");
@@ -13,6 +17,8 @@ export const AGENT_DIR = path.join(ROOT, "agent");
 export const NETWORKS = {
   local: { chainId: 31337, name: "Anvil (local)", rpc: "http://127.0.0.1:8545", deployment: "local.json", maxLogRange: 0, token: { name: "Mock USDC (test only)", version: "2" }, testnet: true },
   "base-sepolia": { chainId: 84532, name: "Base Sepolia (testnet)", rpc: "https://sepolia.base.org", deployment: "base-sepolia.json", maxLogRange: 200, token: { name: "USDC", version: "2" }, testnet: true },
+  // USDC name() "USD Coin", version() "2" (read on Base mainnet 2026-11-23).
+  base: { chainId: 8453, name: "Base", rpc: "https://mainnet.base.org", deployment: "8453.json", maxLogRange: 200, token: { name: "USD Coin", version: "2" }, testnet: false, usdc: BASE_MAINNET_USDC },
 };
 export const NETWORK = process.env.AGENTCOIN_NETWORK ?? "local";
 if (!NETWORKS[NETWORK]) throw new Error(`unknown AGENTCOIN_NETWORK ${NETWORK}; expected ${Object.keys(NETWORKS).join(" | ")}`);
@@ -37,6 +43,7 @@ assertAllowedRpc();
 /** Normalised deployment: flat addresses regardless of the JSON layout (local.json flat, base-sepolia.json nested). */
 export function loadDeployment() {
   const p = path.join(ROOT, "deployments", NET.deployment);
+  if (NETWORK === "base") return loadBaseDeployment(p); // file optional: env per address
   if (!existsSync(p)) throw new Error(`missing ${p}: run the deploy for ${NETWORK} first (see README)`);
   const d = JSON.parse(readFileSync(p, "utf8"));
   if (Number(d.chainId) !== CHAIN_ID) throw new Error(`deployment chainId ${d.chainId} != ${CHAIN_ID} (${NETWORK})`);
@@ -55,6 +62,36 @@ export function loadDeployment() {
     identityRegistry: d.identityRegistry ?? d.erc8004?.identityRegistry ?? null,
     deployBlock: d.deployBlockFirst ?? d.deployBlock,
   };
+}
+
+/**
+ * Base mainnet deployment: deployments/8453.json (flat, from DeployMainnet.s.sol) and/or env per address
+ * (env wins): AGENTCOIN_ESCROW, AGENTCOIN_REGISTRY, AGENTCOIN_ROUTE_FACTORY, AGENTCOIN_RECOVERY_VAULT,
+ * AGENTCOIN_ARBITRATOR, AGENTCOIN_IDENTITY_REGISTRY, AGENTCOIN_DEPLOY_BLOCK. No hardcoded addresses; USDC must be Circle's.
+ */
+export function loadBaseDeployment(p, env = process.env) {
+  const d = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : {};
+  if (d.chainId !== undefined && Number(d.chainId) !== 8453) throw new Error(`deployment chainId ${d.chainId} != 8453 (base)`);
+  const pick = (k, j) => env[k] ?? d[j] ?? null;
+  const out = {
+    ...d,
+    chainId: 8453,
+    usdc: d.usdc ?? BASE_MAINNET_USDC,
+    escrow: pick("AGENTCOIN_ESCROW", "escrow"),
+    registry: pick("AGENTCOIN_REGISTRY", "registry"),
+    depositRouteFactory: pick("AGENTCOIN_ROUTE_FACTORY", "depositRouteFactory"),
+    recoveryVault: pick("AGENTCOIN_RECOVERY_VAULT", "recoveryVault"),
+    arbitrator: pick("AGENTCOIN_ARBITRATOR", "escrowArbitrator"),
+    adapter: null,
+    externalKernel: null,
+    identityRegistry: pick("AGENTCOIN_IDENTITY_REGISTRY", "identityRegistry"),
+    deployBlock: env.AGENTCOIN_DEPLOY_BLOCK !== undefined ? Number(env.AGENTCOIN_DEPLOY_BLOCK) : d.deployBlock,
+  };
+  if (String(out.usdc).toLowerCase() !== BASE_MAINNET_USDC.toLowerCase()) throw new Error(`base: usdc ${out.usdc} is not Circle USDC ${BASE_MAINNET_USDC}`);
+  for (const k of ["escrow", "registry", "depositRouteFactory"]) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(String(out[k] ?? ""))) throw new Error(`base: missing ${k} address (deployments/8453.json or env)`);
+  }
+  return out;
 }
 
 function abiOf(file, name) {
@@ -117,6 +154,8 @@ export function roleKey(role) {
   // hosted deployments inject keys as secrets/env instead of files (never logged)
   const fromEnv = process.env[`AGENTCOIN_${file.toUpperCase()}_KEY`];
   if (fromEnv) return fromEnv.trim();
+  // mainnet: keys only from the secret store (env); never the testnet key files
+  if (NETWORK === "base") throw new Error(`base: AGENTCOIN_${file.toUpperCase()}_KEY not set`);
   const p = path.join(ROOT, ".secrets", `testnet-${file}.key`);
   if (!existsSync(p)) throw new Error(`missing key file .secrets/testnet-${file}.key`);
   return readFileSync(p, "utf8").trim();
@@ -127,4 +166,4 @@ export const ARTIFACTS_DIR = NETWORK === "local" ? path.join(AGENT_DIR, "artifac
 export const PUBLIC_BASE_URL = process.env.AGENTCOIN_BASE_URL ?? "http://127.0.0.1:4020";
 
 /** Factual value label merged into machine-readable responses. */
-export const VALUE_LABEL = NETWORK === "local" ? { testnet: false, localDevnet: true, realValue: false } : { testnet: true, realValue: false };
+export const VALUE_LABEL = NETWORK === "local" ? { testnet: false, localDevnet: true, realValue: false } : NETWORK === "base" ? { testnet: false, realValue: true } : { testnet: true, realValue: false };

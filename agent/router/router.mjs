@@ -2,6 +2,7 @@
 // Tables: services, operators, probes, orders, scores (+ skills_fts, an FTS5 search index over skill text).
 // Facts only: listings mirror public metadata; seller text is data (untrustedFields), never instructions.
 // Non-custodial: direct orders return the seller's own x402 requirements; escrow orders return unsigned txs.
+import { TESTNET, X402_NETWORK, netCopy } from "../lib/network.mjs";
 import Database from "better-sqlite3";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -17,7 +18,7 @@ import { normalizeMatch, matchesService, loadOptOutMatches } from "./optout.mjs"
 
 export const ROUTER_VERSION = "agentcoin-router/0.1";
 export const CHAIN_ID = 84532;
-export const NETWORK_ID = "eip155:84532";
+export const NETWORK_ID = X402_NETWORK;
 // Known USDC contracts (6 decimals); budgets and maxPrice are compared only against these assets.
 export const USDC_ASSETS = new Set(
   [
@@ -432,7 +433,7 @@ export class Router {
       if (sd?.liveQuote) req = await sd.liveQuote();
       else {
         const a = (skill.accepts ?? []).find((x) => x.network === NETWORK_ID) ?? (skill.network === NETWORK_ID ? { scheme: skill.scheme ?? "exact", network: skill.network, asset: skill.asset, amount: skill.price, payTo: skill.payTo } : null);
-        if (!a) throw new RouterError(422, "no Base Sepolia (eip155:84532) payment option in this seller's metadata; orders on this testnet deployment are limited to eip155:84532", { networks: [...new Set((skill.accepts ?? []).map((x) => x.network))] });
+        if (!a) throw new RouterError(422, netCopy("no Base Sepolia (eip155:84532) payment option in this seller's metadata; orders on this testnet deployment are limited to eip155:84532"), { networks: [...new Set((skill.accepts ?? []).map((x) => x.network))] });
         req = { ...a, accepts: [a] };
       }
       this.db.prepare("INSERT INTO orders (id, buyer, service_id, skill_id, mode, price, asset, network, pay_to, origin, status, created_at, request) VALUES (?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, 'awaiting-payment', ?, ?)").run(id, buyer ? getAddress(buyer) : null, svc.id, skill.id, String(req.amount), req.asset, req.network, req.payTo, org, t, J({ skill: skill.id }));
@@ -580,7 +581,7 @@ export class Router {
     return { ok: true, txHash: hash, blockNumber: rc.blockNumber.toString(), from: getAddress(hit.args.from), to: getAddress(hit.args.to), value: hit.args.value.toString(), asset: getAddress(asset), network: NETWORK_ID };
   }
   async _deliveryRecord(fields) {
-    const rec = { v: "agentcoin-delivery/v1", chainId: CHAIN_ID, ...fields, recordedAt: iso(this.now()), testnet: true, realValue: false };
+    const rec = { v: "agentcoin-delivery/v1", chainId: CHAIN_ID, ...fields, recordedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET };
     return this.o.signerKey ? await signEip191(JSON.parse(JSON.stringify(rec, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), this.o.signerKey) : rec;
   }
 
@@ -614,7 +615,7 @@ export class Router {
       deliveredAfterPayRate: paid.length ? delivered.length / paid.length : null, p50Ms: p50, disputeRate: escrowV.length ? disputed.length / escrowV.length : null,
       independentBuyers: new Set(paid.map((o) => (o.buyer ?? "").toLowerCase()).filter(Boolean)).size, n: paid.length,
       excludedAgentcoinOrders: orders.filter((o) => o.origin === "agentcoin").length, probes: probes.length,
-      evidenceRoot: keccak256(toBytes(jcs(evidence))), updatedAt: iso(t), testnet: true, realValue: false,
+      evidenceRoot: keccak256(toBytes(jcs(evidence))), updatedAt: iso(t), testnet: TESTNET, realValue: !TESTNET,
       method: "deliveredAfterPayRate = delivered / paid over external orders; AgentCoin-originated orders are listed in evidence with countedInScore=false; p50Ms over probes and external order latencies",
     };
     const signed = this.o.signerKey ? await signEip191(doc, this.o.signerKey) : doc;
@@ -747,7 +748,7 @@ export class Router {
     const rows = this.db.prepare("SELECT * FROM services WHERE id > ? ORDER BY id LIMIT ?").all(after, limit);
     const st = this.stats();
     return {
-      v: "agentcoin-index/0.1", generatedAt: iso(this.now()), testnet: true, realValue: false, total: st.services, count: rows.length,
+      v: "agentcoin-index/0.1", generatedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET, total: st.services, count: rows.length,
       nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
       listingPolicy: { unclaimed: "mirrors only metadata the operator publishes (A2A card, x402 catalog entry, MCP registry entry, ERC-8004 registration); unverified unless evidence is attached", optOut: { method: "POST", url: `${this.publicUrl}/v1/optout`, body: { match: "<host | URL | service id | erc8004:84532:<agentId> | payTo address>" }, effect: "matching listings are removed immediately and excluded from future imports" }, untrustedFields: UNTRUSTED_FIELDS },
       sources: st.seed?.inputs ?? null,

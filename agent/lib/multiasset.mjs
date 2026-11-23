@@ -5,6 +5,7 @@
 //  - swapRequirements: the extra "agentcoin-swap" 402 accepts entry (appended after the unchanged USDC entries)
 //  - quoteHash: off-chain mirror of CrossCurrencySettler.quoteHash (EIP-3009 nonce the buyer signs)
 //  - verifySwapPayload / settlementFromReceipt / paymentRecord
+import { PUBLIC_CHAIN_ID } from "./network.mjs";
 import { randomBytes } from "node:crypto";
 import { encodeAbiParameters, keccak256, toBytes, getAddress, isAddress, parseAbi, parseEventLogs, parseSignature, verifyTypedData } from "viem";
 
@@ -15,7 +16,7 @@ export const SOURCES = {
 };
 
 export const BASE_SEPOLIA = Object.freeze({
-  chainId: 84532,
+  chainId: PUBLIC_CHAIN_ID,
   network: "eip155:84532",
   assets: Object.freeze({
     USDC: Object.freeze({ symbol: "USDC", address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6, eip712: { name: "USDC", version: "2" }, source: SOURCES.usdc }),

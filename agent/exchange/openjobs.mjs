@@ -4,6 +4,7 @@
 // Exchange order flow (ex_orders row with listing_id = the open job id). No contract changes. Plus the earn view
 // (find_earning_opportunities). Buyer fee: see exchangeFee in exchange.mjs (default 0.8%, min 0.05 USDC, buyer pays).
 
+import { TESTNET } from "../lib/network.mjs";
 import { randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
@@ -54,7 +55,7 @@ export function buildOpenJobCriteria({ openJobId, buyer, escrow, chainId, output
     machineCheckable: true,
     buyerCriteria, // untrusted buyer text; not judged by the automated checks
     outOfScope: ["truth, quality or usefulness of the output beyond outputSchema", "identity of buyer or provider", "any mainnet or real-value transaction"],
-    testnet: true,
+    testnet: TESTNET,
     realValue: false,
   };
 }
@@ -198,7 +199,7 @@ export class OpenJobs {
     };
     if (r.status === "open") base.next_step = { mcp: { tool: "claim_job", arguments: { jobId: r.id, claimer: "<your address (escrow provider)>" } }, http: { method: "POST", url: this.ex.url(`/exchange/v1/jobs/${r.id}/claim`), body: { claimer: "<address>" } }, note: "first call returns the EIP-712 Claim to sign; resend with expiresAt + signature" };
     if (brief) return base;
-    return { ...base, description: d.description, deliverable_schema: d.deliverable_schema, criteria: d.criteria, input: d.input, labels: d.labels, order_id: r.order_id ?? null, claims: r.claims, created_at: iso(r.created_at), fees: this.ex.fees(), contracts: this.ex.contracts(), untrustedFields: ["title", "description", "criteria", "input", "labels"], testnet: true, realValue: false };
+    return { ...base, description: d.description, deliverable_schema: d.deliverable_schema, criteria: d.criteria, input: d.input, labels: d.labels, order_id: r.order_id ?? null, claims: r.claims, created_at: iso(r.created_at), fees: this.ex.fees(), contracts: this.ex.contracts(), untrustedFields: ["title", "description", "criteria", "input", "labels"], testnet: TESTNET, realValue: !TESTNET };
   }
   async get(id) {
     const r = this._sync(this._row(id));
@@ -216,7 +217,7 @@ export class OpenJobs {
     if (minBudget != null && /^[0-9]+$/.test(String(minBudget))) rows = rows.filter((r) => BigInt(r.budget) >= BigInt(minBudget));
     if (maxBudget != null && /^[0-9]+$/.test(String(maxBudget))) rows = rows.filter((r) => BigInt(r.budget) <= BigInt(maxBudget));
     const page = rows.slice(off, off + lim);
-    return { results: page.map((r) => this.view(r, { brief: true })), total: rows.length, nextCursor: off + lim < rows.length ? String(off + lim) : null, fees: this.ex.fees(), testnet: true, realValue: false };
+    return { results: page.map((r) => this.view(r, { brief: true })), total: rows.length, nextCursor: off + lim < rows.length ? String(off + lim) : null, fees: this.ex.fees(), testnet: TESTNET, realValue: !TESTNET };
   }
   /**
    * POST /exchange/v1/jobs/{id}/claim {claimer, expiresAt, signature}: exclusive claim for claimTtl. Creates the escrow order
@@ -284,7 +285,7 @@ export class OpenJobs {
       },
       delivery: { by: claimer, when: "after the order is funded (poll get_order or GET the order url until status funded)", submit: "JobEscrow.submit(jobId, sha256(deliverable bytes))", format: "JSON {\"jobId\": \"<id>\", \"output\": <JSON matching deliverable_schema>}", publish: { method: "POST", url: this.ex.url(`/exchange/v1/orders/${oid}/deliverable`), body: "raw deliverable bytes" } },
       links: { order: this.ex.url(`/exchange/v1/orders/${oid}`), job: this.ex.url(`/exchange/v1/jobs/${r.id}`), criteria: this.ex.url(`/exchange/v1/criteria/${r.spec_hash.slice(2)}`) },
-      testnet: true, realValue: false,
+      testnet: TESTNET, realValue: !TESTNET,
     };
   }
 
@@ -337,7 +338,7 @@ export class OpenJobs {
       sell: { mcp: { tool: "create_listing" }, guide: this.ex.url("/exchange/earn.md") },
       fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), min: String(this.ex.feeMin), cap: null }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
       guide: this.ex.url("/exchange/earn.md"),
-      contracts: this.ex.contracts(), generatedAt: iso(this.now()), testnet: true, realValue: false,
+      contracts: this.ex.contracts(), generatedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET,
     };
   }
 }

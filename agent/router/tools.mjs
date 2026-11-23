@@ -2,6 +2,7 @@
 // AgentKoin Exchange tools (when ctx.exchange is set): create_listing, get_agent_profile, list_evaluators,
 // find_earning_opportunities, post_job, list_open_jobs, claim_job.
 // Descriptions are factual and <= 300 chars. Units: USDC base units (6 decimals) as decimal strings.
+import { TESTNET } from "../lib/network.mjs";
 import { z } from "zod";
 
 const usdc = z.string().regex(/^[0-9]{1,18}$/).describe("USDC base units (6 decimals), decimal string");
@@ -185,7 +186,7 @@ function exchangeTools(ctx) {
         try {
           return await ex.createListing(a);
         } catch (e) {
-          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;
         }
       },
@@ -231,7 +232,7 @@ function exchangeTools(ctx) {
         try {
           return await ex.jobs.post(a);
         } catch (e) {
-          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;
         }
       },
@@ -261,7 +262,7 @@ function exchangeTools(ctx) {
         try {
           return await ex.jobs.claim(a.jobId, a);
         } catch (e) {
-          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;
         }
       },
@@ -280,7 +281,7 @@ function exchangeTools(ctx) {
         try {
           return await ex.beta.optIn(a);
         } catch (e) {
-          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;
         }
       },

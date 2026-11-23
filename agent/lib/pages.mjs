@@ -1,4 +1,5 @@
 // /free (offer description) and /trust (job table) pages. Facts only. Testnet only. HTML or JSON on Accept, like "/".
+import { TESTNET, EXPLORER, PUBLIC_CHAIN_ID } from "./network.mjs";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { page, pageHeader, shortHash } from "../service/landing.mjs";
@@ -8,10 +9,10 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 export function freeOffer({ baseUrl }) {
   return {
     v: "agentkoin-free-offer/v1",
-    testnet: true,
+    testnet: TESTNET,
     realValue: false,
     network: "base-sepolia",
-    chainId: 84532,
+    chainId: PUBLIC_CHAIN_ID,
     offer: {
       asset: "Circle test USDC on Base Sepolia (no monetary value)",
       amountPerClaim: { human: "0.05", atomic: "50000", decimals: 6 },
@@ -71,7 +72,7 @@ export function readTrust(stateDir, kind) {
 }
 
 // ---- /trust HTML in the shared site template (v3). Rendered per request from the same document /trust/jobs.json serves. ----
-const BASESCAN = "https://sepolia.basescan.org";
+const BASESCAN = EXPLORER;
 const TRUST_CSS = `.jobs td{font-size:14px}.jobs td small{display:block;color:var(--mut);font-size:12.5px;line-height:1.45}.jobs code{font-size:12.5px}
 .jobs .who{display:block;font-weight:500}.jobs .k{font:500 11px/1 var(--m);text-transform:uppercase;letter-spacing:.05em;padding:3px 6px;border-radius:4px;border:1px solid var(--line);color:var(--mut);display:inline-block;margin-top:4px}
 .jobs .k.outside{color:var(--okt);border-color:rgba(47,191,113,.45)}
