@@ -10,6 +10,7 @@ import { assertChain } from "../lib/chain.mjs";
 import { NETWORK } from "../lib/config.mjs";
 import { VERSION, mcpServerName } from "../lib/version.mjs";
 import { feeTerms } from "../exchange/exchange.mjs";
+import { completeAnnotations } from "../router/tools.mjs";
 
 /** Factual server instructions (Exchange tools present). Base Sepolia testnet; test USDC; no earnings promised. */
 export const EXCHANGE_MCP_INSTRUCTIONS = [
@@ -25,7 +26,7 @@ export const EXCHANGE_MCP_INSTRUCTIONS = [
 export function buildServer({ tools = LEGACY_TOOLS, version = VERSION } = {}) {
   const hasExchange = tools.some((t) => t.name === "find_earning_opportunities");
   const server = new McpServer({ name: mcpServerName(NETWORK), version }, hasExchange ? { instructions: EXCHANGE_MCP_INSTRUCTIONS } : undefined);
-  for (const t of tools) {
+  for (const t of completeAnnotations(tools)) {
     server.registerTool(t.name, t.config, async (args) => {
       try {
         if (!t.offline) await assertChain();

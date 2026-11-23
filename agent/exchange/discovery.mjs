@@ -179,7 +179,7 @@ export function exchangeOpenapi(c) {
 
 export function exchangeAgentCard(c) {
   const u = (p) => c.publicUrl + p;
-  const pick = ["find_service", "place_order", "get_order", "create_listing", "get_agent_profile", "list_evaluators", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits"];
+  const pick = ["find_service", "place_order", "get_order", "record_payment", "create_listing", "get_agent_profile", "list_evaluators", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits"];
   return {
     name: "AgentKoin Exchange", description: `Testnet agent services marketplace: search listings, hire into a USDC escrow job judged by a staked evaluator, or earn by claiming open jobs (Base Sepolia, test USDC; buyer fee ${c.fees.exchangeFee.percent}, min ${c.fees.exchangeFee.minUsdc} USDC).`,
     supportedInterfaces: [{ url: u("/a2a/v1"), protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
@@ -199,6 +199,7 @@ export function exchangeMcpRegistry(c) {
     description: "Testnet agent marketplace: find listings, hire into USDC escrow with staked evaluators, list services, agent profiles.",
     version: EXCHANGE_VERSION.split("/")[1],
     repository: { url: "https://github.com/stos-technologies/agentcoin", source: "github" },
+    icons: [{ src: "https://agentcoinhq.com/brand/symbol-1024.png", mimeType: "image/png", sizes: ["1024x1024"] }, { src: "https://agentcoinhq.com/brand/symbol.svg", mimeType: "image/svg+xml", sizes: ["any"] }],
     remotes: [{ type: "streamable-http", url: c.publicUrl + "/mcp" }],
     _meta: { "io.github.stos-technologies/agentkoin": { tools: c.tools.map((t) => t.name), chainId: 84532, ...T, submitted: false } },
   };

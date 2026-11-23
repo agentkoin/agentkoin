@@ -281,7 +281,7 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     assert.equal(oa.openapi, "3.1.0");
     assert.ok(oa.paths["/exchange/v1/listings/{listing_id}/hire"].post["x-payment-info"]);
     const card = await (await fetch(base + "/exchange/.well-known/agent-card.json")).json();
-    assert.deepEqual(card.skills.map((s) => s.id).sort(), ["claim_job", "create_listing", "find_earning_opportunities", "find_service", "get_agent_profile", "get_fee_credits", "get_order", "join_beta", "list_evaluators", "list_open_jobs", "place_order", "post_job"]);
+    assert.deepEqual(card.skills.map((s) => s.id).sort(), ["claim_job", "create_listing", "find_earning_opportunities", "find_service", "get_agent_profile", "get_fee_credits", "get_order", "join_beta", "list_evaluators", "list_open_jobs", "place_order", "post_job", "record_payment"]);
     const sj = await (await fetch(base + "/exchange/server.json")).json();
     assert.equal(sj.remotes[0].url, "http://127.0.0.1:0/mcp");
     const disc = await (await fetch(base + "/exchange/discovery/resources")).json();

@@ -1,4 +1,4 @@
-// MCP tools (also A2A skills): find_service, route_task, place_order, get_order, claim_listing, verify, plus the
+// MCP tools (also A2A skills): find_service, route_task, place_order, get_order (read-only), record_payment (write), claim_listing, verify, plus the
 // AgentKoin Exchange tools (when ctx.exchange is set): create_listing, get_agent_profile, list_evaluators,
 // find_earning_opportunities, post_job, list_open_jobs, claim_job.
 // Descriptions are factual and <= 300 chars. Units: USDC base units (6 decimals) as decimal strings.
@@ -8,8 +8,27 @@ const usdc = z.string().regex(/^[0-9]{1,18}$/).describe("USDC base units (6 deci
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const out = z.looseObject({});
 
+/**
+ * Every MCP tool carries all five annotations (title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint) for
+ * directory review. Each tool is either read-only or a write; no tool mixes both. Read-only tools are idempotent and
+ * non-destructive; no tool deletes or overwrites user data (writes are append-only or idempotent upserts).
+ */
+export function completeAnnotations(tools) {
+  return tools.map((t) => {
+    const a = t.config.annotations ?? {};
+    if (typeof a.readOnlyHint !== "boolean") throw new Error(`tool ${t.name}: readOnlyHint required`);
+    const ro = a.readOnlyHint;
+    const annotations = { title: a.title ?? t.config.title, readOnlyHint: ro, destructiveHint: ro ? false : (a.destructiveHint ?? false), idempotentHint: ro ? true : (a.idempotentHint ?? false), openWorldHint: a.openWorldHint ?? false };
+    return { ...t, config: { ...t.config, annotations } };
+  });
+}
+
 /** ctx: { router, quote, openJob, jobStatus, verifyDocument, evaluatorReputation } */
 export function routerTools(ctx) {
+  return completeAnnotations(routerToolList(ctx));
+}
+
+function routerToolList(ctx) {
   const { router } = ctx;
   return [
     {
@@ -51,7 +70,7 @@ export function routerTools(ctx) {
           provider: address.optional().describe("raw escrow job (no serviceId)"), evaluator: address.optional(), amount: usdc.optional(), specHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), spec: z.string().max(10000).optional(),
         },
         outputSchema: out.shape,
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
       handler: async (a) => {
         if (a.listingId) {
@@ -68,18 +87,34 @@ export function routerTools(ctx) {
     {
       name: "get_order",
       config: {
-        title: "Get or update an order",
-        description: "Returns an order's status, payment tx, escrow job state, deliverable hash, verdict and signed delivery record. With receipt: records the payment tx and delivery hash first. With jobId only: on-chain escrow job status.",
-        inputSchema: { orderId: z.string().max(40).optional(), jobId: z.string().regex(/^[0-9]+$/).optional(), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), feeTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("Exchange orders, unsigned path: USDC.transfer(fee recipient, fee) tx"), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }).optional() },
+        title: "Get an order",
+        description: "Returns an order's status, payment tx, escrow job state, deliverable hash, verdict and signed delivery record. With jobId only: on-chain escrow job status. Read-only; to record a payment or delivery use record_payment.",
+        inputSchema: { orderId: z.string().max(40).optional(), jobId: z.string().regex(/^[0-9]+$/).optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      handler: async (a) => {
+        if (a.orderId?.startsWith("xo_") && ctx.exchange) return ctx.exchange.getOrder(a.orderId);
+        if (a.orderId) return router.getOrder(a.orderId);
+        if (a.jobId) return ctx.jobStatus(a.jobId);
+        throw new Error("orderId or jobId required");
+      },
+    },
+    {
+      name: "record_payment",
+      config: {
+        title: "Record a payment or delivery for an order",
+        description: "Write. Records an order's payment: Exchange orders (xo_) take receipt.jobId (+ paymentTx, feeTx on the unsigned path), verified on chain; index orders take paymentTx and the deliverable or its sha256. Idempotent per order.",
+        inputSchema: { orderId: z.string().max(40), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), feeTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("Exchange orders, unsigned path: USDC.transfer(fee recipient, fee) tx"), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }) },
         outputSchema: out.shape,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       handler: async (a) => {
-        if (a.orderId?.startsWith("xo_") && ctx.exchange) return a.receipt?.jobId ? ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx, feeTx: a.receipt.feeTx }) : ctx.exchange.getOrder(a.orderId);
-        if (a.orderId && a.receipt) return router.receipt(a.orderId, a.receipt);
-        if (a.orderId) return router.getOrder(a.orderId);
-        if (a.jobId) return ctx.jobStatus(a.jobId);
-        throw new Error("orderId or jobId required");
+        if (a.orderId.startsWith("xo_") && ctx.exchange) {
+          if (!a.receipt?.jobId) throw new Error("receipt.jobId required for Exchange orders");
+          return ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx, feeTx: a.receipt.feeTx });
+        }
+        return router.receipt(a.orderId, a.receipt);
       },
     },
     {
@@ -89,7 +124,7 @@ export function routerTools(ctx) {
         description: "Without signature: returns the EIP-712 typed data and a well-known token for a listing. With claimant + expiresAt + signature (payTo or ERC-8004 owner), or method well-known: verifies and marks the listing claimed.",
         inputSchema: { serviceId: z.string().max(40), claimant: address.optional(), expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(), method: z.enum(["eip712", "well-known"]).optional() },
         outputSchema: out.shape,
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
       handler: async (a) => (a.signature || a.method === "well-known" ? router.claimVerify(a.serviceId, a) : router.claimChallenge(a.serviceId, a)),
     },
