@@ -1,0 +1,11 @@
+{
+  "document": "agent-registration.json",
+  "signature": {
+    "scheme": "eip191",
+    "canonicalization": "RFC8785",
+    "digest": "keccak256",
+    "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
+    "signedDigest": "0x41040db7d08d0c96df5121ea1fdbae418cb6204897eb7534f6348dc2dd25c2fb",
+    "value": "0x743af970847f42ad99f9da6e79f1fef814c9b40bc6424433f6189efcec6cb5a12a15a401a88b91f5885ce1f9fd5b293f87625955aa828d56555ff95da14998081c"
+  }
+}
