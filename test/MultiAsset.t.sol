@@ -41,7 +41,7 @@ contract MultiAssetTest is BaseTest {
         buyer = vm.addr(buyerPk);
         eurc = new MockEURC();
         eurcEscrow = new JobEscrow(
-            IERC20(address(eurc)), IEvaluatorRegistry(address(registry)), treasury, IArbitrator(address(arb)), Defaults.escrowConfig(), owner
+            IERC20(address(eurc)), IEvaluatorRegistry(address(registry)), treasury, IArbitrator(address(arb)), Defaults.escrowConfig(), owner, owner, type(uint256).max, type(uint256).max
         );
         router = new MockSwapRouter(owner, 0);
         vm.prank(owner);

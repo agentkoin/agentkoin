@@ -37,7 +37,7 @@ contract DeployMultiAsset is Script {
         vm.startBroadcast(pk);
         CrossCurrencySettler settler = new CrossCurrencySettler(ISwapRouterV3(SWAP_ROUTER02));
         JobEscrow eurcEscrow = new JobEscrow(
-            IERC20(EURC), IEvaluatorRegistry(address(registry)), live.treasury(), IArbitrator(address(live.arbitrator())), c, deployer
+            IERC20(EURC), IEvaluatorRegistry(address(registry)), live.treasury(), IArbitrator(address(live.arbitrator())), c, deployer, deployer, type(uint256).max, type(uint256).max
         );
         registry.proposeSlasher(address(eurcEscrow), true);
         vm.stopBroadcast();

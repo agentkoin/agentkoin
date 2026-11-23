@@ -42,7 +42,7 @@ contract PayoutScheduleForkTest is Test {
         assertEq(cfg.evalWindow, 3600);
         assertEq(cfg.challengeWindow, 600);
 
-        v06 = new JobEscrow(IERC20(USDC), IEvaluatorRegistry(REGISTRY), OWNER, IArbitrator(ARBITRATOR), cfg, OWNER);
+        v06 = new JobEscrow(IERC20(USDC), IEvaluatorRegistry(REGISTRY), OWNER, IArbitrator(ARBITRATOR), cfg, OWNER, OWNER, type(uint256).max, type(uint256).max);
 
         EvaluatorRegistry registry = EvaluatorRegistry(REGISTRY);
         vm.prank(OWNER);

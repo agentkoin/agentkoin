@@ -64,3 +64,7 @@ The Medium count is unchanged because Slither still reports `reentrancy-no-eth` 
 ## Limits
 
 Static analysis only. No economic review of slashing/bond parameters, no formal verification, no review of off-chain relayer/keeper/judge services, and the UMA/Kleros adapters are still tested only against mocks.
+
+## Re-scan after pause + caps (Nov 23, 2026)
+
+Slither 0.11.6, same config, branch `mainnet-prep` with the JobEscrow pause/caps change: **124 results (2 High, 29 Medium, 69 Low, 24 Info), identical to the post-item-4 totals.** No new finding on JobEscrow; its remaining entries are the already-triaged divide-before-multiply (M-1), uninitialized-local `next` (M-5), 12 timestamp, and 3 info items.

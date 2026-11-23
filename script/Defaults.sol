@@ -10,6 +10,9 @@ import {ERC8183EvaluatorAdapter} from "../src/ERC8183EvaluatorAdapter.sol";
 ///         (versioned, pinned per job); slasherTimelock is fixed at registry deploy.
 library Defaults {
     uint64 internal constant SLASHER_TIMELOCK = 48 hours; // R-5
+    /// Mainnet-prep caps (USDC atomic units, 6 decimals): 50 USDC per job, 500 USDC total locked.
+    uint256 internal constant MAINNET_MAX_PER_JOB = 50e6;
+    uint256 internal constant MAINNET_MAX_TOTAL_LOCKED = 500e6;
     uint256 internal constant MOCK_ARBITRATION_FEE = 5e5; // 0.5 mUSDC flat cost, mock arbitrator only (E-17b)
     uint64 internal constant ROUTE_SWEEP_DELAY = 30 days; // A-1a
     uint64 internal constant KEEPER_TIMELOCK = 48 hours; // A-1e: route keeper set / threshold / resolution changes

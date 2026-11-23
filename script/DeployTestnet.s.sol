@@ -89,7 +89,7 @@ contract DeployTestnet is Script {
         ec.evalWindow = uint64(vm.envOr("EVAL_WINDOW", uint256(1 hours)));
         ec.challengeWindow = uint64(vm.envOr("CHALLENGE_WINDOW", uint256(600)));
         o.escrow = address(
-            new JobEscrow(IERC20(usdc), IEvaluatorRegistry(o.registry), treasury, IArbitrator(o.arb), ec, deployer)
+            new JobEscrow(IERC20(usdc), IEvaluatorRegistry(o.registry), treasury, IArbitrator(o.arb), ec, deployer, deployer, type(uint256).max, type(uint256).max)
         );
         o.adapter = address(
             new ERC8183EvaluatorAdapter(

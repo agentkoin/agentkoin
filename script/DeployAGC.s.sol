@@ -90,7 +90,7 @@ abstract contract AGCStackBuilder {
             NO_RECIPIENT, // treasury: feeBps 0, failed-challenge remainder (unreachable: no arbitrator) burned
             IArbitrator(address(0)), // AD-011: no STOS-ruled arbitrator; challenge() reverts NoArbitrator
             ec,
-            NO_RECIPIENT // owner: config, treasury and arbitrator are fixed at deploy
+            NO_RECIPIENT, NO_RECIPIENT, type(uint256).max, type(uint256).max // owner: config, treasury and arbitrator are fixed at deploy
         );
     }
 

@@ -43,7 +43,7 @@ contract EscrowInvariantTest is Test {
             treasury,
             IArbitrator(address(arb)),
             Defaults.escrowConfig(),
-            admin
+            admin, admin, type(uint256).max, type(uint256).max
         );
         require(registry.isSlasher(address(escrow)), "slasher");
         // 2-of-3 at deploy: pool[0] (malicious), pool[1], pool[2]; pool[3] is added/removed mid-run

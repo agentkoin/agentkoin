@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IEvaluatorRegistry} from "./interfaces/IEvaluatorRegistry.sol";
 import {IArbitrator, IArbitrable} from "./interfaces/IArbitrator.sol";
@@ -18,7 +19,7 @@ import {PayoutScheduleLib} from "./PayoutScheduleLib.sol";
 ///      Assumptions: docs/ASSUMPTIONS.md (E-*).
 ///      Lifecycle naming follows ERC-8183 where it overlaps (createJob, fund, submit, complete,
 ///      reject, claimRefund, JobCreated/JobFunded/JobSubmitted/JobExpired/PaymentReleased/Refunded).
-contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
+contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard, Pausable {
     using SafeERC20 for IERC20;
 
     uint16 public constant BPS = 10_000;
@@ -109,6 +110,17 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     uint32 public currentConfigVersion;
     uint256 public jobCount;
 
+    /// @notice Mainnet-prep circuit breaker (READINESS item 1). Intended to be a Safe. Can pause and
+    ///         unpause; the owner can too. Pause blocks new job creation and funding only: refunds,
+    ///         claimRefund, cancel, verdicts, challenges, rulings and finalize keep working, so funds
+    ///         are never trapped.
+    address public pauser;
+    /// @notice Mainnet-prep caps (READINESS item 2), token atomic units. Owner can only lower them.
+    uint256 public maxPerJob;
+    uint256 public maxTotalLocked;
+    /// @notice Sum of `amount` over funded jobs not yet refunded or settled (excludes bonds and fees).
+    uint256 public totalLocked;
+
     mapping(uint32 => Config) internal _configs;
     mapping(uint256 => Job) internal _jobs;
     mapping(uint256 => Dispute) internal _disputes;
@@ -183,6 +195,9 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     event Settled(uint256 indexed jobId, uint16 payoutBps);
     event JobExpired(uint256 indexed jobId);
     event JobCancelled(uint256 indexed jobId);
+    event PauserSet(address indexed pauser);
+    event MaxPerJobSet(uint256 previous, uint256 current);
+    event MaxTotalLockedSet(uint256 previous, uint256 current);
 
     event ScheduleCommitted(uint256 indexed jobId, bytes32 docHash, uint8 requiredTotal, uint256 bpsTable);
     event ScheduledVerdict(uint256 indexed jobId, uint16 passMask, uint8 requiredPass, uint16 payoutBps);
@@ -214,6 +229,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     error InvalidPassMask();
     error RequiredTotalMismatch();
     error RequiredPassMismatch();
+    error NotPauser();
+    error CapIncrease(uint256 current, uint256 requested);
+    error ExceedsPerJobCap(uint256 amount, uint256 cap);
+    error ExceedsTotalCap(uint256 totalAfter, uint256 cap);
 
     constructor(
         IERC20 token_,
@@ -221,11 +240,24 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         address treasury_,
         IArbitrator arbitrator_,
         Config memory config_,
-        address owner_
+        address owner_,
+        address pauser_,
+        uint256 maxPerJob_,
+        uint256 maxTotalLocked_
     ) Ownable(owner_) {
-        if (address(token_) == address(0) || address(registry_) == address(0) || treasury_ == address(0)) {
+        if (
+            address(token_) == address(0) || address(registry_) == address(0) || treasury_ == address(0)
+                || pauser_ == address(0)
+        ) {
             revert ZeroAddress();
         }
+        if (maxPerJob_ == 0 || maxTotalLocked_ == 0 || maxPerJob_ > maxTotalLocked_) revert InvalidConfig();
+        pauser = pauser_;
+        maxPerJob = maxPerJob_;
+        maxTotalLocked = maxTotalLocked_;
+        emit PauserSet(pauser_);
+        emit MaxPerJobSet(0, maxPerJob_);
+        emit MaxTotalLockedSet(0, maxTotalLocked_);
         token = token_;
         registry = registry_;
         treasury = treasury_;
@@ -249,6 +281,40 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Arbitrator for future challenges. Open disputes keep the arbitrator they were sent to.
+    /// @notice Pauser or owner. Emits Paused(account).
+    function pause() external {
+        if (msg.sender != pauser && msg.sender != owner()) revert NotPauser();
+        _pause();
+    }
+
+    /// @notice Pauser or owner. Emits Unpaused(account).
+    function unpause() external {
+        if (msg.sender != pauser && msg.sender != owner()) revert NotPauser();
+        _unpause();
+    }
+
+    function setPauser(address pauser_) external onlyOwner {
+        if (pauser_ == address(0)) revert ZeroAddress();
+        pauser = pauser_;
+        emit PauserSet(pauser_);
+    }
+
+    /// @notice Lower-only. Does not affect already-funded jobs.
+    function setMaxPerJob(uint256 cap) external onlyOwner {
+        uint256 prev = maxPerJob;
+        if (cap > prev) revert CapIncrease(prev, cap);
+        maxPerJob = cap;
+        emit MaxPerJobSet(prev, cap);
+    }
+
+    /// @notice Lower-only. May go below `totalLocked`: that only blocks new funding.
+    function setMaxTotalLocked(uint256 cap) external onlyOwner {
+        uint256 prev = maxTotalLocked;
+        if (cap > prev) revert CapIncrease(prev, cap);
+        maxTotalLocked = cap;
+        emit MaxTotalLockedSet(prev, cap);
+    }
+
     function setArbitrator(IArbitrator arbitrator_) external onlyOwner {
         arbitrator = arbitrator_;
         emit ArbitratorSet(address(arbitrator_));
@@ -681,7 +747,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint256 amount,
         uint64 deadline,
         bytes32 specHash
-    ) internal returns (uint256 jobId) {
+    ) internal whenNotPaused returns (uint256 jobId) {
         if (provider == address(0) || evaluator == address(0)) revert ZeroAddress();
         if (provider == client || evaluator == client || evaluator == provider) revert InvalidParty();
         if (amount == 0) revert ZeroAmount();
@@ -714,10 +780,15 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
         return Outcome.Partial;
     }
 
-    function _fund(uint256 jobId, address payer) internal {
+    function _fund(uint256 jobId, address payer) internal whenNotPaused {
         Job storage j = _jobs[jobId];
         if (j.state != State.Open) revert WrongState(j.state);
         if (block.timestamp >= j.deadline) revert DeadlinePassed();
+        uint256 amt = j.amount;
+        if (amt > maxPerJob) revert ExceedsPerJobCap(amt, maxPerJob);
+        uint256 totalAfter = totalLocked + amt;
+        if (totalAfter > maxTotalLocked) revert ExceedsTotalCap(totalAfter, maxTotalLocked);
+        totalLocked = totalAfter;
         j.state = State.Funded;
         j.slashBase = registry.minStake(); // E-22: later registry minStake changes do not affect this job
         registry.lockExposure(j.evaluator, jobId, j.amount); // reverts if inactive or over cap
@@ -881,14 +952,22 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard {
     function _refundAll(uint256 jobId, Job storage j) internal {
         _transferOut(j.client, j.amount);
         emit Refunded(jobId, j.client, j.amount);
+        _unlock(j.amount);
         registry.releaseExposure(j.evaluator, jobId, j.amount);
         _returnProviderBond(jobId, j);
     }
 
     function _closeOut(uint256 jobId, Job storage j) internal {
+        _unlock(j.amount);
         registry.releaseExposure(j.evaluator, jobId, j.amount);
         _returnProviderBond(jobId, j);
         emit Settled(jobId, j.payoutBps);
+    }
+
+    /// @dev Saturating so a release can never revert (never traps funds); invariant tests check exactness.
+    function _unlock(uint256 amount) internal {
+        uint256 t = totalLocked;
+        totalLocked = amount > t ? 0 : t - amount;
     }
 
     function _returnProviderBond(uint256 jobId, Job storage j) internal {

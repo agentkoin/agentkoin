@@ -595,7 +595,7 @@ contract PayoutScheduleTest is BaseTest {
             treasury,
             IArbitrator(address(arb)),
             _liveConfig(),
-            owner
+            owner, owner, type(uint256).max, type(uint256).max
         );
         tok.mint(client, 1_000_000);
         tok.mint(evaluator, 200_000_000);
