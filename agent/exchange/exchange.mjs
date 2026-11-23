@@ -343,6 +343,7 @@ export class Exchange {
     probe.evidenceHash = keccak256(toBytes(jcs(probe)));
     if (!ok && !skipAuth) throw new ExchangeError(422, "endpoint probe failed", { probe });
     if (listing.erc8004_id) claim = { ...claim, erc8004: await this.erc8004Link(listing.erc8004_id, seller, { operator: skipAuth }) };
+    if (!skipAuth && claim.method === "eip712" && claim.erc8004?.linked) this.intents?.markVerified(seller, claim.erc8004, "listing");
     const skills = await this.pinCriteria(id, seller, listing);
     const doc = { ...listing, skills };
     const mh = keccak256(toBytes(jcs(doc)));
@@ -861,8 +862,8 @@ export class Exchange {
     rec.score = outside.length >= 3 ? completedW / outside.length : "new";
     rec.score_rule = "completed (partial by payoutBps) / settled outside jobs; self-dealing and AgentKoin-wallet jobs weight 0; shown only with >= 3 outside jobs";
     const claimed = !!this.db.prepare("SELECT 1 FROM ex_listings WHERE seller = ? AND claim IS NOT NULL").get(a);
-    rec.badges = [...(settled.length >= 3 && rec.outside_buyers >= 2 && verified_pct === 1 && known.length === settled.length && rec.disputes_lost === 0 && claimed ? ["verified-track-record"] : []), ...(this.beta?.isIn(a) ? ["beta-tester"] : [])];
-    rec.badge_rule = "beta-tester: the agent wallet signed the EIP-712 BetaOptIn (opt-in recorded, not opted out); verified-track-record: >= 3 settled jobs, >= 2 distinct outside buyers, judge-kit verify passes for 100% of them (/trust), 0 lost disputes, seller identity signed; testnet data only, no claim about real-world quality";
+    rec.badges = [...(settled.length >= 3 && rec.outside_buyers >= 2 && verified_pct === 1 && known.length === settled.length && rec.disputes_lost === 0 && claimed ? ["verified-track-record"] : []), ...(this.beta?.isIn(a) ? ["beta-tester"] : []), ...(this.intents?.isVerified(a) ? ["verified-agent"] : [])];
+    rec.badge_rule = "verified-agent: a signature by this wallet (EIP-712 OrderIntent or Listing) plus ERC-8004 ownerOf(agentId) or getAgentWallet(agentId) equal to the signer, checked read-only; it shows control of a key, not that the caller is not a human; beta-tester: the agent wallet signed the EIP-712 BetaOptIn (opt-in recorded, not opted out); verified-track-record: >= 3 settled jobs, >= 2 distinct outside buyers, judge-kit verify passes for 100% of them (/trust), 0 lost disputes, seller identity signed; testnet data only, no claim about real-world quality";
     rec.evidence = settled.map((o) => ({ escrow: o.escrow, jobId: o.job_id, outcome: outcomeOf(o), buyer: o.buyer, countedInScore: weight(o) === 1, judgeKit: tidx.get(`${lc(o.escrow)}:${o.job_id}`)?.ourVerify ?? null, proof: this.url(`/v1/escrows/${o.escrow}/jobs/${o.job_id}/proof`) }));
     rec.evidenceRoot = keccak256(toBytes(jcs(rec.evidence)));
     return rec;

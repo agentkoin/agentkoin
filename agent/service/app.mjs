@@ -43,6 +43,7 @@ import { routerTools } from "../router/tools.mjs";
 import { Exchange, ExchangeError, exchangeFee } from "../exchange/exchange.mjs";
 import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Beta } from "../exchange/beta.mjs";
+import { OrderIntents } from "../exchange/orderintent.mjs";
 import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
@@ -514,6 +515,8 @@ export function createApp(opts = {}) {
       end: opts.betaEnd ?? env.AGENTCOIN_EXCHANGE_BETA_END ?? null,
       creditPerJob: opts.betaCreditPerJob ?? (/^[0-9]{1,12}$/.test(String(env.AGENTCOIN_EXCHANGE_BETA_CREDIT ?? "")) ? env.AGENTCOIN_EXCHANGE_BETA_CREDIT : null),
     });
+  // EIP-712 OrderIntent for POST /exchange/v1/orders + MCP place_order (0.5.39). Unsigned orders stay accepted (deprecated) unless AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT=1.
+  if (!exchange.intents) new OrderIntents(exchange, { require: opts.requireOrderIntent ?? env.AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT === "1" });
   let exchangeSeeded = false;
   async function registerExchangeSeeds() {
     if (exchangeSeeded) return;

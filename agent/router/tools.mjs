@@ -65,7 +65,7 @@ function routerToolList(ctx) {
         title: "Place an order (Exchange hire, direct or escrow)",
         description: "listingId: Exchange hire (escrow), returns x402 requirements + unsigned txs; add paymentSignature (base64 x402 payload) to fund in the same call. serviceId: direct (seller's own x402) or escrow (unsigned txs). Neither: raw escrow job txs.",
         inputSchema: {
-          listingId: z.string().max(40).optional(), input: z.record(z.string(), z.unknown()).optional().describe("job input (listing input_schema)"), paymentSignature: z.string().max(8000).optional().describe("base64 x402 PAYMENT-SIGNATURE for the listing's accepts"),
+          listingId: z.string().max(40).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional().describe("Exchange hire: EIP-712 OrderIntent signature by the buyer (typed data is returned by an unsigned call)"), expiresAt: z.union([z.string(), z.number()]).optional().describe("OrderIntent expiry, unix seconds, at most 1 h ahead"), nonce: z.union([z.string(), z.number()]).optional().describe("OrderIntent nonce, unique decimal per buyer"), erc8004Id: z.string().regex(/^[0-9]{1,30}$/).optional().describe("optional ERC-8004 agent id; if the signer is its owner or agentWallet the Verified agent badge is recorded"), input: z.record(z.string(), z.unknown()).optional().describe("job input (listing input_schema)"), paymentSignature: z.string().max(8000).optional().describe("base64 x402 PAYMENT-SIGNATURE for the listing's accepts"),
           serviceId: z.string().max(40).optional(), skillId: z.string().max(300).optional(), mode: z.enum(["direct", "escrow"]).optional(), buyer: address.optional(), deadlineSeconds: z.number().int().min(600).max(2592000).optional(),
           provider: address.optional().describe("raw escrow job (no serviceId)"), evaluator: address.optional(), amount: usdc.optional(), specHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), spec: z.string().max(10000).optional(),
         },
@@ -76,7 +76,7 @@ function routerToolList(ctx) {
         if (a.listingId) {
           if (!ctx.exchange) throw new Error("Exchange not enabled");
           if (a.paymentSignature) return ctx.exchangeHireX402({ listingId: a.listingId, skillId: a.skillId, evaluator: a.evaluator, input: a.input, paymentSignature: a.paymentSignature });
-          return ctx.exchange.hire({ listing_id: a.listingId, skill_id: a.skillId, buyer: a.buyer, evaluator: a.evaluator, input: a.input, channel: "mcp" });
+          return (ctx.exchange.intents ?? { hire: (x) => ctx.exchange.hire(x) }).hire({ listing_id: a.listingId, skill_id: a.skillId, buyer: a.buyer, evaluator: a.evaluator, input: a.input, channel: "mcp", signature: a.signature, expiresAt: a.expiresAt, nonce: a.nonce, erc8004_id: a.erc8004Id });
         }
         if (a.serviceId) return router.placeOrder({ serviceId: a.serviceId, skillId: a.skillId, mode: a.mode ?? "direct", buyer: a.buyer, deadlineSeconds: a.deadlineSeconds });
         if (!a.provider || !a.evaluator || !a.amount || !a.buyer) throw new Error("serviceId, or provider + evaluator + amount + buyer for a raw escrow job");

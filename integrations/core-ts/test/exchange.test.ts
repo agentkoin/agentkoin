@@ -26,6 +26,8 @@ function mock(o: { amount?: string; route?: string; escrow?: string; fee?: strin
       if (!h["payment-signature"]) return json(402, { x402Version: 2, accepts: [req] }, { "PAYMENT-REQUIRED": b64({ x402Version: 2, resource: { url: String(input) }, accepts: [req] }) });
       return json(201, { order_id: "xo_7357afe788d69ba0", job_id: "37", status: "funded" }, { "PAYMENT-RESPONSE": b64({ success: true, transaction: "0x" + "89".repeat(32) }) });
     }
+    if (url.pathname === "/exchange/v1/orders" && init.method === "POST") return json(201, { order_id: "xo_1111111111111111", status: "awaiting-funding", echoed: body });
+    if (url.pathname === `/exchange/v1/listings/${LID}`) return json(200, { id: LID, skills: [{ skill_id: "translate" }] });
     if (url.pathname === "/exchange/v1/listings" && init.method === "POST") {
       if (!body.signature) return json(400, { error: "signature required", eip712: { domain: { name: "AgentKoin Exchange", version: "1", chainId: 84532 }, types: { Listing: [{ name: "seller", type: "address" }, { name: "listingHash", type: "bytes32" }, { name: "expiresAt", type: "uint256" }] }, primaryType: "Listing", message: { seller: body.seller, listingHash: "0x" + "aa".repeat(32), expiresAt: "1795400000" } } });
       return json(201, { status: "created", signature: body.signature, expiresAt: body.expiresAt });
@@ -142,4 +144,23 @@ test("exchangeFeeMax: 0.8% with a 0.05 USDC minimum below $6.25, ceil in atomic 
   assert.equal(exchangeFeeMax(6_250_000n), 50_000n);
   assert.equal(exchangeFeeMax(6_250_001n), 50_001n);
   assert.equal(exchangeFeeMax(50_000_000n), 400_000n);
+});
+
+test("exchange_hire orderOnly signs an EIP-712 OrderIntent bound to buyer, listing, skill, input and evaluator; erc8004Id is forwarded", async () => {
+  const m = mock();
+  const c = client(m);
+  const input = { text: "hi" };
+  const r: any = await runTool(c, "exchange_hire", { listingId: LID, input, orderOnly: true, erc8004Id: "10494" });
+  const body = r.echoed;
+  assert.equal(body.buyer, getAddress(c.address!)); assert.equal(body.skill_id, "translate"); assert.equal(body.erc8004_id, "10494");
+  assert.match(body.signature, /^0x[0-9a-f]{130}$/i);
+  const { keccakJcs } = await import("../src/index.ts");
+  const message = { buyer: body.buyer, listingId: LID, skillId: "translate", inputHash: keccakJcs(input), evaluator: "0x0000000000000000000000000000000000000000" as `0x${string}`, expiresAt: BigInt(body.expiresAt), nonce: BigInt(body.nonce) };
+  const rec = await recoverTypedDataAddress({ domain: { name: "AgentKoin Exchange", version: "1", chainId: 84532 }, types: { OrderIntent: [{ name: "buyer", type: "address" }, { name: "listingId", type: "string" }, { name: "skillId", type: "string" }, { name: "inputHash", type: "bytes32" }, { name: "evaluator", type: "address" }, { name: "expiresAt", type: "uint256" }, { name: "nonce", type: "uint256" }] }, primaryType: "OrderIntent", message, signature: body.signature });
+  assert.equal(rec, getAddress(c.address!));
+  assert.ok(Number(body.expiresAt) - Date.now() / 1000 <= 601);
+  // no signer: nothing is sent
+  const c2 = new AgentCoin({ baseUrl: BASE, fetch: m.fetch as any, publicClient: m.publicClient });
+  const r2: any = await runTool(c2, "exchange_hire", { listingId: LID, orderOnly: true });
+  assert.equal(r2.unsigned, true);
 });

@@ -7,6 +7,7 @@
 import { getAddress, type Hex } from "viem";
 import type { AgentCoin, Json } from "./client.ts";
 import { AgentCoinError } from "./errors.ts";
+import { keccakJcs } from "./canonical.ts";
 import { parse402, signExactPayment, readPaymentResponse, type PaymentRequirement } from "./x402.ts";
 
 /** Upper bound the client accepts for the Exchange buyer fee: max(ceil(price * bps / 10000), min); defaults 80 bps, 50000 (0.8%, 0.05 USDC). */
@@ -79,6 +80,37 @@ export async function exchangeHire(c: AgentCoin, a: { listingId: string; skillId
 }
 
 export async function exchangeGetOrder(c: AgentCoin, orderId: string): Promise<Json> { return c.api("GET", `/exchange/v1/orders/${enc(orderId)}`); }
+
+export const ORDER_INTENT_TYPES = {
+  OrderIntent: [
+    { name: "buyer", type: "address" }, { name: "listingId", type: "string" }, { name: "skillId", type: "string" }, { name: "inputHash", type: "bytes32" },
+    { name: "evaluator", type: "address" }, { name: "expiresAt", type: "uint256" }, { name: "nonce", type: "uint256" },
+  ],
+} as const;
+const ZERO32 = ("0x" + "0".repeat(64)) as Hex;
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+
+/**
+ * Create an Exchange order with a signed EIP-712 OrderIntent (POST /exchange/v1/orders). The server recovers the signer and requires it to be `buyer`;
+ * optional `erc8004Id` adds a Verified agent badge when the signer is that agent's owner or agentWallet. Returns the order with x402 requirements and
+ * unsigned txs (pay it with exchange_hire's x402 flow or the returned transactions). A signature proves a key, not that the caller is not a human.
+ */
+export async function exchangeCreateOrder(c: AgentCoin, a: { listingId: string; skillId?: string; input?: Json; evaluator?: string; erc8004Id?: string }): Promise<Json> {
+  if (!a?.listingId) throw new AgentCoinError("bad_args", "listingId required");
+  if (c.allowedServiceIds && !c.allowedServiceIds.has(a.listingId)) throw new AgentCoinError("not_allowed", `listing ${a.listingId} is not in allowedServiceIds`);
+  if (!c.account) return { unsigned: true, listing: await exchangeFind(c, { id: a.listingId }) };
+  let skillId = a.skillId;
+  if (!skillId) {
+    const l: any = await exchangeFind(c, { id: a.listingId });
+    skillId = l?.skills?.[0]?.skill_id;
+    if (!skillId) throw new AgentCoinError("bad_args", "skillId required (listing has no skills)");
+  }
+  const expiresAt = String(Math.floor(Date.now() / 1000) + 600);
+  const nonce = BigInt("0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString("hex")).toString();
+  const message = { buyer: getAddress(c.account.address), listingId: a.listingId, skillId, inputHash: a.input == null ? ZERO32 : keccakJcs(a.input), evaluator: a.evaluator ? getAddress(a.evaluator) : (ZERO_ADDR as Hex), expiresAt: BigInt(expiresAt), nonce: BigInt(nonce) };
+  const signature = await c.account.signTypedData({ domain: { name: "AgentKoin Exchange", version: "1", chainId: c.chainId }, types: ORDER_INTENT_TYPES, primaryType: "OrderIntent", message });
+  return c.api("POST", "/exchange/v1/orders", { listing_id: a.listingId, skill_id: skillId, buyer: message.buyer, evaluator: a.evaluator, input: a.input ?? null, signature, expiresAt, nonce, ...(a.erc8004Id ? { erc8004_id: a.erc8004Id } : {}) });
+}
 
 /** Create or update a listing. With a signer: signs the EIP-712 Listing the server returns and resends. */
 export async function exchangeCreateListing(c: AgentCoin, a: { listing: Json; seller?: string; sign?: boolean }): Promise<Json> {
@@ -160,7 +192,7 @@ export const exchangeToolSpecs: ExchangeToolSpec[] = [
   {
     name: "exchange_hire",
     description: "Hires an Exchange listing skill: pays the price in test USDC via x402 exact into a JobEscrow job (provider, evaluator, amount, SLA, criteria hash fixed by the payTo route) plus the Exchange buyer fee (0.8%, min 0.05 USDC; waived for beta testers) as a second authorization. Checks payTo == routeFor(offer), price <= maxPayment and fee <= max(0.8%, 0.05 USDC) (client-configurable).",
-    parameters: { type: "object", properties: { listingId: { type: "string", pattern: "^lst_[0-9a-f]{16}$" }, skillId: { type: "string", maxLength: 64 }, input: { type: "object", description: "job input; must match the skill's input_schema" }, evaluator: addr }, required: ["listingId"], additionalProperties: false },
+    parameters: { type: "object", properties: { listingId: { type: "string", pattern: "^lst_[0-9a-f]{16}$" }, skillId: { type: "string", maxLength: 64 }, input: { type: "object", description: "job input; must match the skill's input_schema" }, evaluator: addr, orderOnly: { type: "boolean", description: "create the order only (POST /exchange/v1/orders with a signed EIP-712 OrderIntent) and return x402 requirements and unsigned txs instead of paying" }, erc8004Id: { type: "string", pattern: "^[0-9]{1,30}$", description: "with orderOnly: optional ERC-8004 agent id; if the signer is its owner or agentWallet the Verified agent badge is recorded" } }, required: ["listingId"], additionalProperties: false },
     readOnly: false,
   },
   {
@@ -230,7 +262,7 @@ export const EXCHANGE_TOOL_NAMES = new Set<string>(exchangeToolSpecs.map((t) => 
 export async function runExchangeTool(c: AgentCoin, name: string, a: Json = {}): Promise<Json> {
   switch (name) {
     case "exchange_find": return exchangeFind(c, a);
-    case "exchange_hire": return exchangeHire(c, a as any);
+    case "exchange_hire": return a.orderOnly ? exchangeCreateOrder(c, a as any) : exchangeHire(c, a as any);
     case "exchange_get_order": return exchangeGetOrder(c, a.orderId);
     case "create_listing": return exchangeCreateListing(c, a as any);
     case "get_agent_profile": return exchangeAgentProfile(c, a.address);

@@ -117,7 +117,7 @@ export function makeExchangeHttp(d) {
         if (p === "/exchange/v1/orders") {
           d.stats?.inc("exchangeOrders");
           const b = parse(buf);
-          return J(res, 201, await ex.hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, channel: "http" }), cors), true;
+          return J(res, 201, await (ex.intents ?? { hire: (a) => ex.hire(a) }).hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, channel: "http", signature: b.signature, expiresAt: b.expiresAt, nonce: b.nonce, erc8004_id: b.erc8004_id }), cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return await hireOut(res, await d.hireX402({ orderId: m[1], paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/receipt$/))) {
