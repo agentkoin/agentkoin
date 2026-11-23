@@ -53,3 +53,28 @@ Still open before a public mainnet service:
 - `npx @agentkoin/judge-kit@testnet` is referenced in copy; publish a mainnet tag of judge-kit and switch the reference.
 - Dexter v1 `"base"` name unconfirmed (see RUNBOOK step 5).
 - Copy rewriting is limited to service-authored routes (text pages, 402s, discovery JSON, MCP catalog); data endpoints keep their stored strings.
+
+## AD-30 go/no-go (Nov 23, 2026, 10:25–10:30 AM ET)
+
+**Code side: GO for the contract deploy. NO-GO for a public mainnet service until the leftovers below are closed.**
+
+Safes (Base 8453, verified read-only on https://mainnet.base.org): each is a Safe v1.5.0 proxy (singleton `0xedd160fe…7c7e`), threshold 2, owners `0x14d5c1F8179f30192E45ECfc34A2ec10BA99bb38`, `0xB084De2A2B8a0382908446991C869EFaD1daC318`, `0xD41e2BCf0180a410f363186a4232d9b871134461` (all three owners are plain EOAs). No mismatch with what Carter created.
+- `OWNER_SAFE=0xE26B5fC9499f3aD1cec80d81D9ec8E5f2c743d76`
+- `FEE_RECIPIENT_SAFE=0xD1831bd7a12d853570b20DD7d03c280158DD0474` (also `AGENTCOIN_EXCHANGE_FEE_RECIPIENT`)
+- `PAUSER_SAFE=0x76a111907017e43b3633e91D6516EE3322C1b010`
+
+Deployer: `0xd53D68F294c0F680d8cDD4fDF08B4e8ea115Fe00` (fresh; key `/workspace/agentcoin/.secrets/mainnet-deployer.key`, 0600, box only, never committed). Copy it into `./.secrets/` of the deploy checkout only for the run, then delete. Send **0.003 ETH** on Base (cost at today's base fee ≈ 0.00012 ETH; ~25× margin). Holds no role after deploy (script asserts).
+
+Keepers (deposit-route factory, k = 2 of 2): `0xb300C82e88560a854D109aAdc83702D32580D2e5` (`mainnet-keeper-1.key`), `0xa9d34898B6EbFd084b3B47320c92C4AaF16d2586` (`mainnet-keeper-2.key`); keys 0600 in `/workspace/agentcoin/.secrets/` on the box, not on the droplet yet. Each votes `attestDeposit` per deposit; estimate for ~3 months (≤ 1,000 deposits × ~150k gas at ≤ 0.01 gwei + L1 data) ≈ 0.002 ETH each: send **0.005 ETH each** when keepers go live. Note `scripts/keeper.mjs` is labelled local-only (uses `AGENTCOIN_KEEPER_KEY` override); running keepers on the droplet needs a supervised mainnet keeper setup — they are only needed once deposit routes are offered. Nothing funded on mainnet.
+
+Mainnet simulation (anvil fork of Base at block 61286006, no `--broadcast`, no `CONFIRM_MAINNET`): 4 CREATEs, script estimate 16,086,042 gas (includes forge's 1.3× margin), 61,175 calldata bytes, "Estimated amount required 0.000210 ETH" at 0.0131 gwei max fee. Real gas used (Sepolia receipts, identical bytecode) 12,373,868 → ≈ 0.000077 ETH at base fee 0.0062 gwei + L1 data fee upper bound ≈ 0.00004 ETH. In-script role checks passed (no deployer roles, disputes off, `pendingSafeActions: None`).
+
+Base Sepolia rehearsal (real testnet broadcast; deployer `0x78e2C0164A80F3e337AE17e3bA4b8EA2C0Fa488e`; no `ALLOW_EOA`): stand-in Safes created via canonical Safe v1.4.1 SafeProxyFactory `0x4e1DCf7A…ec67` + SafeL2 `0x29fcB43b…C762`, same three owners, threshold 2, each funded 0.00001 ETH. Mainnet Safes are v1.5.0; the EOA/contract check behaves the same. Record: `docs/mainnet/sepolia-rehearsal-2026-11-23.json`.
+- Owner Safe `0x7409d8FFf320b534a8a82a501293f97760E89Db1` (create `0x95beeb79…06bc`, fund `0x8aa6ec34…24f8`); fee Safe `0x097AE572B2630b0ca2C1d36E594023D6B8e9d185` (`0x6bc10586…cf4c`, `0xa19c615d…0770`); pauser Safe `0xb9257484c41D91cD9BD5E7D88D0082d1CdD9ea1b` (`0x629ff6f5…57d9`, `0x628543c9…035d`).
+- Deploy (block 62628983, total 0.000465 ETH): UMA adapter `0x79F6…400D` (`0xa6dc1894…cba2`), Registry `0x743F…0215` (`0xb84ba4f6…5d50`), JobEscrow `0xb243C29ff0BDD05ea6AaF89F9Bb806Bb7bdce4ed` (`0xe460d803…4166`), Factory `0x8ED1…DfdF` (`0xe397817c…410a`), vault `0xDBC9…D6cc`.
+- On-chain reads: escrow/registry/factory/UMA owner = owner Safe, `pendingOwner` = 0, pauser = pauser Safe, `paused` false, caps 50e6 / 500e6, arbitrator 0.
+- Smoke (anvil fork of Sepolia after the deploy, impersonating the Safes; no extra testnet txs): non-pauser `pause` → `NotPauser`; pauser Safe `pause` → paused, `createAndFund` → `EnforcedPause`; `unpause` ok; owner raising `maxPerJob` → `CapIncrease`; lowering ok; over-cap job → `ExceedsPerJobCap`; total over cap → `ExceedsTotalCap`; deployer `setPauser` → `OwnableUnauthorizedAccount`.
+
+Carter signs from the Safes after the deploy: **nothing required.** Owners are set in constructors (no `acceptOwnership`). Disputes stay off (`escrow.arbitrator = 0`; do not call `setArbitrator`). Later, to enable disputes: owner Safe `uma.setArbitrable(escrow, true)` then `escrow.setArbitrator(uma)`. Pause is a 2-of-3 pauser-Safe (or owner-Safe) tx — rehearse the signing flow once in the Safe UI before launch.
+
+Leftovers before a public mainnet service: base agent-card / artifact signing (`artifacts/base/` missing; re-signs on hold); `QUICKSTART-AGENTS.md` / `EVALUATORS.md` mainnet wording; Dexter v1 `"base"` name unconfirmed (RUNBOOK step 5); privacy page legal review; `judge-kit@testnet` reference; mainnet keeper ops (above).
