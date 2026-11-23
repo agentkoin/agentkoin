@@ -40,7 +40,7 @@ test("site pages do not claim hiring, human services or real money; fee text fol
     const ff = feeFacts(fees);
     for (const p of Object.keys(SITE_ROUTES)) {
       const t = text(await (await fetch(base + p, { headers: HTML })).text());
-      assert.doesNotMatch(t, /guarantee(d)? (profit|income|return)|passive income|get rich|\bAPY\b|revenue share(?! and)/i, p);
+      assert.doesNotMatch(t, /guarantee(d)? (profit|income|return)|passive income|get rich|\bAPY\b|(?<!no )revenue share(?! and)/i, p);
     }
     const how = text(await (await fetch(base + "/how-it-works", { headers: HTML })).text());
     if (ff.bps > 0) { assert.ok(how.includes(ff.percent), "percent from config"); if (ff.minUsdc) assert.ok(how.includes(ff.minUsdc + " USDC")); }

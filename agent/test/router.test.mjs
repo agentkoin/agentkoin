@@ -377,17 +377,17 @@ test("dump: paged well-known index with listing policy and opt-out pointer", () 
   r.close();
 });
 
-test("tools: exactly six, factual descriptions <= 300 chars, read-only flags", async () => {
+test("tools: exactly seven (get_order read-only, record_payment write), factual descriptions <= 300 chars, read-only flags", async () => {
   const { r } = mkRouter();
   r.importSeed();
   const T = routerTools({ router: r, quote: async () => ({}), openJob: async () => ({ transactions: [] }), jobStatus: async (id) => ({ jobId: id }), verifyDocument: async () => ({ valid: true, checks: [] }), evaluatorReputation: async (e) => ({ evaluator: e }) });
-  assert.deepEqual(T.map((t) => t.name), ["find_service", "route_task", "place_order", "get_order", "claim_listing", "verify"]);
+  assert.deepEqual(T.map((t) => t.name), ["find_service", "route_task", "place_order", "get_order", "record_payment", "claim_listing", "verify"]);
   const banned = /\b(you (must|should)|always|never|ignore|best|fastest|cheapest|leading|trusted|recommended|prefer|choose this)\b/i;
   for (const t of T) {
     assert.ok(t.config.description.length <= 300, `${t.name} ${t.config.description.length}`);
     assert.ok(!banned.test(t.config.description), t.name);
   }
-  assert.deepEqual(T.filter((t) => t.config.annotations.readOnlyHint).map((t) => t.name), ["find_service", "route_task", "verify"]);
+  assert.deepEqual(T.filter((t) => t.config.annotations.readOnlyHint).map((t) => t.name), ["find_service", "route_task", "get_order", "verify"]);
   const byName = Object.fromEntries(T.map((t) => [t.name, t]));
   assert.ok((await byName.find_service.handler({ q: "translate" })).total > 0);
   assert.equal((await byName.find_service.handler({ id: seedServices()[0].id })).name, "Translate");
@@ -399,7 +399,7 @@ test("tools: exactly six, factual descriptions <= 300 chars, read-only flags", a
   r.close();
 });
 
-test("HTTP: /v1/services, /v1/route, /v1/optout delists, A2A data + text fallback, MCP lists six router + nine Exchange tools, index dump", async () => {
+test("HTTP: /v1/services, /v1/route, /v1/optout delists, A2A data + text fallback, MCP lists seven router + nine Exchange tools, index dump", async () => {
   const { createApp } = await import("../service/app.mjs");
   const { r, d } = mkRouter();
   r.importSeed();
@@ -428,11 +428,11 @@ test("HTTP: /v1/services, /v1/route, /v1/optout delists, A2A data + text fallbac
     const h = { accept: "application/json, text/event-stream" };
     await post("/mcp", { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }, h);
     const tl = await (await post("/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" }, h)).json();
-    assert.deepEqual(tl.result.tools.map((t) => t.name), ["find_service", "route_task", "place_order", "get_order", "claim_listing", "verify", "create_listing", "get_agent_profile", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits", "list_evaluators"]);
+    assert.deepEqual(tl.result.tools.map((t) => t.name), ["find_service", "route_task", "place_order", "get_order", "record_payment", "claim_listing", "verify", "create_listing", "get_agent_profile", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits", "list_evaluators"]);
     const call = await (await post("/mcp", { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "route_task", arguments: { task: "search the web" } } }, h)).json();
     assert.equal(call.result.structuredContent.candidates[0].host, "mcp.example");
     const card = await (await fetch(base + "/.well-known/mcp/server-card.json")).json();
-    assert.equal(card.tools.length, 15);
+    assert.equal(card.tools.length, 16);
     const dump = await (await fetch(base + "/.well-known/agentcoin-index.json?limit=5")).json();
     assert.equal(dump.count, 5);
     assert.ok(dump.nextCursor);

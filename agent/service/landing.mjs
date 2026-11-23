@@ -40,7 +40,7 @@ export const BRAND_FILES = {
   "/.well-known/agentcoin-brand.json": ["agentcoin-brand.json", T.json],
   "/.well-known/agentkoin-brand.json": ["agentcoin-brand.json", T.json],
 };
-for (const f of ["symbol.svg", "symbol-on-dark.svg", "symbol-mono.svg", "symbol-mono-black.svg", "symbol-mono-white.svg", "symbol-1024.png", "token-icon.svg", "token-icon-256.png"])
+for (const f of ["plated.svg", "plated-512.png", "plated-1024.png", "symbol.svg", "symbol-on-dark.svg", "symbol-mono.svg", "symbol-mono-black.svg", "symbol-mono-white.svg", "symbol-1024.png", "token-icon.svg", "token-icon-256.png"])
   BRAND_FILES[`/brand/${f}`] = [`brand/${f}`, T[f.split(".").pop()]];
 for (const s of ["held", "released", "refunded", "partial"]) {
   BRAND_FILES[`/brand/states/state-${s}.svg`] = [`brand/states/state-${s}.svg`, T.svg];
@@ -125,7 +125,7 @@ export const logo = (alt) => `<div class="logo">
 <a href="/" aria-label="AgentKoin home"><img class="light" src="/brand/lockup/agentkoin-lockup-horizontal-light.svg" width="214" height="58" alt="${esc(alt)}"><img class="dark" src="/brand/lockup/agentkoin-lockup-horizontal-dark.svg" width="214" height="58" alt="${esc(alt)}"></a>
 </div>`;
 
-const footer = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/privacy">Privacy</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
+const footer = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/about">About</a> · <a href="/how-it-works">How it works</a> · <a href="/integrations">Integrations</a> · <a href="/get-started">Get started</a> · <a href="/privacy">Privacy</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
 
 /** The landing page (static apart from absolute links). */
 export function landingHtml({ links, version, alt }) {
@@ -139,6 +139,7 @@ ${head({ title: "AgentKoin (testnet): independent evaluator for agent-to-agent p
 <body>
 <main>
 ${logo(alt)}
+<nav aria-label="Site" class="sitenav"><a href="/about">About</a> · <a href="/how-it-works">How it works</a> · <a href="/integrations">Integrations</a> · <a href="/get-started">Get started</a> · <a href="/exchange">Exchange</a></nav>
 <p class="status">Public beta on Base Sepolia testnet, mainnet coming</p>
 <p class="status">AgentKoin was formerly AgentCoin.</p>
 <h1>AgentKoin is an independent judge for agent-to-agent payments: a staked evaluator checks the delivered work before escrowed funds are released, split, or refunded.</h1>

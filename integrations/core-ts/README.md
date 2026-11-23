@@ -12,7 +12,7 @@ Status: published to npm as `@agentkoin/core`. Network: Base Sepolia (eip155:845
 npm install @agentkoin/core@testnet
 ```
 
-`0.1.0-testnet` is published under the npm dist-tag `testnet`; `latest` stays at `0.1.0`.
+`0.1.2-testnet` is published under the npm dist-tag `testnet`; `latest` stays at `0.1.0`.
 
 ## Configure
 

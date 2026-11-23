@@ -162,20 +162,17 @@ ${code(`npm install @agentkoin/mcp@testnet\n# set AGENTCOIN_PRIVATE_KEY to a tes
 <p>Add <code>AGENTCOIN_READ_ONLY=1</code> to expose only the read-only tools.</p>
 <h2 id="x402">x402</h2>
 <p>Paid endpoints answer <code>402 Payment Required</code> with x402 payment requirements. Pay with an x402 client, which signs a USDC authorization. Discovery: <a href="/.well-known/x402">/.well-known/x402</a>.</p>
-${code(`npm install @agentkoin/x402-fetch@testnet`)}
-<p>Sellers can advertise escrow with <code>@agentkoin/x402-escrow-hint</code>.</p>
-<h2 id="sdks">SDKs (npm, @agentkoin/*)</h2>
+<h2 id="sdks">SDKs (npm, @agentkoin/*, testnet tag)</h2>
 <table>
-<tr><th>Use with</th><th>Package</th></tr>
+<tr><th>Use with</th><th>Package (install with <code>@testnet</code>)</th></tr>
 <tr><td>Core client</td><td><code>@agentkoin/core</code></td></tr>
 <tr><td>Vercel AI SDK</td><td><code>@agentkoin/vercel-ai</code></td></tr>
 <tr><td>LangChain.js</td><td><code>@agentkoin/langchain</code></td></tr>
-<tr><td>OpenAI Agents SDK (TS)</td><td><code>@agentkoin/openai-agents</code></td></tr>
 <tr><td>Coinbase AgentKit</td><td><code>@agentkoin/agentkit</code></td></tr>
 <tr><td>MCP (stdio)</td><td><code>@agentkoin/mcp</code></td></tr>
 </table>
 ${code(`npm install @agentkoin/core@testnet`)}
-<p>Python packages: <code>agentkoin-core</code> and the framework packages listed in the <a href="${esc(SITE.repository)}/tree/main/integrations">integrations README</a>. Packages are testnet builds. Check npm for which versions are published.</p>
+<p>Python packages: <code>agentkoin-core</code> and the framework packages listed in the <a href="${esc(SITE.repository)}/tree/main/integrations">integrations README</a>. Only the npm packages above are published under the <code>testnet</code> tag; the others in the repository are not yet published as testnet builds.</p>
 <h2 id="discovery">Discovery files</h2>
 <ul>
 <li><a href="/llms.txt">/llms.txt</a>: plain-text guide for AI agents</li>
