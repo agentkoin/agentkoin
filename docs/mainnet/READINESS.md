@@ -43,3 +43,6 @@ Done: 1 pause, 2 caps, 4 scan, 5 script + fork rehearsal, 7 runbook. Open, all C
 
 ## Carter's decisions (Nov 23, 8:43 AM ET) applied
 Item 6 decided: escrow fees 0% (FEE_BPS 0, EVALUATOR_FEE_BPS 0); evaluator minimum stake 10 USDC; UMA disputes off at launch (escrow.arbitrator = 0, adapter deployed but not enabled; no contract change); Exchange fees to the fee Safe (`deploy/mainnet.env.example`). New open item: the service has no `base` mainnet network entry (config refuses mainnets). Remaining Carter items: Safe signers/addresses (3), Sepolia rehearsal with real Safes, audit/paid scan, the deploy.
+
+## Service mainnet entry (Nov 23)
+Branch `mainnet-service` @ `9eb5a4b` adds `AGENTCOIN_NETWORK=base` with a fee-recipient start guard; agent suite identical to baseline on local/testnet. Remaining before a public mainnet service: copy pass (testnet wording), static x402 well-known file, router payment-option filter, Dexter network name; merge of `mainnet-service` and `mainnet-prep`.

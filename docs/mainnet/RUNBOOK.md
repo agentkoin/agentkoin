@@ -10,7 +10,7 @@ UMAArbitratorAdapter (owner = OWNER_SAFE, oracle = UMA OOv3 `0x2aBf1Bd76655de80e
 2. `KEEPERS`: ≥ 2 keeper hot keys (comma-separated), threshold `KEEPER_THRESHOLD` (default 2; the factory refuses k < 2 on 8453). The deployer must not be a keeper (script refuses).
 3. Fresh deployer key in a file (`DEPLOYER_KEY_FILE`, under `./.secrets/` because of `fs_permissions`), funded with **0.002 ETH** on Base (fork cost ≈ 0.000075 ETH; 0.002 covers a >20× gas spike).
 4. Carter's launch decisions (Nov 23, 8:43 AM ET), now the script defaults: `FEE_BPS=0`, `EVALUATOR_FEE_BPS=0` ("Escrow fees 0%, like testnet"), `MIN_STAKE=10e6` (10 USDC), `DISPUTES_ENABLED=false` ("Launch with UMA disputes off"). Still overridable by env. Other defaults: `UMA_LIVENESS` 7200 s, `UMA_TOKEN_FEE` 0.
-5. Service env for mainnet: `deploy/mainnet.env.example` sets `AGENTCOIN_EXCHANGE_FEE_RECIPIENT=<FEE_RECIPIENT_SAFE>` ("Exchange fees go to the new fee Safe"). **Gap:** the service's `AGENTCOIN_NETWORK` switch only knows `local` and `base-sepolia` and refuses mainnets; adding a `base` network entry is a service code change still to do. If the fee-recipient env is unset the service falls back to the operator signer, so it must be set.
+5. Service env for mainnet: `deploy/mainnet.env.example` (`AGENTCOIN_NETWORK=base`, `AGENTCOIN_EXCHANGE_FEE_RECIPIENT=<FEE_RECIPIENT_SAFE>`, "Exchange fees go to the new fee Safe"). Needs the service from branch `mainnet-service` (commit `9eb5a4b`, off master `26c5531`, not merged): chain 8453, Circle USDC EIP-712 domain ("USD Coin", "2"), RPC mainnet.base.org, addresses from `deployments/8453.json` or env, keys from env only, x402 network `eip155:8453`, basescan.org links, `testnet`/`realValue` flags false/true only on base. The service **refuses to start** on base if the fee recipient is unset, malformed or equal to the operator signer (no fallback). Not yet covered on base: human-readable copy that still says "Base Sepolia testnet" (llms.txt, OpenAPI titles, MCP titles, notary description), the static `well-known-x402.json`, the router's Sepolia-only payment-option filter (`router/parse.mjs`), the Dexter facilitator network name, and testnet faucet links; these need a copy/behaviour pass before a public mainnet service.
 
 ## Commands
 ```bash
@@ -55,3 +55,7 @@ At Base gas price 0.006 gwei (`cast gas-price`, mainnet.base.org) the L2 cost is
 
 ## Fork re-run with launch defaults (Nov 23, 8:45 AM ET)
 Deploy 12,372,248 gas (≈ 0.000075 ETH ≈ $0.13 at 0.006 gwei). escrow.arbitrator = 0, uma.isArbitrable(escrow) = false, feeBps 0 / evaluatorFeeBps 0, minStake 10 USDC. Evaluator staked 10 USDC (active); 10 USDC job funded (351,645 gas), submitted (68,151), verdict Complete (65,649); client `challenge()` reverted `NoArbitrator`; finalize after 48 h (82,961): provider +10.000000 USDC (100%), fee Safe +0, totalLocked 0, escrow balance 0; second job funded and cancelled: client refunded 5 USDC (74,258).
+
+## Service start on mainnet (after the contract deploy)
+1. Copy `deploy/mainnet.env.example`, fill `AGENTCOIN_EXCHANGE_FEE_RECIPIENT` with the fee Safe, keys from the secret store, `deployments/8453.json` from the deploy.
+2. Start; it must fail fast if the fee recipient is missing or equals the operator. Check `GET /` reports `chainId 8453`, `testnet: false`, `realValue: true`, and explorer links point to basescan.org.
