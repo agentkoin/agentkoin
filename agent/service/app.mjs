@@ -432,6 +432,9 @@ export function createApp(opts = {}) {
       internalAddresses: () => [...internalAddrs(), referenceEvaluator()],
       referenceEvaluator: referenceEvaluator(),
       tokenEip712: TOKEN_EIP712,
+      // Exchange buyer fee terms (defaults 80 bps / 50000 = 0.8%, min 0.05 USDC): AGENTCOIN_EXCHANGE_FEE_BPS, AGENTCOIN_EXCHANGE_FEE_MIN
+      feeBps: opts.exchangeFeeBps ?? (/^[0-9]{1,4}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_BPS ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_BPS : undefined),
+      feeMin: opts.exchangeFeeMin ?? (/^[0-9]{1,12}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_MIN ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_MIN : undefined),
       // Exchange buyer fee recipient (off-chain fee leg): AGENTCOIN_EXCHANGE_FEE_RECIPIENT, else the operator signer address
       feeRecipient: opts.exchangeFeeRecipient ?? (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT : wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null),
       chain: {

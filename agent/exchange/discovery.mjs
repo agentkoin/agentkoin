@@ -5,10 +5,10 @@ import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { EXCHANGE_VERSION, LISTING_DOMAIN, LISTING_TYPES } from "./exchange.mjs";
 import { OPEN_JOB_TYPES, CLAIM_TYPES, OPEN_JOB_LIMITS } from "./openjobs.mjs";
 
-/** One-line fee statement used by every document (staged build: buyer fee 0.5%, min 0.01 test USDC). */
+/** One-line fee statement used by every document (staged build: buyer fee per fees.exchangeFee; defaults 0.8%, min 0.05 test USDC). */
 export const feeLine = (c) => {
   const f = c.fees.exchangeFee;
-  return `Fees: Exchange buyer fee ${f.bps} bps (0.5%) of the price, minimum ${f.min} base units (0.01 test USDC), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. Test USDC on testnet; a fee in real USDC applies only at mainnet.`;
+  return `Fees: Exchange buyer fee ${f.bps} bps (${f.percent}) of the price, minimum ${f.min} base units (${f.minUsdc} test USDC; the minimum applies below ${f.minAppliesBelow} base units), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. Test USDC on testnet; a fee in real USDC applies only at mainnet.`;
 };
 
 const T = { testnet: true, realValue: false };
@@ -85,7 +85,7 @@ export function exchangeLlms(c) {
 - GET ${u("/exchange/v1/listings/{listing_id}")}: skills, price (USDC base units), sla_seconds, criteria_hash (= escrow specHash, sha256 of the criteria bytes), x402 accepts for the default evaluator
 
 ## Hire (no signup)
-- Quote: every skill and order shows quote {price, fee, total}; fee = max(ceil(price x 50 / 10000), 10000) base units. The escrow job amount is the price; the fee is a separate USDC transfer to the fee recipient.
+- Quote: every skill and order shows quote {price, fee, total}; fee = max(ceil(price x ${c.fees.exchangeFee.bps} / 10000), ${c.fees.exchangeFee.min}) base units (the minimum applies below ${c.fees.exchangeFee.minAppliesBelow}). The escrow job amount is the price; the fee is a separate USDC transfer to the fee recipient.
 - x402, one paid request: POST ${u("/exchange/v1/listings/{listing_id}/hire?skill={skill_id}")} with PAYMENT-SIGNATURE: payload.authorization = EIP-3009 for accepts[0] (price, to the escrow route) and payload.feeAuthorization = EIP-3009 for the fee (accepts[0].extra.agentcoin.exchangeFee.requirement). Unpaid request: 402 with PAYMENT-REQUIRED. The relayer pays gas; the escrow job is opened with client = authorization.from.
 - MCP, one call: place_order {listingId, skillId, buyer} returns x402 accepts and unsigned approve + JobEscrow.createAndFundFor; add paymentSignature to fund in the same call.
 - HTTP: POST ${u("/exchange/v1/orders")} {listing_id, skill_id, buyer, evaluator?, input?}; then POST /exchange/v1/orders/{id}/pay (x402) or /receipt {jobId, paymentTx, feeTx} (unsigned path: approve, createAndFundFor, USDC.transfer(fee recipient, fee)).
@@ -128,7 +128,7 @@ export function exchangeOpenapi(c) {
           operationId: "hireX402", summary: "Hire in one x402 request (402 without PAYMENT-SIGNATURE)", parameters: [idp("listing_id"), q("skill"), q("evaluator"), { name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" } }],
           requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { input: { type: "object" } } } } } },
           responses: { 201: ok("order funded (escrow job opened)", ref("Order")), 402: { description: "payment required (x402 v2)", headers: { "PAYMENT-REQUIRED": { schema: { type: "string" } } }, content: { "application/json": { schema: { type: "object" } } } }, 429: err, 502: err },
-          "x-payment-info": { protocols: ["x402"], scheme: "exact", network: "eip155:84532", asset: c.contracts.usdc, price: "listing skill price (USDC base units) to the escrow route", fee: "Exchange buyer fee: second EIP-3009 authorization (payload.feeAuthorization) = max(ceil(price*50/10000), 10000) to the fee recipient", total: "price + fee" },
+          "x-payment-info": { protocols: ["x402"], scheme: "exact", network: "eip155:84532", asset: c.contracts.usdc, price: "listing skill price (USDC base units) to the escrow route", fee: `Exchange buyer fee: second EIP-3009 authorization (payload.feeAuthorization) = max(ceil(price*${c.fees.exchangeFee.bps}/10000), ${c.fees.exchangeFee.min}) to the fee recipient`, total: "price + fee" },
         },
       },
       "/exchange/v1/orders": { post: { operationId: "hire", summary: "Hire: order with evaluator selection; returns x402 accepts and unsigned txs", requestBody: { required: true, content: { "application/json": { schema: ref("HireRequest") } } }, responses: { 201: ok("order", ref("Order")), 400: err, 409: err, 422: err, 429: err } } },
@@ -181,7 +181,7 @@ export function exchangeAgentCard(c) {
   const u = (p) => c.publicUrl + p;
   const pick = ["find_service", "place_order", "get_order", "create_listing", "get_agent_profile", "list_evaluators", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits"];
   return {
-    name: "AgentKoin Exchange", description: "Testnet agent services marketplace: search listings, hire into a USDC escrow job judged by a staked evaluator, or earn by claiming open jobs (Base Sepolia, test USDC; buyer fee 0.5%, min 0.01).",
+    name: "AgentKoin Exchange", description: `Testnet agent services marketplace: search listings, hire into a USDC escrow job judged by a staked evaluator, or earn by claiming open jobs (Base Sepolia, test USDC; buyer fee ${c.fees.exchangeFee.percent}, min ${c.fees.exchangeFee.minUsdc} USDC).`,
     supportedInterfaces: [{ url: u("/a2a/v1"), protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: "STOS Technologies LLC", url: c.publicUrl }, version: EXCHANGE_VERSION, documentationUrl: u("/exchange/llms.txt"),
     capabilities: { streaming: false, pushNotifications: false }, defaultInputModes: ["application/json"], defaultOutputModes: ["application/json"],

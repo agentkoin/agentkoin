@@ -18,21 +18,24 @@ export const PAUSE_TYPES = { ListingStatus: [{ name: "seller", type: "address" }
 export const UNTRUSTED_FIELDS = ["title", "description", "labels", "skills[].name", "skills[].description", "skills[].sellerCriteria", "display_name"];
 export const PROTOCOLS = ["x402", "mcp", "a2a", "http"];
 /**
- * Exchange marketplace fee (Carter, 2026-11-22, card t309s1646): buyer pays 0.5% of the job price on top, minimum 0.01 USDC,
+ * Exchange marketplace fee (Carter, 2026-11-22: card t309s1646, revised 9:29 PM ET to 0.8% / 0.05 USDC min): buyer pays
+ * feeBps of the job price on top (default 80 = 0.8%), minimum feeMin (default 50000 = 0.05 USDC),
  * no cap; the seller receives 100% of the price (the escrow job amount). Off-chain: a separate USDC transfer to the fee
  * recipient (no contract change). Applies only to Exchange hires (listing hires and open-jobs board jobs).
  */
-export const EXCHANGE_FEE_BPS = 50n;
-export const EXCHANGE_FEE_MIN = 10_000n; // 0.01 USDC (6 decimals)
-/** fee(price) = max(ceil(price * 50 / 10000), 10000) in USDC base units. */
-export function exchangeFee(price) {
+export const EXCHANGE_FEE_BPS = 80n; // default; Exchange option feeBps / env AGENTCOIN_EXCHANGE_FEE_BPS
+export const EXCHANGE_FEE_MIN = 50_000n; // 0.05 USDC (6 decimals); option feeMin / env AGENTCOIN_EXCHANGE_FEE_MIN
+/** fee(price) = max(ceil(price * bps / 10000), min) in USDC base units (defaults: 80 bps, 50000). */
+export function exchangeFee(price, bps = EXCHANGE_FEE_BPS, min = EXCHANGE_FEE_MIN) {
   const p = BigInt(price);
   if (p <= 0n) throw new Error("price must be positive");
-  const pct = (p * EXCHANGE_FEE_BPS + 9_999n) / 10_000n;
-  return pct > EXCHANGE_FEE_MIN ? pct : EXCHANGE_FEE_MIN;
+  const pct = (p * BigInt(bps) + 9_999n) / 10_000n;
+  return pct > BigInt(min) ? pct : BigInt(min);
 }
-export const feeQuote = (price) => {
-  const fee = exchangeFee(price);
+/** Human-readable fee terms, e.g. "0.8%, min 0.05 USDC". */
+export const feeTerms = (bps = EXCHANGE_FEE_BPS, min = EXCHANGE_FEE_MIN) => `${Number(bps) / 100}%, min ${Number(min) / 1e6} USDC`;
+export const feeQuote = (price, bps = EXCHANGE_FEE_BPS, min = EXCHANGE_FEE_MIN) => {
+  const fee = exchangeFee(price, bps, min);
   return { price: String(price), fee: String(fee), total: String(BigInt(price) + fee), unit: "USDC base units (6 decimals)" };
 };
 export const PROBE_OK = "HTTP status 200-299, 401, 402, 403 or 405 from GET <endpoint> within 8 s (https, public address, no redirects followed)";
@@ -147,6 +150,8 @@ export class Exchange {
     this.now = o.now ?? Date.now;
     this.publicUrl = String(o.publicUrl ?? "").replace(/\/$/, "");
     this.limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
+    this.feeBps = BigInt(o.feeBps ?? EXCHANGE_FEE_BPS);
+    this.feeMin = BigInt(o.feeMin ?? EXCHANGE_FEE_MIN);
     this.chainId = Number(o.chainId ?? CHAIN_ID);
     this.network = `eip155:${this.chainId}`;
     this.domain = { ...LISTING_DOMAIN, chainId: this.chainId };
@@ -399,7 +404,7 @@ export class Exchange {
     const tr = rec ?? this.trackRecord(r.seller, { asSeller: true });
     return {
       listing_id: r.id, seller: r.seller, title: d.title, status: r.status, origin: r.origin, protocols: d.protocols, endpoint: d.endpoint,
-      skills: d.skills.map((s) => ({ skill_id: s.skill_id, name: s.name, price: s.price, fee: String(exchangeFee(s.price)), total: String(BigInt(s.price) + exchangeFee(s.price)), sla_seconds: s.sla_seconds, criteria_hash: s.criteria_hash })),
+      skills: d.skills.map((s) => ({ skill_id: s.skill_id, name: s.name, price: s.price, fee: String(this.fee(s.price)), total: String(BigInt(s.price) + this.fee(s.price)), sla_seconds: s.sla_seconds, criteria_hash: s.criteria_hash })),
       min_price: d.skills.map((s) => BigInt(s.price)).reduce((a, b) => (b < a ? b : a)).toString(),
       score: tr.score, jobs_settled: tr.jobs_settled, badges: tr.badges, url: this.url(`/exchange/v1/listings/${r.id}`),
     };
@@ -480,7 +485,7 @@ export class Exchange {
       skills.push({
         ...s,
         priceUnit: "USDC base units (6 decimals)",
-        quote: feeQuote(s.price),
+        quote: feeQuote(s.price, this.feeBps, this.feeMin),
         hire: {
           mcp: { tool: "place_order", arguments: { listingId: r.id, skillId: s.skill_id, buyer: "<buyer address>", input: s.input_schema ? "<JSON matching input_schema>" : "<optional JSON>" } },
           http: { method: "POST", url: this.url("/exchange/v1/orders"), body: { listing_id: r.id, skill_id: s.skill_id, buyer: "<buyer address>", evaluator: "<optional evaluator address>", input: "<optional JSON>" } },
@@ -504,7 +509,7 @@ export class Exchange {
   }
   /** Quote for a price: list fee, then the beta waiver (opted-in buyer, window active), then fee credits (capped at the fee). */
   quote(price, buyer = null) {
-    const list = this.feeRecipient ? exchangeFee(price) : 0n;
+    const list = this.feeRecipient ? this.fee(price) : 0n;
     const adj = this.beta && list > 0n ? this.beta.apply(list, buyer) : { waived: false, waiverReason: null, creditAvailable: "0", creditApplied: "0", fee: list };
     return {
       price: String(price), list_fee: String(list), fee: String(adj.fee), total: String(BigInt(price) + adj.fee), unit: "USDC base units (6 decimals)",
@@ -514,12 +519,15 @@ export class Exchange {
       seller_receives: String(price),
     };
   }
+  fee(price) {
+    return exchangeFee(price, this.feeBps, this.feeMin);
+  }
   fees() {
     return {
-      protocolFeeBps: 0, evaluatorFeeBps: 0, exchangeFeeBps: Number(EXCHANGE_FEE_BPS),
+      protocolFeeBps: 0, evaluatorFeeBps: 0, exchangeFeeBps: Number(this.feeBps),
       exchangeFee: {
-        bps: Number(EXCHANGE_FEE_BPS), min: String(EXCHANGE_FEE_MIN), cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
-        rule: "fee = max(ceil(price * 50 / 10000), 10000); total charged to the buyer = price + fee; the escrow job amount (paid to the seller on a complete verdict) = price",
+        bps: Number(this.feeBps), percent: `${Number(this.feeBps) / 100}%`, min: String(this.feeMin), minUsdc: String(Number(this.feeMin) / 1e6), minAppliesBelow: this.feeBps > 0n ? String((this.feeMin * 10_000n) / this.feeBps) : null, cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
+        rule: `fee = max(ceil(price * ${this.feeBps} / 10000), ${this.feeMin}); total charged to the buyer = price + fee; the escrow job amount (paid to the seller on a complete verdict) = price`,
         recipient: this.feeRecipient, value: "test USDC on Base Sepolia (testnet); no real value",
         appliesTo: ["Exchange listing hires", "Exchange open-jobs board jobs"], notAppliedTo: ["JobEscrow protocol fee (feeBps 0)", "evaluator judging (evaluatorFeeBps 0)", "direct escrow jobs outside the Exchange (/v1/notarize, /v1/quote, createJob)"],
         settlement: "x402: a second EIP-3009 authorization (payload.feeAuthorization) to the fee recipient, submitted by the relayer after the escrow settle; unsigned path: USDC.transfer(recipient, fee) tx reported as feeTx in the receipt",
@@ -579,7 +587,7 @@ export class Exchange {
     if (!this.feeRecipient) return null;
     const fee = BigInt(this.quote(price, buyer).fee);
     if (fee === 0n) return null;
-    return { scheme: "exact", network: this.network, amount: String(fee), asset: this.o.chain.usdc, payTo: this.feeRecipient, maxTimeoutSeconds: 300, extra: { name: this.o.tokenEip712?.name ?? "USDC", version: this.o.tokenEip712?.version ?? "2", assetTransferMethod: "eip3009", purpose: "AgentKoin Exchange buyer fee (0.5%, min 0.01 USDC); sign as payload.feeAuthorization next to payload.authorization" } };
+    return { scheme: "exact", network: this.network, amount: String(fee), asset: this.o.chain.usdc, payTo: this.feeRecipient, maxTimeoutSeconds: 300, extra: { name: this.o.tokenEip712?.name ?? "USDC", version: this.o.tokenEip712?.version ?? "2", assetTransferMethod: "eip3009", purpose: `AgentKoin Exchange buyer fee (${feeTerms(this.feeBps, this.feeMin)}); sign as payload.feeAuthorization next to payload.authorization` } };
   }
   async requirementsFor(o, exchangeMeta) {
     const payTo = await this.routeFor(o);
@@ -741,7 +749,7 @@ export class Exchange {
   feeTxs(buyer, price) {
     const fee = BigInt(this.quote(price, buyer).fee);
     if (!this.feeRecipient || fee === 0n) return [];
-    return [{ step: 3, label: "USDC.transfer(feeRecipient, fee) (Exchange buyer fee, 0.5%, min 0.01 USDC)", chainId: this.chainId, from: buyer, to: this.o.chain.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [this.feeRecipient, fee] }), value: "0" }];
+    return [{ step: 3, label: `USDC.transfer(feeRecipient, fee) (Exchange buyer fee, ${feeTerms(this.feeBps, this.feeMin)})`, chainId: this.chainId, from: buyer, to: this.o.chain.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [this.feeRecipient, fee] }), value: "0" }];
   }
   setTx(id, k, hash) {
     const o = this._order(id);

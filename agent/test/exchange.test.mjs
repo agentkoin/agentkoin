@@ -303,9 +303,9 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     // HTTP hire returns unsigned txs
     const b = buyer1.address;
     const ord = await (await post("/exchange/v1/orders", { listing_id: id, skill_id: "notarize", buyer: b, input: { digest: "0x" + "22".repeat(32) } })).json();
-    // approve + createAndFundFor + Exchange buyer fee transfer (0.5%, min 0.01 USDC) to the fee recipient
+    // approve + createAndFundFor + Exchange buyer fee transfer (0.8%, min 0.05 USDC) to the fee recipient
     assert.equal(ord.payment.transactions.length, 3);
-    assert.deepEqual([ord.quote.price, ord.quote.fee, ord.quote.total], ["10000", "10000", "20000"]);
+    assert.deepEqual([ord.quote.price, ord.quote.fee, ord.quote.total], ["10000", "50000", "60000"]);
     assert.equal((await post("/exchange/v1/orders", { listing_id: id, buyer: "nope" })).status, 400);
     assert.equal((await fetch(base + `/exchange/v1/orders/${ord.order_id}`)).status, 200);
     // signed listing over HTTP

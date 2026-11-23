@@ -17,7 +17,7 @@ export const BETA_DEFAULTS = {
   maxCreditBalance: 1_000_000n, // 1 test USDC: balance cap (grants above it are recorded as capped, 0)
 };
 export const BETA_TERMS = {
-  waiver: "opted-in buyers pay 0% Exchange buyer fee (instead of 0.5%, min 0.01) while the beta window is active",
+  waiver: "opted-in buyers pay 0% Exchange buyer fee (instead of the listed fee) while the beta window is active",
   credits: "a fixed fee credit per completed, evaluator-judged Exchange job, to each opted-in buyer and seller of that job; credits only reduce future Exchange buyer fees",
   restrictions: ["not cash", "not withdrawable", "not transferable", "no revenue share", "no payout of fee revenue", "test USDC on testnet"],
 };

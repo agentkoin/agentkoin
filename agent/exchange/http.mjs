@@ -1,6 +1,6 @@
 // HTTP surface of the AgentKoin Exchange: /exchange/v1/*, /.well-known/agentcoin-exchange.json, /exchange (page) and the
 // discovery documents (llms.txt, openapi.json, A2A card, MCP registry entry, x402 discovery), the open-jobs board and the
-// earn guide. Buyer fee 0.5% (min 0.01 test USDC) on Exchange hires; testnet only.
+// earn guide. Buyer fee 0.8% (min 0.05 test USDC; configurable) on Exchange hires; testnet only.
 
 import { ExchangeError, EXCHANGE_VERSION, UNTRUSTED_FIELDS, PROBE_OK, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 import { earnGuide } from "./earn.mjs";

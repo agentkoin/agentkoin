@@ -2,7 +2,7 @@
 // (EIP-712 OpenJob signature); an agent claims it (EIP-712 Claim signature, exclusive for claimTtl); the buyer funds the
 // existing JobEscrow (x402 or unsigned txs) with provider = claimer; delivery, verdict and payout follow the normal
 // Exchange order flow (ex_orders row with listing_id = the open job id). No contract changes. Plus the earn view
-// (find_earning_opportunities). Buyer fee: see exchangeFee in exchange.mjs (0.5%, min 0.01 USDC, buyer pays).
+// (find_earning_opportunities). Buyer fee: see exchangeFee in exchange.mjs (default 0.8%, min 0.05 USDC, buyer pays).
 
 import { randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
@@ -335,7 +335,7 @@ export class OpenJobs {
       ...(under.length ? {} : { underserved_note: "no category currently has more demand than supply in the data" }),
       evaluator_openings: evaluator,
       sell: { mcp: { tool: "create_listing" }, guide: this.ex.url("/exchange/earn.md") },
-      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(EXCHANGE_FEE_BPS), min: String(EXCHANGE_FEE_MIN), cap: null }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
+      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), min: String(this.ex.feeMin), cap: null }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
       guide: this.ex.url("/exchange/earn.md"),
       contracts: this.ex.contracts(), generatedAt: iso(this.now()), testnet: true, realValue: false,
     };

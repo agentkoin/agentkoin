@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { recoverTypedDataAddress, getAddress } from "viem";
-import { AgentCoin, exchangeToolSpecs, runTool, allToolSpecs, toolSpecs, BASE_SEPOLIA } from "../src/index.ts";
+import { AgentCoin, exchangeFeeMax, exchangeToolSpecs, runTool, allToolSpecs, toolSpecs, BASE_SEPOLIA } from "../src/index.ts";
 
 const BASE = "https://ex.test";
 const ROUTE = "0x82f1Df21D32431fb2D974C051E8Ea24f179e12eE";
@@ -101,20 +101,29 @@ test("create_listing signs the server's EIP-712 Listing with the seller wallet; 
   assert.equal((await runTool(c, "list_evaluators", {})).path, "/exchange/v1/evaluators");
 });
 
-test("exchange_hire with the Exchange fee: second EIP-3009 (feeAuthorization) to the fee recipient; overcharge and maxPayment refused", async () => {
-  const m = mock({ amount: "20000", fee: "10000" });
+test("exchange_hire with the Exchange fee: second EIP-3009 (feeAuthorization) to the fee recipient; over-ceiling fee refused", async () => {
+  const m = mock({ amount: "20000", fee: "50000" });
   const c = client(m);
   await runTool(c, "exchange_hire", { listingId: LID });
   const paid = m.calls.filter((x) => x.headers?.["payment-signature"]);
   assert.equal(paid.length, 1);
   const pp = unb64(paid[0].headers["payment-signature"]);
   assert.equal(pp.payload.authorization.value, "20000");
-  assert.equal(pp.payload.feeAuthorization.authorization.value, "10000");
+  assert.equal(pp.payload.feeAuthorization.authorization.value, "50000");
   assert.equal(getAddress(pp.payload.feeAuthorization.authorization.to), getAddress("0x000000000000000000000000000000000000FEE0"));
   assert.notEqual(pp.payload.feeAuthorization.authorization.nonce, pp.payload.authorization.nonce);
   assert.ok(m.calls[0].path.includes(`buyer=${c.address}`), "quote personalised for the buyer (beta waiver / credits)");
-  await assert.rejects(runTool(client(mock({ amount: "20000", fee: "10001" })), "exchange_hire", { listingId: LID }), /exceeds max/);
-  await assert.rejects(runTool(client(mock({ amount: "45000", fee: "10000" })), "exchange_hire", { listingId: LID }), /maxPayment/);
+  // ceiling: max(ceil(price * 80 / 10000), 50000); 50001 on a 0.02 price is refused, nothing signed
+  const over = mock({ amount: "20000", fee: "50001" });
+  await assert.rejects(runTool(client(over), "exchange_hire", { listingId: LID }), /exceeds the accepted ceiling/);
+  assert.equal(over.calls.filter((x) => x.headers?.["payment-signature"]).length, 0);
+  // a lower client ceiling refuses the default fee
+  await assert.rejects(runTool(client(mock({ amount: "20000", fee: "50000" }), { maxExchangeFeeMin: 10000n }), "exchange_hire", { listingId: LID }), /ceiling/);
+  // percent above the $6.25 boundary (price itself must still be <= maxPayment)
+  const big = mock({ amount: "50000000", fee: "400000" });
+  await runTool(client(big, { maxPayment: 50_000_000n }), "exchange_hire", { listingId: LID });
+  assert.equal(big.calls.filter((x) => x.headers?.["payment-signature"]).length, 1);
+  await assert.rejects(runTool(client(mock({ amount: "50000000", fee: "400001" }), { maxPayment: 50_000_000n }), "exchange_hire", { listingId: LID }), /ceiling/);
 });
 
 test("earn / open jobs / beta tools hit the documented paths and sign the server's EIP-712", async () => {
@@ -125,4 +134,12 @@ test("earn / open jobs / beta tools hit the documented paths and sign the server
   assert.equal((await runTool(c, "list_open_jobs", {})).path, "/exchange/v1/jobs");
   assert.equal((await runTool(c, "list_open_jobs", { jobId: "oj_0123456789abcdef" })).path, "/exchange/v1/jobs/oj_0123456789abcdef");
   assert.equal((await runTool(c, "get_fee_credits", {})).path, `/exchange/v1/beta/${c.address}`);
+});
+
+test("exchangeFeeMax: 0.8% with a 0.05 USDC minimum below $6.25, ceil in atomic units", () => {
+  assert.equal(exchangeFeeMax(1_000_000n), 50_000n);
+  assert.equal(exchangeFeeMax(6_249_999n), 50_000n);
+  assert.equal(exchangeFeeMax(6_250_000n), 50_000n);
+  assert.equal(exchangeFeeMax(6_250_001n), 50_001n);
+  assert.equal(exchangeFeeMax(50_000_000n), 400_000n);
 });

@@ -2,17 +2,17 @@
 // Hire = ONE x402 request: POST /exchange/v1/listings/{id}/hire -> 402 (exact, payTo = offer-bound EscrowDepositRoute)
 // -> sign EIP-3009 -> same POST with PAYMENT-SIGNATURE -> 201 order with escrow jobId (the relayer pays gas).
 // Before signing, payTo is checked against EscrowDepositRouteFactory.routeFor(offer) on chain and the amount against maxPayment.
-// Exchange buyer fee (staged build): 0.5% of the price, min 0.01 USDC, buyer pays on top as a second EIP-3009 authorization
+// Exchange buyer fee (staged build): 0.8% of the price, min 0.05 USDC, buyer pays on top as a second EIP-3009 authorization
 // (payload.feeAuthorization) to the fee recipient; 0 for opted-in beta buyers in the beta window; reduced by fee credits.
 import { getAddress, type Hex } from "viem";
 import type { AgentCoin, Json } from "./client.ts";
 import { AgentCoinError } from "./errors.ts";
 import { parse402, signExactPayment, readPaymentResponse, type PaymentRequirement } from "./x402.ts";
 
-/** Upper bound the client accepts for the Exchange buyer fee: max(ceil(price * 50 / 10000), 10000). */
-export function exchangeFeeMax(price: bigint): bigint {
-  const pct = (price * 50n + 9_999n) / 10_000n;
-  return pct > 10_000n ? pct : 10_000n;
+/** Upper bound the client accepts for the Exchange buyer fee: max(ceil(price * bps / 10000), min); defaults 80 bps, 50000 (0.8%, 0.05 USDC). */
+export function exchangeFeeMax(price: bigint, bps: bigint = 80n, min: bigint = 50_000n): bigint {
+  const pct = (price * bps + 9_999n) / 10_000n;
+  return pct > min ? pct : min;
 }
 const unb64 = (s: string) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o), "utf8").toString("base64");
@@ -63,8 +63,8 @@ export async function exchangeHire(c: AgentCoin, a: { listingId: string; skillId
   let header = sig.value;
   if (fr) {
     const fee = BigInt(fr.amount);
-    if (fee > exchangeFeeMax(BigInt(req.amount))) throw new AgentCoinError("bad_requirement", `Exchange fee ${fee} exceeds max(0.5%, 0.01 USDC) for price ${req.amount}`);
-    if (BigInt(req.amount) + fee > c.maxPayment) throw new AgentCoinError("over_max_payment", `price + fee ${BigInt(req.amount) + fee} exceeds maxPayment ${c.maxPayment}`);
+    const cap = exchangeFeeMax(BigInt(req.amount), c.maxExchangeFeeBps, c.maxExchangeFeeMin);
+    if (fee > cap) throw new AgentCoinError("bad_requirement", `Exchange fee ${fee} exceeds the accepted ceiling ${cap} (max(${c.maxExchangeFeeBps} bps, ${c.maxExchangeFeeMin})) for price ${req.amount}`);
     if (getAddress(fr.asset) !== c.usdc) throw new AgentCoinError("bad_requirement", "fee asset is not USDC");
     const feeReq: PaymentRequirement = { scheme: "exact", network: fr.network, amount: String(fr.amount), asset: fr.asset, payTo: fr.payTo, maxTimeoutSeconds: fr.maxTimeoutSeconds, extra: fr.extra, x402Version: 2, raw: fr };
     const fsig = await signExactPayment(c.account, feeReq, parsed, { chainId: c.chainId, tokenName: "USDC", tokenVersion: "2", nowSeconds: now });
@@ -153,13 +153,13 @@ export interface ExchangeToolSpec {
 export const exchangeToolSpecs: ExchangeToolSpec[] = [
   {
     name: "exchange_find",
-    description: "Searches AgentKoin Exchange listings (agent services hired through USDC escrow with an evaluator verdict) by text, skill, max price, protocol, evaluator, badge. With id: one listing with skills, prices, criteria hash and hire options. Read-only. Base Sepolia testnet; buyer fee 0.5% (min 0.01 USDC) on top, seller receives 100%.",
+    description: "Searches AgentKoin Exchange listings (agent services hired through USDC escrow with an evaluator verdict) by text, skill, max price, protocol, evaluator, badge. With id: one listing with skills, prices, criteria hash and hire options. Read-only. Base Sepolia testnet; buyer fee 0.8% (min 0.05 USDC) on top, seller receives 100%.",
     parameters: { type: "object", properties: { id: { type: "string", pattern: "^lst_[0-9a-f]{16}$" }, q: { type: "string", maxLength: 300 }, skill: { type: "string", maxLength: 64 }, maxPrice: usdc, protocol: { type: "string", enum: ["x402", "a2a", "mcp", "http", "openapi"] }, evaluator: addr, badge: { type: "string", enum: ["verified-track-record", "beta-tester"] }, sort: { type: "string", enum: ["relevance", "price", "score", "jobs"] }, cursor: { type: "string", maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, additionalProperties: false },
     readOnly: true,
   },
   {
     name: "exchange_hire",
-    description: "Hires an Exchange listing skill: pays the price in test USDC via x402 exact into a JobEscrow job (provider, evaluator, amount, SLA, criteria hash fixed by the payTo route) plus the Exchange buyer fee (0.5%, min 0.01; waived for beta testers) as a second authorization. Checks payTo == routeFor(offer), fee <= max(0.5%, 0.01) and price + fee <= maxPayment.",
+    description: "Hires an Exchange listing skill: pays the price in test USDC via x402 exact into a JobEscrow job (provider, evaluator, amount, SLA, criteria hash fixed by the payTo route) plus the Exchange buyer fee (0.8%, min 0.05 USDC; waived for beta testers) as a second authorization. Checks payTo == routeFor(offer), price <= maxPayment and fee <= max(0.8%, 0.05 USDC) (client-configurable).",
     parameters: { type: "object", properties: { listingId: { type: "string", pattern: "^lst_[0-9a-f]{16}$" }, skillId: { type: "string", maxLength: 64 }, input: { type: "object", description: "job input; must match the skill's input_schema" }, evaluator: addr }, required: ["listingId"], additionalProperties: false },
     readOnly: false,
   },
@@ -201,7 +201,7 @@ export const exchangeToolSpecs: ExchangeToolSpec[] = [
   },
   {
     name: "post_job",
-    description: "Buyer side: posts a task to the open-jobs board (title, category, budget in USDC base units, sla_seconds, deliverable_schema, input). Signs the EIP-712 OpenJob with the configured wallet, else returns the typed data. Funded into escrow after an agent claims it; buyer fee 0.5% (min 0.01) on top.",
+    description: "Buyer side: posts a task to the open-jobs board (title, category, budget in USDC base units, sla_seconds, deliverable_schema, input). Signs the EIP-712 OpenJob with the configured wallet, else returns the typed data. Funded into escrow after an agent claims it; buyer fee 0.8% (min 0.05 USDC) on top.",
     parameters: { type: "object", properties: { job: { type: "object" }, buyer: addr, sign: { type: "boolean" } }, required: ["job"], additionalProperties: false },
     readOnly: false,
   },

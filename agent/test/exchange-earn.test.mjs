@@ -10,7 +10,7 @@ import { Exchange, ExchangeError, exchangeFee, feeQuote, sha256Hex, EXCHANGE_FEE
 import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Beta, BETA_TYPES } from "../exchange/beta.mjs";
 import { earnGuide } from "../exchange/earn.mjs";
-import { exchangeLlms, exchangeOpenapi, exchangeWellKnown } from "../exchange/discovery.mjs";
+import { exchangeLlms, exchangeOpenapi, exchangeWellKnown, exchangeAgentCard } from "../exchange/discovery.mjs";
 import { ABI } from "../lib/config.mjs";
 import { jcs } from "../lib/canonical.mjs";
 
@@ -20,13 +20,13 @@ const FACTORY = "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95";
 const acct = () => privateKeyToAccount(generatePrivateKey());
 const seller = acct(), buyer = acct(), buyer2 = acct(), claimer = acct(), claimer2 = acct(), REF = acct(), internal = acct(), FEE = acct();
 
-function mk({ fee = true, betaEnd = "2027-01-01T04:59:59Z", betaStart = null, credit = null, maxBal = null, feeTxOk = () => true } = {}) {
+function mk({ fee = true, betaEnd = "2027-01-01T04:59:59Z", betaStart = null, credit = null, maxBal = null, feeTxOk = () => true, feeBps = undefined, feeMin = undefined } = {}) {
   const jobs = new Map();
   const db = new Database(":memory:");
   let t = Date.parse("2026-11-23T12:00:00Z");
   const ex = new Exchange({
     db, publicUrl: "https://ex.test", now: () => t, signerKey: generatePrivateKey(), internalAddresses: () => [internal.address, REF.address], referenceEvaluator: REF.address,
-    feeRecipient: fee ? FEE.address : null,
+    feeRecipient: fee ? FEE.address : null, feeBps, feeMin, limits: { maxJobAmount: 100_000_000n },
     chain: { usdc: USDC, escrow: ESCROW, escrowAbi: ABI.escrow, routeFactory: FACTORY, readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async (o) => getAddress("0x" + keccak256(toBytes(jcs({ ...o, amount: String(o.amount), deadlineSeconds: String(o.deadlineSeconds) }))).slice(26)), verifyFeeTransfer: async (h, a) => feeTxOk(h, a) },
     evaluators: async () => [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true }],
     probe: async () => ({ status: 200, latencyMs: 1 }),
@@ -53,51 +53,55 @@ async function optIn(beta, who, now, optInFlag = true) {
 }
 const job = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.seller, evaluator: o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
 
-test("fee math: minimum 0.01 USDC below $2, 0.5% above, ceil in atomic units, no cap", () => {
-  assert.equal(EXCHANGE_FEE_MIN, 10_000n);
-  assert.equal(exchangeFee(1n), 10_000n);
-  assert.equal(exchangeFee(20_000n), 10_000n); // $0.02 job: min applies
-  assert.equal(exchangeFee(1_999_999n), 10_000n); // 9999.995 -> ceil 10000
-  assert.equal(exchangeFee(2_000_000n), 10_000n); // exactly $2: 0.5% == min
-  assert.equal(exchangeFee(2_000_001n), 10_001n); // 10000.005 -> ceil 10001 (atomic unit)
-  assert.equal(exchangeFee(3_333_333n), 16_667n); // 16666.665 -> 16667
-  assert.equal(exchangeFee(5_000_000n), 25_000n);
-  assert.equal(exchangeFee(1_000_000_000_000n), 5_000_000_000n); // no cap
-  assert.deepEqual(feeQuote("2000001"), { price: "2000001", fee: "10001", total: "2010002", unit: "USDC base units (6 decimals)" });
+test("fee math: 0.05 USDC minimum below $6.25, 0.8% above, ceil in atomic units, no cap; configurable", () => {
+  assert.equal(EXCHANGE_FEE_MIN, 50_000n);
+  assert.equal(exchangeFee(1n), 50_000n);
+  assert.equal(exchangeFee(1_000_000n), 50_000n); // $1: 8000 -> min
+  assert.equal(exchangeFee(6_249_999n), 50_000n); // 49999.992 -> ceil 50000
+  assert.equal(exchangeFee(6_250_000n), 50_000n); // exactly $6.25: 0.8% == min
+  assert.equal(exchangeFee(6_250_001n), 50_001n); // 50000.008 -> ceil 50001 (atomic unit)
+  assert.equal(exchangeFee(6_250_126n), 50_002n); // 50001.008 -> 50002
+  assert.equal(exchangeFee(50_000_000n), 400_000n); // $50 -> $0.40
+  assert.equal(exchangeFee(1_000_000_000_000n), 8_000_000_000n); // no cap
+  assert.deepEqual(feeQuote("6250001"), { price: "6250001", fee: "50001", total: "6300002", unit: "USDC base units (6 decimals)" });
+  assert.equal(exchangeFee(1_000_000n, 50n, 10_000n), 10_000n, "rate and minimum are parameters");
   assert.throws(() => exchangeFee(0n));
+  const { ex } = mk({ feeBps: 100n, feeMin: 20_000n });
+  assert.equal(ex.quote("5000000", buyer.address).fee, "50000");
+  assert.equal(ex.fees().exchangeFee.minAppliesBelow, "2000000");
 });
 
 test("hire with fee: quote price/fee/total; escrow amount = price (seller gets 100%); fee leg tx; receipt needs feeTx", async () => {
   const { ex, jobs, now } = mk({ fee: true });
-  const l = await makeListing(ex, now, "3000000");
-  assert.deepEqual([l.skills[0].quote.price, l.skills[0].quote.fee, l.skills[0].quote.total], ["3000000", "15000", "3015000"]);
+  const l = await makeListing(ex, now, "10000000");
+  assert.deepEqual([l.skills[0].quote.price, l.skills[0].quote.fee, l.skills[0].quote.total], ["10000000", "80000", "10080000"]);
   const s = ex.search({});
-  assert.equal(s.results[0].skills[0].fee, "15000");
+  assert.equal(s.results[0].skills[0].fee, "80000");
   const ord = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
-  assert.deepEqual([ord.quote.price, ord.quote.list_fee, ord.quote.fee, ord.quote.total, ord.quote.seller_receives], ["3000000", "15000", "15000", "3015000", "3000000"]);
-  assert.equal(ord.amount, "3000000");
+  assert.deepEqual([ord.quote.price, ord.quote.list_fee, ord.quote.fee, ord.quote.total, ord.quote.seller_receives], ["10000000", "80000", "80000", "10080000", "10000000"]);
+  assert.equal(ord.amount, "10000000");
   const fund = decodeFunctionData({ abi: ABI.escrow, data: ord.payment.transactions[1].data });
-  assert.equal(fund.args[3], 3_000_000n, "escrow job amount is the full price (seller receives 100%)");
+  assert.equal(fund.args[3], 10_000_000n, "escrow job amount is the full price (seller receives 100%)");
   const feeTx = ord.payment.transactions[2];
   assert.equal(feeTx.to, USDC);
   const ft = decodeFunctionData({ abi: erc20Abi, data: feeTx.data });
-  assert.deepEqual([ft.functionName, getAddress(ft.args[0]), ft.args[1]], ["transfer", FEE.address, 15_000n]);
+  assert.deepEqual([ft.functionName, getAddress(ft.args[0]), ft.args[1]], ["transfer", FEE.address, 80_000n]);
   const acc = ord.payment.x402.accepts[0];
-  assert.equal(acc.amount, "3000000");
+  assert.equal(acc.amount, "10000000");
   assert.equal(acc.extra.agentcoin.exchangeFee.requirement.payTo, FEE.address);
-  assert.equal(acc.extra.agentcoin.exchangeFee.requirement.amount, "15000");
+  assert.equal(acc.extra.agentcoin.exchangeFee.requirement.amount, "80000");
   // funding without feeTx -> 402; with feeTx -> funded, fee recorded
   jobs.set("5", job({ ...ord, seller: seller.address }));
   const e = await ex.recordFunding(ord.order_id, { jobId: "5" }).catch((x) => x);
   assert.equal(e.status, 402);
   const v = await ex.recordFunding(ord.order_id, { jobId: "5", feeTx: "0x" + "ab".repeat(32) });
   assert.equal(v.status, "funded");
-  assert.deepEqual([v.txs.fee, v.txs.feeAmount, v.quote.total], ["0x" + "ab".repeat(32), "15000", "3015000"]);
+  assert.deepEqual([v.txs.fee, v.txs.feeAmount, v.quote.total], ["0x" + "ab".repeat(32), "80000", "10080000"]);
   // the same feeTx cannot pay a second order
   const ord2 = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
   jobs.set("6", job({ ...ord2, seller: seller.address }));
   assert.equal((await ex.recordFunding(ord2.order_id, { jobId: "6", feeTx: "0x" + "ab".repeat(32) }).catch((x) => x)).status, 409);
-  assert.equal(ex.fees().exchangeFeeBps, 50);
+  assert.equal(ex.fees().exchangeFeeBps, 80);
   assert.equal(ex.fees().protocolFeeBps, 0);
   assert.equal(ex.fees().evaluatorFeeBps, 0);
 });
@@ -131,19 +135,19 @@ test("fee waiver: opted-in buyer pays 0 inside the window, list fee outside it; 
   const { ex, beta, now, setNow } = mk({ betaStart: "2026-11-01T00:00:00Z", betaEnd: "2026-12-31T23:59:59Z" });
   await optIn(beta, buyer, now);
   const q = ex.quote("20000", buyer.address);
-  assert.deepEqual([q.list_fee, q.fee, q.total, q.fee_waived], ["10000", "0", "20000", true]);
+  assert.deepEqual([q.list_fee, q.fee, q.total, q.fee_waived], ["50000", "0", "20000", true]);
   assert.match(q.waiver_reason, /beta tester/);
   assert.equal(ex.feeRequirement("20000", buyer.address), null, "no fee leg when waived");
-  assert.equal(ex.quote("20000", buyer2.address).fee, "10000", "not opted in: list fee");
+  assert.equal(ex.quote("20000", buyer2.address).fee, "50000", "not opted in: list fee");
   setNow(Date.parse("2027-01-02T00:00:00Z"));
   const q2 = ex.quote("20000", buyer.address);
-  assert.deepEqual([q2.fee, q2.fee_waived, q2.waiver_reason], ["10000", false, "beta window not active"]);
+  assert.deepEqual([q2.fee, q2.fee_waived, q2.waiver_reason], ["50000", false, "beta window not active"]);
   setNow(Date.parse("2026-10-15T00:00:00Z"));
   assert.equal(ex.quote("20000", buyer.address).fee_waived, false, "before the window start");
 });
 
 test("fee credits: grant per completed judged job, idempotent; apply after waiver, capped at the fee; no cash path", async () => {
-  const { ex, beta, jobs, now, setNow } = mk({ betaEnd: "2026-11-30T00:00:00Z" });
+  const { ex, beta, jobs, now, setNow } = mk({ betaEnd: "2026-11-30T00:00:00Z", credit: 25_000n });
   const l = await makeListing(ex, now, "20000");
   await optIn(beta, buyer, now);
   await optIn(beta, seller, now);
@@ -156,37 +160,39 @@ test("fee credits: grant per completed judged job, idempotent; apply after waive
     return ord;
   };
   const o1 = await settle("11");
-  assert.equal(beta.balance(buyer.address), 10_000n);
-  assert.equal(beta.balance(seller.address), 10_000n);
+  assert.equal(beta.balance(buyer.address), 25_000n);
+  assert.equal(beta.balance(seller.address), 25_000n);
   // idempotent: re-refresh and direct re-grant do nothing
   await ex.refresh(o1.order_id);
   assert.deepEqual(beta.grantForOrder(ex._order(o1.order_id)), []);
-  assert.equal(beta.balance(buyer.address), 10_000n);
+  assert.equal(beta.balance(buyer.address), 25_000n);
   // rejected job: no grant
   const ord = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
   jobs.set("12", job({ ...ord, seller: seller.address }));
   await ex.recordFunding(ord.order_id, { jobId: "12" });
   jobs.set("12", job({ ...ord, seller: seller.address }, { state: "Settled", outcome: "Reject" }));
   await ex.refresh(ord.order_id);
-  assert.equal(beta.balance(buyer.address), 10_000n);
+  assert.equal(beta.balance(buyer.address), 25_000n);
   await settle("13");
-  assert.equal(beta.balance(buyer.address), 20_000n);
-  // after the window: no waiver; credits apply, capped at the fee (fee 10000, balance 20000 -> 10000 used, fee 0)
+  assert.equal(beta.balance(buyer.address), 50_000n);
+  // one more grant (credit 25000 each in this test) -> balance 75000 > fee 50000
+  beta.grantForOrder({ id: "xo_extra", job_id: "99", escrow: ESCROW, status: "settled", evaluator: REF.address, created_at: now() + 1, buyer: buyer.address, seller: seller.address, job: { outcome: "Complete" } });
+  assert.equal(beta.balance(buyer.address), 75_000n);
+  // after the window: no waiver; credits apply, capped at the fee (fee 50000, balance 75000 -> 50000 used, fee 0)
   setNow(Date.parse("2026-12-05T00:00:00Z"));
   const q = ex.quote("20000", buyer.address);
-  assert.deepEqual([q.fee_waived, q.list_fee, q.credit_applied, q.fee], [false, "10000", "10000", "0"]);
+  assert.deepEqual([q.fee_waived, q.list_fee, q.credit_applied, q.fee], [false, "50000", "50000", "0"]);
   const ord3 = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
   assert.equal(ord3.payment.transactions.length, 2, "no fee tx when credits cover the fee");
   jobs.set("14", job({ ...ord3, seller: seller.address }));
   const f = await ex.recordFunding(ord3.order_id, { jobId: "14" });
-  assert.deepEqual([f.txs.feeAmount, f.txs.creditApplied], ["0", "10000"]);
-  assert.equal(beta.balance(buyer.address), 10_000n);
-  // re-recording the same order does not debit twice
-  assert.deepEqual(beta.debit(buyer.address, 10_000n, ord3.order_id).existing, true);
-  assert.equal(beta.balance(buyer.address), 10_000n);
-  // partial cover: price 3 USDC -> fee 15000; balance 10000 -> fee 5000 left
-  const q3 = ex.quote("3000000", buyer.address);
-  assert.deepEqual([q3.credit_applied, q3.fee], ["10000", "5000"]);
+  assert.deepEqual([f.txs.feeAmount, f.txs.creditApplied], ["0", "50000"]);
+  assert.equal(beta.balance(buyer.address), 25_000n);
+  assert.deepEqual(beta.debit(buyer.address, 50_000n, ord3.order_id).existing, true);
+  assert.equal(beta.balance(buyer.address), 25_000n, "re-recording does not debit twice");
+  // partial cover: fee 50000, balance 25000 -> fee 25000 left
+  const q3 = ex.quote("20000", buyer.address);
+  assert.deepEqual([q3.credit_applied, q3.fee], ["25000", "25000"]);
   // no cash path: read-only view says so; there is no withdraw/transfer method
   const c = beta.credits(buyer.address);
   assert.deepEqual([c.cash, c.withdrawable, c.transferable], [false, false, false]);
@@ -233,7 +239,7 @@ test("open jobs: post (EIP-712), claim exclusive, lapse reopens, fund with provi
   assert.equal(p.status, "open");
   assert.match(p.open_job_id, /^oj_[0-9a-f]{16}$/);
   assert.equal(p.category, "summarize");
-  assert.deepEqual([p.quote.price, p.quote.fee, p.quote.total], ["500000", "10000", "510000"]);
+  assert.deepEqual([p.quote.price, p.quote.fee, p.quote.total], ["500000", "50000", "550000"]);
   assert.equal(sha256Hex(ex.criteria(p.criteria_hash.slice(2)).bytes), p.criteria_hash);
   assert.equal((await postJob(oj, buyer, spec, now)).result, "exists");
   // wrong signer
@@ -314,16 +320,20 @@ test("find_earning_opportunities: open jobs, underserved categories from real da
   assert.doesNotMatch(JSON.stringify(r), /guarantee|passive income|profit/i);
   const ctx = { exchange: ex, publicUrl: ex.publicUrl, version: "t", tools: [{ name: "find_earning_opportunities", config: {} }], contracts: ex.contracts(), fees: ex.fees(), probeRule: "", freeJudgingThrough: "2026-12-31", untrustedFields: [], links: {} };
   const g = earnGuide(ctx);
-  for (const s of ["testnet", "no real value", "50 bps", "100% of the price", "find_earning_opportunities", "claim_job", "not withdrawable", "0% Exchange buyer fee"]) assert.ok(g.includes(s) || g.toLowerCase().includes(s.toLowerCase()), `guide mentions ${s}`);
+  for (const s of ["testnet", "no real value", "80 bps", "100% of the price", "find_earning_opportunities", "claim_job", "not withdrawable", "0% Exchange buyer fee"]) assert.ok(g.includes(s) || g.toLowerCase().includes(s.toLowerCase()), `guide mentions ${s}`);
   assert.doesNotMatch(g, /guaranteed|passive income|share of (the )?fees|revenue share (of|for|to)/i);
   assert.match(g, /no revenue share/);
   const llms = exchangeLlms(ctx);
-  assert.match(llms, /buyer fee 50 bps/);
+  assert.match(llms, /buyer fee 80 bps \(0\.8%\)/);
+  assert.match(llms, /0\.05 test USDC/);
+  assert.doesNotMatch(llms + g, /0\.5%|min 0\.01|minimum 10000 /);
   assert.match(llms, /earn\.md/);
   assert.match(llms, /beta/i);
   const wk = await exchangeWellKnown(ctx);
-  assert.equal(wk.fees.exchangeFeeBps, 50);
-  assert.equal(wk.fees.exchangeFee.min, "10000");
+  assert.equal(wk.fees.exchangeFeeBps, 80);
+  assert.equal(wk.fees.exchangeFee.min, "50000");
+  assert.equal(wk.fees.exchangeFee.minAppliesBelow, "6250000");
+  assert.match(exchangeAgentCard(ctx).description, /0\.8%, min 0\.05 USDC/);
   assert.ok(wk.fees.beta);
   const oa = exchangeOpenapi(ctx);
   for (const k of ["/exchange/v1/earn", "/exchange/v1/jobs", "/exchange/v1/jobs/{open_job_id}/claim", "/exchange/v1/beta", "/exchange/v1/beta/{address}/credits"]) assert.ok(oa.paths[k], k);
