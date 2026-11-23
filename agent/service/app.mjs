@@ -39,6 +39,9 @@ import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
+import { Exchange, ExchangeError } from "../exchange/exchange.mjs";
+import { makeExchangeHttp } from "../exchange/http.mjs";
+import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
 import { headerCopy } from "../lib/header402.mjs";
@@ -189,6 +192,17 @@ async function readBody(req, max) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function readBodyBuf(req, max) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > max) throw Object.assign(new Error("body too large"), { status: 413 });
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
+
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
     const cf = req.headers["cf-connecting-ip"];
@@ -288,6 +302,11 @@ export function createApp(opts = {}) {
     privacy: URL_("/privacy"),
     trust: URL_("/trust"),
     free: URL_("/free"),
+    exchange: URL_("/exchange"),
+    exchangeIndex: URL_("/.well-known/agentcoin-exchange.json"),
+    exchangeApi: URL_("/exchange/v1/listings"),
+    exchangeLlms: URL_("/exchange/llms.txt"),
+    exchangeOpenapi: URL_("/exchange/openapi.json"),
   };
 
   // ---- seller-side router (index + route + orders + claims + scores), SQLite in this process ----
@@ -334,7 +353,7 @@ export function createApp(opts = {}) {
       if (idx.source === "none") await Promise.race([p, new Promise((r) => setTimeout(r, 8000))]);
       const internal = knownInternalAddresses({ internalAddrs: [...internalAddrs(), referenceEvaluator()], knownEvaluators: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), deploymentsDir: path.join(ROOT, "deployments") });
       const outsidePayers = [...stats.payers].filter((a) => !internal.has(a));
-      return idx.snapshot({ internal, notarizeJobIds: Object.keys(jobs.jobs).filter((k) => /^\d+$/.test(k)), notarizePayers: outsidePayers });
+      return idx.snapshot({ internal, notarizeJobIds: Object.keys(jobs.jobs).filter((k) => /^\d+$/.test(k) && jobs.jobs[k].kind !== "exchange"), notarizePayers: outsidePayers });
     } catch (e) {
       return { error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 160) };
     }
@@ -384,6 +403,196 @@ export function createApp(opts = {}) {
     submitHits.set(ip, a);
     if (submitHits.size > 10_000) submitHits.clear();
     return true;
+  }
+
+  // ---- AgentKoin Exchange (spec agentkoin-exchange-v0.1): same SQLite file and JobEscrow as the router ----
+  const readJobFull = async (id) => {
+    const j = await read(contracts().escrow, "getJob", [BigInt(id)]).catch(() => null);
+    if (!j || STATES[j.state] === "None") return null;
+    return { state: STATES[j.state], outcome: OUTCOMES[j.outcome], client: j.client, provider: j.provider, evaluator: j.evaluator, amount: j.amount.toString(), payoutBps: Number(j.payoutBps), deadline: j.deadline.toString(), submittedAt: j.submittedAt.toString(), verdictAt: j.verdictAt.toString(), disputedAt: j.disputedAt.toString(), configVersion: Number(j.configVersion), specHash: j.specHash, deliverableHash: j.deliverableHash };
+  };
+  const readTrustJobs = () => {
+    try {
+      const b = readTrust(cfg.stateDir, "json");
+      return b ? JSON.parse(b.toString("utf8")).jobs ?? [] : [];
+    } catch {
+      return [];
+    }
+  };
+  const exchangeProbeFetch = makeFetchDoc({ timeoutMs: 8000, maxBytes: 262_144, userAgent: "agentkoin-exchange/0.1 (listing endpoint probe; testnet)" });
+  const exchange =
+    opts.exchange ??
+    new Exchange({
+      db: router.db,
+      chainId: CHAIN_ID,
+      publicUrl: cfg.publicUrl,
+      signerKey: wallets().operatorKey,
+      internalAddresses: () => [...internalAddrs(), referenceEvaluator()],
+      referenceEvaluator: referenceEvaluator(),
+      tokenEip712: TOKEN_EIP712,
+      chain: {
+        get usdc() {
+          return contracts().usdc.address;
+        },
+        get escrow() {
+          return contracts().escrow.address;
+        },
+        get escrowAbi() {
+          return contracts().escrow.abi;
+        },
+        get routeFactory() {
+          return contracts().routeFactory.address;
+        },
+        get registry() {
+          return contracts().registry.address;
+        },
+        get identityRegistry() {
+          return contracts().identity?.address ?? null;
+        },
+        readJob: readJobFull,
+        routeFor: (o) => read(contracts().routeFactory, "routeFor", [o]),
+        ...(opts.exchangeChain ?? {}),
+      },
+      evaluators: () => evaluatorList(),
+      probe:
+        opts.exchangeProbe ??
+        (async (url) => {
+          const t0 = performance.now();
+          const r = await exchangeProbeFetch(url, { text: true });
+          return { status: r.status, error: r.error ?? null, latencyMs: Math.round(performance.now() - t0) };
+        }),
+      fetchBytes: opts.exchangeFetchBytes ?? (async (url) => (await fetchBytesDefault(url)).bytes),
+      trustJobs: readTrustJobs,
+      isOptedOut: (endpoint, seller) => {
+        try {
+          return router._optedOutHost(new URL(endpoint).hostname.toLowerCase()) || router._isOptedOut({ host: new URL(endpoint).hostname.toLowerCase(), payTo: seller, wallets: [seller], endpoints: { url: endpoint } });
+        } catch {
+          return false;
+        }
+      },
+      limits: { maxJobAmount: cfg.facilitatorMaxAmount, ...(opts.exchangeLimits ?? {}) },
+    });
+  let exchangeSeeded = false;
+  async function registerExchangeSeeds() {
+    if (exchangeSeeded) return;
+    exchangeSeeded = true;
+    const seller = wallets().provider.account.address;
+    for (const l of seedListings(cfg.publicUrl)) {
+      try {
+        await exchange.createListing({ listing: l, seller }, { skipAuth: true });
+      } catch (e) {
+        console.log(JSON.stringify({ t: new Date().toISOString(), evt: "exchange-seed-failed", title: l.title, error: String(e.message).slice(0, 160) }));
+      }
+    }
+  }
+  const seedInFlight = new Set();
+  /** AgentKoin seed orders: do the work, publish the deliverable bytes, submit sha256 on chain (provider wallet). */
+  async function runExchangeSeed(orderId) {
+    if (seedInFlight.has(orderId)) return;
+    seedInFlight.add(orderId);
+    try {
+      const o = await exchange.refresh(orderId);
+      const l = exchange._row(o.listing_id);
+      if (l.origin !== "agentcoin" || getAddress(exchange.provider(l)) !== wallets().provider.account.address || !o.job_id || o.job?.state !== "Funded") return;
+      const c = contracts();
+      const blk = await publicClient.getBlock();
+      const prev = exchange.deliverableBytes(orderId);
+      const bytes = prev
+        ? Buffer.from(prev)
+        : deliverableBytesOf(
+            await runSeed(o.skill_id, o.input, { jobId: o.job_id, client: o.buyer, blockTimestamp: blk.timestamp, escrow: c.escrow.address, verifyJob: async (escrow, jobId) => {
+              // same evidence collection + checks as the judge-kit verifier (lib/job-proof.mjs is byte-identical to judge-kit/src/verify/job-proof.mjs)
+              const { evaluateChecks } = await import("../lib/job-proof.mjs");
+              const ev = await collectProof({ client: publicClient, escrow: getAddress(escrow), jobId: String(jobId), hints: {}, window: NET.maxLogRange || 50000, maxCalls: 40, sourcify: false });
+              if (!ev.exists) return { ok: false, passed: 0, failed: 1, skipped: 0, results: [{ id: "job-exists", status: "fail" }] };
+              const results = evaluateChecks(ev);
+              const failed = results.filter((r) => r.status === "fail").length;
+              return { ok: failed === 0, failed, passed: results.filter((r) => r.status === "pass").length, skipped: results.filter((r) => r.status === "skip").length, results };
+            } }),
+          );
+      const h = prev ? (await import("../exchange/exchange.mjs")).sha256Hex(bytes) : exchange.storeDeliverable(orderId, bytes);
+      const jobId = BigInt(o.job_id);
+      const sub = await serial("provider", () =>
+        txWrite(wallets().provider, c.escrow, "submit", [jobId, h], {
+          label: `exchange submit job ${o.job_id}`,
+          deadline: Number(o.job.deadline),
+          isDone: async () => {
+            const j = await read(c.escrow, "getJob", [jobId]);
+            const st = STATES[j.state];
+            return { done: st !== "Funded", state: st, ours: st !== "Funded" && String(j.deliverableHash).toLowerCase() === h };
+          },
+        }),
+      );
+      exchange.setTx(orderId, "submit", sub.hash ?? null);
+      stats.inc("exchangeSeedSubmits");
+      afterDeliverable(orderId, { submitTx: sub.hash ?? null });
+      await exchange.refresh(orderId).catch(() => {});
+    } catch (e) {
+      console.log(JSON.stringify({ t: new Date().toISOString(), evt: "exchange-seed-error", orderId, error: String(e.shortMessage ?? e.message).slice(0, 200) }));
+    } finally {
+      seedInFlight.delete(orderId);
+    }
+  }
+  function afterFunding(orderId) {
+    runExchangeSeed(orderId).catch(() => {});
+  }
+  /** Reference-evaluator jobs enter the background loop (verdict by machine checks, then finalize). */
+  function afterDeliverable(orderId, { submitTx = null } = {}) {
+    try {
+      const o = exchange._order(orderId);
+      if (!o.job_id || getAddress(o.evaluator) !== referenceEvaluator() || getAddress(o.escrow) !== contracts().escrow.address) return;
+      if (jobs.get(o.job_id) && jobs.get(o.job_id).kind !== "exchange") return;
+      jobs.put(o.job_id, { kind: "exchange", exchange: { orderId, listingId: o.listing_id }, status: "submitted", payer: o.buyer, settleTx: o.txs.fund ?? null, ...(submitTx ? { submitTx } : {}), deliverableHash: o.deliverable_hash, createdAt: Date.now() });
+    } catch {}
+  }
+  /** x402 hire: no PAYMENT-SIGNATURE -> 402; valid EIP-3009 for the listing route -> relayer settle -> funded order. */
+  async function exchangeHireX402({ listingId = null, skillId = null, evaluator = null, input = null, paymentSignature = null, orderId = null, ip = null }) {
+    let order = null;
+    if (orderId) {
+      order = exchange._order(orderId);
+      if (order.job_id) throw new ExchangeError(409, "order already funded", { jobId: order.job_id });
+      ({ listing_id: listingId, skill_id: skillId, evaluator, input } = order);
+    }
+    const r = exchange._row(listingId);
+    if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
+    const skill = exchange._skill(r, skillId);
+    exchange._input(input, skill);
+    const ev = await exchange.selectEvaluator(r, skill, { evaluator });
+    const reqs = await exchange.exactRequirements(r, skill, ev.address);
+    const pr = (reason) => ({ x402Version: 2, error: reason, resource: { url: URL_(`/exchange/v1/listings/${r.id}/hire?skill=${encodeURIComponent(skill.skill_id)}`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job judged by ${ev.address} (testnet)`, mimeType: "application/json" }, accepts: [reqs] });
+    if (!paymentSignature) {
+      stats.inc("exchange402");
+      return { status: 402, body: pr("PAYMENT-SIGNATURE header is required") };
+    }
+    let pp;
+    try {
+      pp = typeof paymentSignature === "string" ? unb64(paymentSignature) : paymentSignature;
+    } catch {
+      throw new ExchangeError(400, "PAYMENT-SIGNATURE is not base64 JSON");
+    }
+    if (pp?.accepted?.scheme && pp.accepted.scheme !== "exact") throw new ExchangeError(400, "Exchange hire supports accepted.scheme exact");
+    const v = await verifyExactFull(pp, reqs);
+    if (!v.isValid) return { status: 402, body: pr(v.invalidReason) };
+    if (getAddress(v.payer) === exchange.provider(r)) throw new ExchangeError(422, "buyer cannot be the provider");
+    if (getAddress(v.payer) === getAddress(ev.address)) throw new ExchangeError(422, "buyer cannot be the evaluator");
+    const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
+    if (!adm.ok) {
+      stats.inc("capRejections");
+      return { status: 429, body: { error: adm.reason, caps: caps.snapshot() } };
+    }
+    let st;
+    try {
+      st = await relayedSettle(exchange.offer(r, skill, ev.address), pp, adm.reservation);
+    } catch (e) {
+      caps.release(adm.reservation, { ip, payer: v.payer });
+      return { status: 502, body: { error: "settle failed (authorization not consumed if the tx reverted)", detail: String(e.shortMessage ?? e.message).slice(0, 300) } };
+    }
+    stats.payer(st.payer);
+    stats.inc("exchangeHires");
+    reservations.set(String(st.jobId), adm.reservation);
+    const view = order ? await exchange.recordFunding(order.id, { jobId: st.jobId.toString(), paymentTx: st.transaction, payer: st.payer }) : await exchange.createFunded({ listing_id: r.id, skill_id: skill.skill_id, evaluator: ev.address, buyer: st.payer, input, jobId: st.jobId.toString(), paymentTx: st.transaction, channel: "x402" });
+    afterFunding(view.order_id);
+    return { status: 201, body: view, headers: { "PAYMENT-RESPONSE": b64({ success: true, transaction: st.transaction, network: `eip155:${CHAIN_ID}`, payer: st.payer, jobId: st.jobId.toString(), ...VALUE_LABEL }) } };
   }
 
   // criteria mode (opt-in): the default entries above, re-bound to the sha256 criteria specHash (payTo is offer-bound)
@@ -683,7 +892,17 @@ export function createApp(opts = {}) {
     const isDefault = escrow === contracts().escrow.address;
     const st = isDefault ? jobs.get(String(jobId)) : null;
     const hints = { deliverableUrls: [], criteriaUrls: [] };
-    if (st) {
+    const xh = exchange.proofHints(escrow, jobId);
+    if (xh) {
+      hints.criteriaUrls.push(...xh.criteriaUrls);
+      hints.deliverableUrls.push(...xh.deliverableUrls);
+      for (const k of ["fundTx", "submitTx", "verdictTx", "settleTx"]) if (xh[k]) hints[k] = xh[k];
+    }
+    if (st?.kind === "exchange") {
+      for (const [k, v] of [["fundTx", st.settleTx], ["submitTx", st.submitTx], ["verdictTx", st.verdictTx], ["settleTx", st.finalizeTx]]) if (v && !hints[k]) hints[k] = v;
+    } else if (xh) {
+      // Exchange job with an outside evaluator: hints come from the order only
+    } else if (st) {
       Object.assign(hints, { fundTx: st.settleTx, submitTx: st.submitTx, verdictTx: st.verdictTx, settleTx: st.finalizeTx });
       if (st.criteria) {
         hints.deliverableUrls.push(URL_("/v1/deliverables/" + st.criteria.id));
@@ -694,6 +913,8 @@ export function createApp(opts = {}) {
     }
     // our own URLs are answered from local state (no self-HTTP); everything else is fetched
     const fetchBytes = async (url) => {
+      const xb = exchange.localBytes(url);
+      if (xb) return { bytes: Buffer.from(xb) };
       const cm = url.startsWith(URL_("/v1/criteria/")) ? url.slice(URL_("/v1/criteria/").length).match(/^[0-9a-f]{64}$/) : null;
       if (cm) {
         const jb = criteriaJobBySpec("0x" + cm[0]);
@@ -1089,6 +1310,7 @@ export function createApp(opts = {}) {
     loopBusy = true;
     try {
       const now = Number((await publicClient.getBlock()).timestamp);
+      for (const o of exchange.db.prepare("SELECT id FROM ex_orders WHERE status = 'funded' AND job_id IS NOT NULL AND updated_at < ?").all(Date.now() - 60_000)) await runExchangeSeed(o.id).catch(() => {});
       for (const [id, j] of jobs.pending()) {
         const { escrow: jobEscrow, id: onchainId } = keyRef(id);
         const c = { escrow: jobEscrow };
@@ -1145,8 +1367,17 @@ export function createApp(opts = {}) {
             lastTickError = "background gas budget (2x daily cap) exhausted; verdict deferred";
             continue;
           }
+          let plan = { outcome: 1, payoutBps: 10000, reason: `notary receipt hash verified: ${j.deliverableHash}` };
+          if (j.kind === "exchange") {
+            const ev = await exchange.evaluate(j.exchange.orderId).catch((e) => ({ judgeable: false, reason: String(e.message) }));
+            if (!ev.judgeable) {
+              jobs.put(id, { lastError: `exchange: not judgeable (${ev.reason})` });
+              continue;
+            }
+            plan = { outcome: ev.outcome, payoutBps: ev.payoutBps, reason: ev.reason };
+          }
           const v = await serial("evaluator", () =>
-            txWrite(wallets().evaluator, c.escrow, "verdict", [onchainId, 1, 10000, keccak256(toBytes(`notary receipt hash verified: ${j.deliverableHash}`))], {
+            txWrite(wallets().evaluator, c.escrow, "verdict", [onchainId, plan.outcome, plan.payoutBps, keccak256(toBytes(plan.reason))], {
               label: `verdict job ${id}`,
               deadline: ecfgV ? Number(onchain.submittedAt) + Number(ecfgV.evalWindow) : undefined,
               isDone: async () => {
@@ -1157,7 +1388,8 @@ export function createApp(opts = {}) {
           );
           caps.spend(v.costWei, reservations.get(String(id)));
           if (!v.skipped) stats.inc("verdicts");
-          jobs.put(id, { status: "verdict", verdictTx: v.hash });
+          jobs.put(id, { status: "verdict", verdictTx: v.hash, ...(j.kind === "exchange" ? { verdictReason: plan.reason } : {}) });
+          if (j.kind === "exchange" && v.hash) exchange.setTx(j.exchange.orderId, "verdict", v.hash);
           continue;
         }
         if (["Completed", "Rejected", "Partial"].includes(st)) {
@@ -1174,6 +1406,10 @@ export function createApp(opts = {}) {
             caps.finish(reservations.get(String(id)));
             reservations.delete(String(id));
             jobs.put(id, { status: "settled", finalizeTx: f.hash });
+            if (j.kind === "exchange") {
+              exchange.setTx(j.exchange.orderId, "settle", f.hash);
+              await exchange.refresh(j.exchange.orderId).catch(() => {});
+            }
             stats.inc("jobsSettled");
             if (ccd) buildJobProof(jobEscrow, onchainId).catch(() => {});
           } catch (e) {
@@ -1212,6 +1448,7 @@ export function createApp(opts = {}) {
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
+- AgentKoin Exchange (testnet agent marketplace; every hire is an escrow job judged by a staked evaluator; fees 0): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
 - Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
 - OpenAPI: ${links.openapi}
@@ -1406,9 +1643,20 @@ export function createApp(opts = {}) {
     await transport.handleRequest(req, res, parsed);
   }
 
-  const toolCtx = { router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation };
+  const toolCtx = {
+    exchange,
+    exchangeHireX402: async (a) => {
+      const r = await exchangeHireX402(a);
+      if (r.status !== 201 && r.status !== 402) throw new ExchangeError(r.status, r.body?.error ?? "hire failed", r.body);
+      return r.status === 402 ? { status: "payment-required", ...r.body } : r.body;
+    },
+    router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation };
   const RTOOLS = routerTools(toolCtx);
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
+  const exchangeHttp = makeExchangeHttp({
+    exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
+    readBody: readBodyBuf, hireX402: exchangeHireX402, afterFunding, afterDeliverable: (id) => afterDeliverable(id),
+  });
   const A2A_SKILLS = {
     ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),
     // legacy (unadvertised) aliases kept for v0.4 clients
@@ -1469,7 +1717,7 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
       // factual index of discovery URLs; optional state-dir files are listed only when they exist
-      const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: true, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt") } };
+      const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: true, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt"), exchange: URL_("/.well-known/agentcoin-exchange.json"), exchangeLlms: URL_("/exchange/llms.txt"), exchangeOpenapi: URL_("/exchange/openapi.json"), exchangeAgentCard: URL_("/exchange/.well-known/agent-card.json") } };
       if (existsSync(path.join(cfg.stateDir, "concordium-agent-card.json"))) d.discovery.concordiumAgentCard = URL_("/.well-known/concordium-agent-card.json");
       d.criteria = { notarizeBindingV1: { specId: "agentkoin-notarize-binding-criteria/v1", url: URL_("/specs/criteria/notarize-binding-v1.json"), sha256: "0x" + createHash("sha256").update(readFileSync(path.join(AGENT_DIR, "criteria", "notarize-binding-v1.json"))).digest("hex"), digestUrl: URL_("/specs/criteria/notarize-binding-v1.sha256") } };
       if (readTrust(cfg.stateDir, "json")) d.discovery.trustJobs = URL_("/trust/jobs.json");
@@ -1487,7 +1735,15 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/trust" || p === "/trust/" || p === "/trust/jobs.json" || p === "/trust.json")) {
       // job table + machine-readable twin; files in the state dir (trust/index.html, trust/jobs.json)
       const asJson = p.endsWith(".json") || !wantsHtml(req.headers.accept, u.searchParams.get("format"));
-      const buf = readTrust(cfg.stateDir, asJson ? "json" : "html");
+      let buf = readTrust(cfg.stateDir, asJson ? "json" : "html");
+      if (asJson && exchange.trustRows().length) {
+        // Exchange hook (spec section 8): annotate jobs with exchange_listing_id + agent_ids; live Exchange jobs not yet in the generated table are appended
+        let doc = null;
+        try {
+          doc = buf ? JSON.parse(buf.toString("utf8")) : null;
+        } catch {}
+        buf = Buffer.from(JSON.stringify(exchange.mergeTrust(doc), null, 2) + "\n");
+      }
       if (!buf) return json(res, 404, { error: "no trust page published" });
       res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
       return res.end(req.method === "HEAD" ? undefined : buf);
@@ -1511,6 +1767,10 @@ export function createApp(opts = {}) {
       return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
     }
     try {
+      if (/^\/exchange(\/|$)|^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p)) {
+        await registerExchangeSeeds();
+        if (await exchangeHttp(req, res, { u, p, ip, ref })) return;
+      }
       if ((req.method === "GET" || req.method === "HEAD") && p === "/") {
         // AD-012: browsers (Accept prefers text/html) get the landing page; everything else the unchanged JSON index.
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
@@ -1620,6 +1880,7 @@ export function createApp(opts = {}) {
           const id = p.split("/")[3];
           const j = jobs.get(id);
           if (!j) return json(res, 404, { error: "unknown jobId (only jobs opened through this service)" });
+          if (j.kind === "exchange") return json(res, 404, { error: "this job is an AgentKoin Exchange order, not a notarize job", order: URL_(`/exchange/v1/orders/${j.exchange.orderId}`) });
           return json(res, 200, await statusBody(id, await backfillPayment(id, j)));
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
@@ -1890,6 +2151,8 @@ export function createApp(opts = {}) {
           if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });
           recordOptOut(cfg.stateDir, match);
           const del = router.optOut(match);
+          const exRemoved = exchange.optOut(match);
+          if (exRemoved) del.delisted.push(`exchange:${exRemoved}`);
           stats.ref(ref, "optouts");
           if (del.delisted.length) stats.inc("optoutDelists");
           return json(res, 200, { ok: true, match, matchKind: del.kind, delisted: del.delisted, effect: "no AgentCoin door-knocker messages will be sent to this match; matching index listings are removed now and excluded from future imports" });
@@ -1931,7 +2194,7 @@ export function createApp(opts = {}) {
       }
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
-      if (e instanceof RouterError) return json(res, e.status, { error: e.message, ...e.extra });
+      if (e instanceof RouterError || e instanceof ExchangeError) return json(res, e.status, { error: e.message, ...e.extra });
       return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200) });
     }
   }
@@ -1955,6 +2218,10 @@ export function createApp(opts = {}) {
     tools: RTOOLS,
     registerNotarySeed,
     probeSeeds,
+    exchange,
+    registerExchangeSeeds,
+    exchangeHireX402,
+    runExchangeSeed,
     get notarySeedId() {
       return notarySeedId;
     },

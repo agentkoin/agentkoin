@@ -1,4 +1,5 @@
-// The six MCP tools (also the six A2A skills): find_service, route_task, place_order, get_order, claim_listing, verify.
+// MCP tools (also A2A skills): find_service, route_task, place_order, get_order, claim_listing, verify, plus the
+// AgentKoin Exchange tools (when ctx.exchange is set): create_listing, get_agent_profile, list_evaluators.
 // Descriptions are factual and <= 300 chars. Units: USDC base units (6 decimals) as decimal strings.
 import { z } from "zod";
 
@@ -15,12 +16,16 @@ export function routerTools(ctx) {
       offline: true,
       config: {
         title: "Find services in the index",
-        description: "Searches the AgentCoin cross-protocol index (A2A, MCP, x402, ERC-8004) by text, protocol, max price, min delivery score, claimed status, network. With id: one listing with skills, prices, call formats, score. Read-only.",
-        inputSchema: { id: z.string().max(40).optional(), q: z.string().max(300).optional(), protocol: z.enum(["x402", "a2a", "mcp", "openapi", "erc8004"]).optional(), maxPrice: usdc.optional(), minScore: z.number().min(0).max(1).optional(), claimed: z.boolean().optional(), network: z.string().max(80).optional(), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), skillsOffset: z.number().int().min(0).optional() },
+        description: "Searches the AgentCoin index (A2A, MCP, x402, ERC-8004) or, with exchange/badge/evaluator/skill, AgentKoin Exchange listings (escrowed, evaluator-judged). With id (svc_ or lst_): one listing with skills, prices, hire formats, score. Read-only.",
+        inputSchema: { id: z.string().max(40).optional(), q: z.string().max(300).optional(), exchange: z.boolean().optional().describe("search AgentKoin Exchange listings"), skill: z.string().max(120).optional(), badge: z.enum(["verified-track-record"]).optional(), evaluator: address.optional().describe("listings that accept this evaluator"), sort: z.enum(["default", "price", "score", "jobs", "new"]).optional(), protocol: z.enum(["x402", "a2a", "mcp", "openapi", "erc8004", "http"]).optional(), maxPrice: usdc.optional(), minScore: z.number().min(0).max(1).optional(), claimed: z.boolean().optional(), network: z.string().max(80).optional(), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), skillsOffset: z.number().int().min(0).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
-      handler: async (a) => (a.id ? router.get(a.id, { skillsOffset: a.skillsOffset }) : router.search(a)),
+      handler: async (a) => {
+        const ex = ctx.exchange;
+        if (ex && (a.exchange || a.badge || a.evaluator || a.skill || (a.id && a.id.startsWith("lst_")))) return a.id ? ex.getListing(a.id) : ex.search({ q: a.q, skill: a.skill, maxPrice: a.maxPrice, minScore: a.minScore, badge: a.badge, evaluator: a.evaluator, protocol: ["x402", "mcp", "a2a", "http"].includes(a.protocol) ? a.protocol : undefined, sort: a.sort, cursor: a.cursor, limit: a.limit });
+        return a.id ? router.get(a.id, { skillsOffset: a.skillsOffset }) : router.search(a);
+      },
     },
     {
       name: "route_task",
@@ -37,9 +42,10 @@ export function routerTools(ctx) {
     {
       name: "place_order",
       config: {
-        title: "Place an order (direct or escrow)",
-        description: "direct: records an order and returns the seller's own x402 payment requirements (buyer pays seller; no custody). escrow: returns the fee quote and unsigned approve + JobEscrow.createAndFundFor txs. Without serviceId: quote + unsigned open_job txs.",
+        title: "Place an order (Exchange hire, direct or escrow)",
+        description: "listingId: Exchange hire (escrow), returns x402 requirements + unsigned txs; add paymentSignature (base64 x402 payload) to fund in the same call. serviceId: direct (seller's own x402) or escrow (unsigned txs). Neither: raw escrow job txs.",
         inputSchema: {
+          listingId: z.string().max(40).optional(), input: z.record(z.string(), z.unknown()).optional().describe("job input (listing input_schema)"), paymentSignature: z.string().max(8000).optional().describe("base64 x402 PAYMENT-SIGNATURE for the listing's accepts"),
           serviceId: z.string().max(40).optional(), skillId: z.string().max(300).optional(), mode: z.enum(["direct", "escrow"]).optional(), buyer: address.optional(), deadlineSeconds: z.number().int().min(600).max(2592000).optional(),
           provider: address.optional().describe("raw escrow job (no serviceId)"), evaluator: address.optional(), amount: usdc.optional(), specHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), spec: z.string().max(10000).optional(),
         },
@@ -47,6 +53,11 @@ export function routerTools(ctx) {
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
       handler: async (a) => {
+        if (a.listingId) {
+          if (!ctx.exchange) throw new Error("Exchange not enabled");
+          if (a.paymentSignature) return ctx.exchangeHireX402({ listingId: a.listingId, skillId: a.skillId, evaluator: a.evaluator, input: a.input, paymentSignature: a.paymentSignature });
+          return ctx.exchange.hire({ listing_id: a.listingId, skill_id: a.skillId, buyer: a.buyer, evaluator: a.evaluator, input: a.input, channel: "mcp" });
+        }
         if (a.serviceId) return router.placeOrder({ serviceId: a.serviceId, skillId: a.skillId, mode: a.mode ?? "direct", buyer: a.buyer, deadlineSeconds: a.deadlineSeconds });
         if (!a.provider || !a.evaluator || !a.amount || !a.buyer) throw new Error("serviceId, or provider + evaluator + amount + buyer for a raw escrow job");
         const [q, txs] = await Promise.all([ctx.quote({ amount: a.amount, evaluator: a.evaluator }), ctx.openJob({ client: a.buyer, provider: a.provider, evaluator: a.evaluator, amount: a.amount, deadlineSeconds: a.deadlineSeconds ?? 3600, specHash: a.specHash, spec: a.spec })]);
@@ -63,6 +74,7 @@ export function routerTools(ctx) {
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       handler: async (a) => {
+        if (a.orderId?.startsWith("xo_") && ctx.exchange) return a.receipt?.jobId ? ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx }) : ctx.exchange.getOrder(a.orderId);
         if (a.orderId && a.receipt) return router.receipt(a.orderId, a.receipt);
         if (a.orderId) return router.getOrder(a.orderId);
         if (a.jobId) return ctx.jobStatus(a.jobId);
@@ -106,6 +118,68 @@ export function routerTools(ctx) {
         const checks = { ...(res.document ? { documentValid: res.document.valid === true } : {}), ...(res.service ? router._scoreFooter(a.serviceId, res.service).checks : {}) };
         res.agentcoin = router.footer({ serviceId: a.serviceId ?? null, verified: parts.length > 0 && parts.every(Boolean), checks });
         return res;
+      },
+    },
+    ...(ctx.exchange ? exchangeTools(ctx) : []),
+  ];
+}
+
+/** AgentKoin Exchange tools (spec section 7). Amounts as strings; results carry chainId, contracts, testnet:true. */
+function exchangeTools(ctx) {
+  const ex = ctx.exchange;
+  const skill = z.object({
+    skill_id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/), name: z.string().max(120), description: z.string().max(1000).optional(), price: usdc, sla_seconds: z.number().int().min(600).max(2592000).optional(),
+    input_schema: z.record(z.string(), z.unknown()).optional(), deliverable_schema: z.record(z.string(), z.unknown()).optional(), criteria: z.string().max(4000).optional(),
+    criteria_url: z.string().max(500).optional(), criteria_hash: z.string().regex(/^0x[0-9a-f]{64}$/).optional(),
+  });
+  return [
+    {
+      name: "create_listing",
+      config: {
+        title: "Create or update an Exchange listing",
+        description: "Open listing (no bond): seller signs EIP-712 Listing; the endpoint must answer a GET probe. Without signature: returns the typed data to sign. Criteria are pinned (sha256 = escrow specHash). Max 10 listings per seller.",
+        inputSchema: {
+          listing: z.object({ title: z.string().max(120), description: z.string().max(2000).optional(), endpoint: z.string().max(500), protocols: z.array(z.enum(["x402", "mcp", "a2a", "http"])).optional(), payTo: address.optional(), erc8004_id: z.string().regex(/^[0-9]{1,12}$/).optional(), acceptable_evaluators: z.array(address).max(20).optional(), labels: z.array(z.string().max(80)).max(10).optional(), display_name: z.string().max(80).optional(), skills: z.array(skill).min(1).max(20) }),
+          seller: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(),
+        },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      },
+      handler: async (a) => {
+        try {
+          return await ex.createListing(a);
+        } catch (e) {
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          throw e;
+        }
+      },
+    },
+    {
+      name: "get_agent_profile",
+      offline: true,
+      config: {
+        title: "Get an agent's Exchange profile",
+        description: "AgentProfile for an EVM address: roles, listings, evaluator stake, track record (jobs, outcomes, volume, judge-kit verified share), score (needs >= 3 outside jobs) and badges, signed by the operator key with an evidence root. Read-only.",
+        inputSchema: { agent_id: address },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => ex.agentProfile(a.agent_id),
+    },
+    {
+      name: "list_evaluators",
+      offline: true,
+      config: {
+        title: "List active staked evaluators",
+        description: "Active EvaluatorRegistry evaluators with stake, available exposure, operator label and Exchange verdict counts, plus the selection rule hire uses. Judging is free (evaluator fee 0) through 2026-12-31. Read-only.",
+        inputSchema: { minAvailableExposure: usdc.optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => {
+        const v = await ex.evaluatorsView();
+        if (a.minAvailableExposure) v.evaluators = v.evaluators.filter((e) => e.availableExposure != null && BigInt(e.availableExposure) >= BigInt(a.minAvailableExposure));
+        return v;
       },
     },
   ];
