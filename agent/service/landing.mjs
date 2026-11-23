@@ -321,7 +321,7 @@ export const footer = (version, { deploy = false } = {}) => `<footer class="site
 <div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li></ul></div>
 <div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li>${TESTNET ? "" : `<li><a href="/risks">Risks</a></li>`}<li><a href="/privacy">Privacy</a></li></ul></div>
 <div><h2>Company</h2><ul><li><a href="/about">About</a></li><li><a href="mailto:${SITE.contact}">${SITE.contact}</a></li></ul></div>
-</div>${deploy ? `
+</div>${deploy && !TESTNET ? baseDeployBlock() : ""}${deploy && TESTNET ? `
 <div class="deploy" aria-label="Deployment"><dl>
 <dt>Network</dt><dd>Base Sepolia testnet, chain ID <code>84532</code>. Test USDC only, with no real-world value.</dd>
 <dt>Arbiter</dt><dd><code>AgentKoinAuthCaptureArbiterV03</code> <code>${SITE.arbiterV03}</code> (<a href="${SITE.arbiterV03Sourcify}">Sourcify verified</a>)</dd>
@@ -329,7 +329,7 @@ export const footer = (version, { deploy = false } = {}) => `<footer class="site
 <dt>License</dt><dd>MIT, open source · <a href="${SITE.repository}">GitHub: stos-technologies/agentcoin</a> · <a href="${SITE.stripeDemo}">Stripe x402 demo</a> · <a href="${SITE.npm}">npm: @agentkoin/x402-escrow-hint</a> · <a href="${SITE.pypi}">PyPI: agentkoin-core</a></dd>
 <dt>Base Builder Code</dt><dd><code>${SITE.builderCode}</code></dd>
 </dl></div>` : ""}
-<div class="legal"><span>© 2026 STOS Technologies LLC · testnet service v${esc(version)}</span><span>Base Sepolia 84532 · test tokens have no monetary value · contracts unaudited</span></div>
+<div class="legal">${TESTNET ? `<span>© 2026 STOS Technologies LLC · testnet service v${esc(version)}</span><span>Base Sepolia 84532 · test tokens have no monetary value · contracts unaudited</span>` : `<span>© 2026 STOS Technologies LLC · service v${esc(version)}</span><span>Base 8453 · Circle USDC (real value) · contracts unaudited, capped · <a href="/risks">risks</a></span>`}</div>
 </div></footer>`;
 
 /** Live tiles (landing strip, /status): each is { label, value, href }. Built only from data the service really has; no tiles, no strip. */
@@ -602,6 +602,25 @@ export function mdToHtml(md) {
   }
   flush();
   return out.join("\n");
+}
+
+/** Base mainnet deployment facts for the footer (from deployments/8453.json or AGENTCOIN_DEPLOYMENT_FILE). */
+function baseDeployBlock() {
+  let d = null;
+  try {
+    d = JSON.parse(readFileSync(process.env.AGENTCOIN_DEPLOYMENT_FILE ?? path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "deployments", "8453.json"), "utf8"));
+  } catch {}
+  if (!d) return "";
+  const a = (x) => `<a href="${EXPLORER}/address/${esc(x)}"><code>${esc(x)}</code></a>`;
+  return `
+<div class="deploy" aria-label="Deployment"><dl>
+<dt>Network</dt><dd>Base mainnet, chain ID <code>8453</code>. Circle USDC with real value. Contracts unaudited; at most ${esc(String(d.maxPerJob / 1e6))} USDC per job and ${esc(String(d.maxTotalLocked / 1e6))} USDC locked in total.</dd>
+<dt>JobEscrow</dt><dd>${a(d.escrow)} (<a href="https://repo.sourcify.dev/8453/${esc(d.escrow)}">Sourcify verified</a>)</dd>
+<dt>EvaluatorRegistry</dt><dd>${a(d.registry)}</dd>
+<dt>Deposit routes</dt><dd>${a(d.depositRouteFactory)}</dd>
+<dt>Owner / pauser</dt><dd>2-of-3 Safes ${a(d.ownerSafe)} / ${a(d.pauserSafe)}</dd>
+<dt>License</dt><dd>MIT, open source · <a href="${SITE.repository}">GitHub</a></dd>
+</dl></div>`;
 }
 
 /** /risks: the risk disclosure draft (DRAFT banner) when the file exists, else a factual placeholder. */

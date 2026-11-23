@@ -178,7 +178,7 @@ function send_(res, status, body, type, headers = {}) {
   // data endpoints and signed artifacts pass through untouched. Identity on testnets (TESTNET short-circuits).
   res.end(!TESTNET && (String(type).startsWith("text/") || status === 402 || res.__copy) ? netCopy(body) : body);
 }
-const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
+const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json|agentkoin-exchange\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json|v1\/earn|v1\/stats)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
 function sendRaw_(res, status, body, type, headers = {}) {
   res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
   res.end(body);
@@ -1673,7 +1673,7 @@ export function createApp(opts = {}) {
     return {
     openapi: "3.1.0",
     info: {
-      title: "AgentKoin testnet service: index, router, escrow",
+      title: TESTNET ? "AgentKoin testnet service: index, router, escrow" : "AgentKoin service: index, router, escrow",
       version: VERSION,
       description: "Formerly AgentCoin. Ticker AGK. Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
       contact: { url: "https://github.com/stos-technologies/agentcoin" },
@@ -1966,6 +1966,7 @@ export function createApp(opts = {}) {
       return res.end(req.method === "HEAD" ? undefined : buf);
     }
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/free" || p === "/free/" || p === "/free.json")) {
+      if (!TESTNET) return json(res, 404, { error: "not_found", reason: { code: "NO_FREE_OFFER", detail: "no free USDC offer on Base mainnet" } });
       const o = freeOffer({ baseUrl: cfg.publicUrl });
       if (p === "/free.json" || !wantsHtml(req.headers.accept, u.searchParams.get("format"))) return json(res, 200, o, { "cache-control": "public, max-age=300", vary: "Accept" });
       return send_(res, 200, freeHtml(o), "text/html; charset=utf-8", { "cache-control": "public, max-age=300", vary: "Accept" });
@@ -1993,7 +1994,7 @@ export function createApp(opts = {}) {
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
-        return json(res, 200, { service: "AgentKoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });

@@ -537,7 +537,7 @@ export class Exchange {
       exchangeFee: {
         bps: Number(this.feeBps), percent: `${Number(this.feeBps) / 100}%`, min: String(this.feeMin), minUsdc: String(Number(this.feeMin) / 1e6), minAppliesBelow: this.feeBps > 0n ? String((this.feeMin * 10_000n) / this.feeBps) : null, cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
         rule: `fee = max(ceil(price * ${this.feeBps} / 10000), ${this.feeMin}); total charged to the buyer = price + fee; the escrow job amount (paid to the seller on a complete verdict) = price`,
-        recipient: this.feeRecipient, value: "test USDC on Base Sepolia (testnet); no real value",
+        recipient: this.feeRecipient, value: TESTNET ? "test USDC on Base Sepolia (testnet); no real value" : "Circle USDC on Base mainnet; real value",
         appliesTo: ["Exchange listing hires", "Exchange open-jobs board jobs"], notAppliedTo: ["JobEscrow protocol fee (feeBps 0)", "evaluator judging (evaluatorFeeBps 0)", "direct escrow jobs outside the Exchange (/v1/notarize, /v1/quote, createJob)"],
         settlement: "x402: a second EIP-3009 authorization (payload.feeAuthorization) to the fee recipient, submitted by the relayer after the escrow settle; unsigned path: USDC.transfer(recipient, fee) tx reported as feeTx in the receipt",
       },
