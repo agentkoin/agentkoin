@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IArbitrator, IArbitrable} from "../interfaces/IArbitrator.sol";
 import {IOptimisticOracleV3, IOptimisticOracleV3CallbackRecipient} from "./IExternalArbitration.sol";
 
@@ -17,7 +18,7 @@ import {IOptimisticOracleV3, IOptimisticOracleV3CallbackRecipient} from "./IExte
 ///      and a new one can be made. One live proposal per dispute. Bonds and DVM fees are UMA's;
 ///      the adapter holds no bond after assertTruth. tokenFee is what arbitrables pay in rule()
 ///      (withdrawable by owner; may be 0).
-contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipient {
+contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipient, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     struct Request {
@@ -45,6 +46,8 @@ contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipie
     event RulingProposed(uint256 indexed disputeId, bytes32 indexed assertionId, address proposer, uint16 payoutBps);
     event ProposalRejected(uint256 indexed disputeId, bytes32 indexed assertionId);
     event RulingForwarded(uint256 indexed disputeId, bytes32 indexed assertionId, uint16 payoutBps);
+    event LivenessSet(uint64 liveness);
+    event TokenFeeSet(uint256 fee);
 
     error NotOwner();
     error NotArbitrable();
@@ -53,13 +56,19 @@ contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipie
     error AlreadyRuled();
     error ProposalPending(bytes32 assertionId);
     error InvalidPayout();
+    error ZeroAddress();
 
     constructor(IOptimisticOracleV3 oracle_, IERC20 currency_, address owner_, uint64 liveness_, uint256 tokenFee_) {
+        if (address(oracle_) == address(0) || address(currency_) == address(0) || owner_ == address(0)) {
+            revert ZeroAddress();
+        }
         oracle = oracle_;
         currency = currency_;
         owner = owner_;
         liveness = liveness_;
         tokenFee = tokenFee_;
+        emit LivenessSet(liveness_);
+        emit TokenFeeSet(tokenFee_);
     }
 
     modifier onlyOwner() {
@@ -74,10 +83,12 @@ contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipie
 
     function setLiveness(uint64 l) external onlyOwner {
         liveness = l;
+        emit LivenessSet(l);
     }
 
     function setTokenFee(uint256 fee) external onlyOwner {
         tokenFee = fee;
+        emit TokenFeeSet(fee);
     }
 
     function withdrawToken(IERC20 t, address to, uint256 amount) external onlyOwner {
@@ -124,7 +135,7 @@ contract UMAArbitratorAdapter is IArbitrator, IOptimisticOracleV3CallbackRecipie
     }
 
     /// @notice Anyone: propose the ruling; pulls proposalBond() of `currency` from the caller.
-    function proposeRuling(uint256 disputeId, uint16 payoutBps) external returns (bytes32 assertionId) {
+    function proposeRuling(uint256 disputeId, uint16 payoutBps) external nonReentrant returns (bytes32 assertionId) {
         Request storage r = requests[disputeId];
         if (r.arbitrable == address(0)) revert UnknownDispute();
         if (r.ruled) revert AlreadyRuled();

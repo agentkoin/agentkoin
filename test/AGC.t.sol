@@ -53,7 +53,7 @@ contract AGCTest is BaseTest {
             treasury,
             IArbitrator(address(arb)),
             c,
-            owner
+            owner, owner, type(uint256).max, type(uint256).max
         );
         require(address(agcEscrow) == predictedEscrow, "escrow prediction");
         address[] memory ks = new address[](1);

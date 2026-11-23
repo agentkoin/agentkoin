@@ -43,7 +43,7 @@ contract DeployTestnet is Script {
     }
 
     /// @dev Virtuals ACP v2 USDC on Base Sepolia (and BSC/Arc testnets): Virtual-Protocol/acp-node-v2
-    ///      @392dcc6 src/core/constants.ts USDC_ADDRESSES[baseSepolia.id]. Distinct from Circle's token above.
+    ///      (commit 392dcc6) src/core/constants.ts USDC_ADDRESSES[baseSepolia.id]. Distinct from Circle's token above.
     address internal constant VIRTUALS_BASE_SEPOLIA_USDC = 0xECc22a8F6fD62388498fBa19813E214605a2BDb3;
 
     /// @dev Payment token for the whole stack (registry stake, escrow, adapter): env USDC wins, else
@@ -89,7 +89,7 @@ contract DeployTestnet is Script {
         ec.evalWindow = uint64(vm.envOr("EVAL_WINDOW", uint256(1 hours)));
         ec.challengeWindow = uint64(vm.envOr("CHALLENGE_WINDOW", uint256(600)));
         o.escrow = address(
-            new JobEscrow(IERC20(usdc), IEvaluatorRegistry(o.registry), treasury, IArbitrator(o.arb), ec, deployer)
+            new JobEscrow(IERC20(usdc), IEvaluatorRegistry(o.registry), treasury, IArbitrator(o.arb), ec, deployer, deployer, type(uint256).max, type(uint256).max)
         );
         o.adapter = address(
             new ERC8183EvaluatorAdapter(

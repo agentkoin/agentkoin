@@ -103,7 +103,7 @@ abstract contract BaseTest is Test {
             treasury,
             IArbitrator(address(arb)),
             Defaults.escrowConfig(),
-            owner
+            owner, owner, type(uint256).max, type(uint256).max
         );
         adapter = new ERC8183EvaluatorAdapter(
             token,

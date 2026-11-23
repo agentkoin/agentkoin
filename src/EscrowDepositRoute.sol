@@ -100,6 +100,7 @@ contract EscrowDepositRoute is ReentrancyGuard {
     error SweepPending(uint64 sweepableAt);
     error SweepNotStarted();
     error SweepDelayNotElapsed(uint64 sweepableAt);
+    error ZeroAddress();
 
     constructor(
         IERC20 token_,
@@ -110,6 +111,7 @@ contract EscrowDepositRoute is ReentrancyGuard {
         uint64 deadlineSeconds_,
         bytes32 specHash_
     ) {
+        if (escrow_ == address(0) || provider_ == address(0) || evaluator_ == address(0)) revert ZeroAddress();
         factory = msg.sender;
         token = token_;
         escrow = escrow_;
@@ -400,6 +402,7 @@ contract EscrowDepositRouteFactory is Ownable2Step {
     {
         if (cfg.sweepDelay == 0) revert InvalidSweepDelay();
         if (cfg.treasury == address(0)) revert InvalidTreasury();
+        if (address(token_) == address(0) || escrow_ == address(0)) revert ZeroAddress();
         token = token_;
         escrow = escrow_;
         sweepDelay = cfg.sweepDelay;
@@ -653,6 +656,7 @@ contract EscrowDepositRouteFactory is Ownable2Step {
     function deploy(Offer calldata o) public returns (address route) {
         route = routeFor(o);
         if (route.code.length > 0) return route;
+        if (o.provider == address(0) || o.evaluator == address(0)) revert ZeroAddress();
         bytes memory code = _initCode(o);
         bytes32 salt = _salt(o);
         assembly {
