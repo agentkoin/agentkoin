@@ -96,3 +96,16 @@ test("machine versions are built from the page text only (no v3 template markup 
     assert.match(html, /class="agentbar"/); assert.match(html, new RegExp(`href="${p}\\?format=json"`));
   }
 });
+
+test("trust page is paged: 39 rows stay under 45 KB, counters cover all rows, page links and clamping work, the full list stays in JSON", () => {
+  const jobs = Array.from({ length: 39 }, (_, i) => job({ jobId: String(i + 1), ourVerify: { ok: true, passed: 10, failed: 0, skipped: 1 }, verifyCommand: "npx @agentkoin/judge-kit@testnet verify " + (i + 1) }));
+  const doc = { generatedAt: "2026-11-22T00:00:00Z", source: "https://agentcoinhq.com", jobs };
+  const p1 = trustPageHtml(doc, { version: "x", alt: "a" });
+  assert.ok(Buffer.byteLength(p1) < 45_000, `page 1 is ${Buffer.byteLength(p1)} bytes`);
+  assert.equal((p1.match(/<tr id="job-/g) ?? []).length, 12);
+  assert.match(p1, /Showing jobs 1-12 of 39/); assert.match(p1, /href="\/trust\?page=2"/); assert.match(p1, /\/trust\/jobs\.json/);
+  assert.match(p1, /<b>39<\/b><span>jobs listed/);
+  const p4 = trustPageHtml(doc, { version: "x", alt: "a", page: "4" });
+  assert.equal((p4.match(/<tr id="job-/g) ?? []).length, 3); assert.match(p4, /Showing jobs 37-39 of 39/);
+  for (const bad of ["99", "0", "-2", "abc", "1.5"]) { const h = trustPageHtml(doc, { version: "x", alt: "a", page: bad }); assert.ok((h.match(/<tr id="job-/g) ?? []).length > 0 && Buffer.byteLength(h) < 45_000, bad); }
+});

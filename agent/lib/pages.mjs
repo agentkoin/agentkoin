@@ -121,10 +121,15 @@ function trustRow(j) {
 }
 
 /** /trust page HTML from a trust document ({ generatedAt, source, jobs[] }). */
-export function trustPageHtml(doc, { version, alt }) {
+export const TRUST_PAGE_SIZE = 12;
+export function trustPageHtml(doc, { version, alt, page: pg = 1 }) {
   const jobs = (Array.isArray(doc?.jobs) ? doc.jobs : []).filter((j) => j && typeof j === "object");
   const sorted = jobs.slice().sort((a, b) => (a.escrowVersion === b.escrowVersion ? Number(b.jobId) - Number(a.jobId) : String(a.escrowVersion ?? "") < String(b.escrowVersion ?? "") ? 1 : -1));
   const counters = trustCounters(jobs);
+  const pages = Math.max(1, Math.ceil(sorted.length / TRUST_PAGE_SIZE));
+  const cur = Math.min(pages, Math.max(1, Number.isInteger(Number(pg)) ? Number(pg) : 1));
+  const shown = sorted.slice((cur - 1) * TRUST_PAGE_SIZE, cur * TRUST_PAGE_SIZE);
+  const pager = pages > 1 ? `<nav class="tmeta" aria-label="Receipt pages">Showing jobs ${(cur - 1) * TRUST_PAGE_SIZE + 1}-${Math.min(sorted.length, cur * TRUST_PAGE_SIZE)} of ${sorted.length}. ${cur > 1 ? `<a href="/trust${cur - 1 > 1 ? `?page=${cur - 1}` : ""}">Newer</a> ` : ""}${Array.from({ length: pages }, (_, i) => i + 1).map((n) => n === cur ? `<b aria-current="page">${n}</b>` : `<a href="/trust${n > 1 ? `?page=${n}` : ""}">${n}</a>`).join(" ")} ${cur < pages ? `<a href="/trust?page=${cur + 1}">Older</a>` : ""} The full list is <a href="/trust/jobs.json">/trust/jobs.json</a>.</nav>` : "";
   const base = String(doc?.source ?? "https://agentcoinhq.com");
   const strip = `<div class="stats" role="list" aria-label="Counts from /trust/jobs.json" style="margin-top:32px;border-top:1px solid var(--i8)">${counters.map(([l, v]) => `<div class="stat" role="listitem"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("")}</div>`;
   const notice = `<p class="notice" role="note"><span><strong>Testnet only.</strong> Base Sepolia (chainId 84532) with Circle test USDC, which has no value. Concordium anchors are on Concordium testnet. Contracts are unaudited. Fee: 0%.</span></p>`;
@@ -137,7 +142,8 @@ export function trustPageHtml(doc, { version, alt }) {
 <p>"Our last run" shows pass/fail/skip counts from running the same command ourselves; failures are listed as they came out, with the cause where known. Most failures say the verifier could not find published bytes that hash to the on-chain criteria or deliverable hash. Job 26 fails the payment-flow check because it was funded through the CrossCurrencySettler.</p>
 <p>Parties marked "outside" are not STOS Technologies. Labels for outside parties come from their own public statements; "STOS" rows are our own test wallets and evaluators, and we label them that way on purpose.</p></details>
 <div class="tw"><table class="jobs"><thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Amount</th><th scope="col">Client</th><th scope="col">Evaluator</th><th scope="col">Proof</th><th scope="col">Verify</th></tr></thead>
-<tbody>${sorted.map(trustRow).join("\n")}</tbody></table></div>
+<tbody>${shown.map(trustRow).join("\n")}</tbody></table></div>
+${pager}
 ${jobs.some((j) => j.badge) ? `<p class="tmeta" id="badge-note">Concordium registry badge (testnet): a Concordium testnet Agent Registry badge (token 1341) held by the evaluator. Owner account uses a testnet identity: shows a registered, accountable agent entry, not a verified human.</p>` : ""}
 <p class="tmeta">${doc?.generatedAt ? `Generated ${esc(doc.generatedAt)} from ${esc(base)} public proof endpoints. ` : ""}Machine-readable: <a href="/trust/jobs.json">/trust/jobs.json</a> (also GET /trust with Accept: application/json). Proof signer key: <a href="/.well-known/jwks.json">jwks.json</a>. Source: <a href="https://github.com/stos-technologies/agentcoin">github.com/stos-technologies/agentcoin</a>. STOS Technologies LLC.</p>
 </div>`;

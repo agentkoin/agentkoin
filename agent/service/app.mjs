@@ -1891,7 +1891,7 @@ export function createApp(opts = {}) {
           doc = jb ? JSON.parse(jb.toString("utf8")) : null;
           if (doc && exchange.trustRows().length) doc = exchange.mergeTrust(doc);
         } catch { doc = null; }
-        if (doc && Array.isArray(doc.jobs) && doc.jobs.length) buf = Buffer.from(trustPageHtml(doc, { version: VERSION, alt: BRAND_ALT }));
+        if (doc && Array.isArray(doc.jobs) && doc.jobs.length) buf = Buffer.from(trustPageHtml(doc, { version: VERSION, alt: BRAND_ALT, page: u.searchParams.get("page") ?? 1 }));
       }
       if (!buf) return json(res, 404, { error: "no trust page published" });
       res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
