@@ -17,7 +17,7 @@ import { keccak256, toBytes, getAddress, parseEventLogs, isHex, erc20Abi as erc2
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
-import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
+import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex, listNeedsFreshScan, evaluatorListCacheValid } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
@@ -786,6 +786,7 @@ export function createApp(opts = {}) {
   let fullCache = null;
   let evIndexReady = false;
   let evIndexInFlight = null;
+  let evGeneration = 0; // bumped whenever a refresh completes; a list built under an older generation is never cached
   // Cold-start fix: the last completed scan is persisted in stateDir and served at boot while a single-flight
   // background refresh runs. No cache file => old behaviour (the first request awaits the live scan).
   const scanCacheFile = path.join(cfg.stateDir, "stake-scan-cache.json");
@@ -857,6 +858,7 @@ export function createApp(opts = {}) {
         scanAtMs = nowMs();
         scanSource = "live";
         scanFailed = false;
+        evGeneration++;
         evList = null; // drop any pre-index snapshot so the next list includes track records
         fullCache = null;
         persistScan();
@@ -870,7 +872,12 @@ export function createApp(opts = {}) {
   async function evaluatorList() {
     if (opts.activeEvaluators) return opts.activeEvaluators(); // tests: offline selectable list (no RPC)
     if (shouldAwaitJobIndex(evIndexReady, evIndexInFlight)) await evIndexInFlight.catch(() => {});
-    if (shouldCacheEvaluatorList(evIndexReady) && evList && Date.now() - evList.at < 60_000) return evList.v;
+    if (listNeedsFreshScan({ indexReady: evIndexReady, scanAtMs, ttlMs: scanTtlMs, now: nowMs() })) {
+      // single-flight, TTL-gated; wait (bounded) so a newly staked evaluator is in `list`, not only in `all`
+      await Promise.race([refreshEvaluatorIndex().catch(() => {}), new Promise((r) => setTimeout(r, 8000).unref?.())]);
+    }
+    if (evaluatorListCacheValid({ indexReady: evIndexReady, cached: evList, now: Date.now(), generation: evGeneration })) return evList.v;
+    const gen = evGeneration;
     const c = contracts();
     const def = defaultEvaluator();
     const rows = await Promise.all(
@@ -880,7 +887,7 @@ export function createApp(opts = {}) {
       }),
     );
     const v = rows.filter((r) => r.active);
-    if (shouldCacheEvaluatorList(evIndexReady)) evList = { at: Date.now(), v };
+    if (shouldCacheEvaluatorList(evIndexReady) && gen === evGeneration) evList = { at: Date.now(), v, generation: gen };
     return v;
   }
   async function evaluatorsBlock(ev = null) {
