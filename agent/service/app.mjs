@@ -19,7 +19,7 @@ import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChai
 import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
-import { SITE_ROUTES, sitePageHtml } from "./site.mjs";
+import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader } from "./site.mjs";
 import { wantsHtml, landingHtml, privacyHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -1799,8 +1799,11 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
     if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
       // informational human site (static HTML; fee numbers come from exchange.fees())
-      const html = sitePageHtml(p, { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT });
-      return send_(res, 200, html, "text/html; charset=utf-8", { "cache-control": "public, max-age=300" });
+      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT };
+      const kind = negotiate(req.headers.accept, u.searchParams.get("format"));
+      const hdr = { "cache-control": "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
+      if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); return send_(res, 200, m.body, m.type, hdr); }
+      return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/privacy") return send_(res, 200, privacyHtml({ version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && BRAND_FILES[p]) {
@@ -1883,8 +1886,9 @@ export function createApp(opts = {}) {
       if ((req.method === "GET" || req.method === "HEAD") && p === "/") {
         // AD-012: browsers (Accept prefers text/html) get the landing page; everything else the unchanged JSON index.
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
-        if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { vary: "Accept" });
-        return json(res, 200, { service: "AgentKoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept" });
+        if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
+        if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        return json(res, 200, { service: "AgentKoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
