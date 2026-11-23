@@ -1,17 +1,23 @@
 # AgentKoin judge kit
 
-> Testnet only: Base Sepolia (eip155:84532), test USDC, no real value.
+> Two builds, one code base. `@agentkoin/judge-kit@mainnet` defaults to **Base mainnet (eip155:8453), Circle USDC with real value**; the contracts are unaudited and capped (50 USDC per job, 500 USDC total). `@agentkoin/judge-kit@testnet` defaults to Base Sepolia (eip155:84532), test USDC, no real value. Either build takes `--network base|base-sepolia` (or env `JUDGE_NETWORK`).
 
-Evaluator starter kit and evalWindow watcher for JobEscrow v0.6 (AD-014 `verdictScheduled`). Base Sepolia (84532), testnet only. Node >= 22.18, dependency: `viem`.
+Evaluator starter kit and evalWindow watcher for JobEscrow v0.6 (AD-014 `verdictScheduled`). Node >= 22.18, dependency: `viem`. Output: JSON lines on stdout.
 
-Default escrow: `0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c`. Default RPC: `https://sepolia.base.org`. Output: JSON lines on stdout.
+| Network | Default escrow | Default registry | Default RPC |
+|---|---|---|---|
+| base (mainnet build) | `0xB647158dE59588e1070d616BDB31459d610CE885` | `0x180278C990d65a1301fE311623FEeC808d5768E0` | `https://mainnet.base.org` |
+| base-sepolia (testnet build) | `0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c` | `0x30576DE005df028D1947C56dEcc85a2a5612036a` | `https://sepolia.base.org` |
+
+Risks of using AgentKoin on Base mainnet: https://agentcoinhq.com/risks
 
 ## Install (npm)
-    npx @agentkoin/judge-kit@testnet --help
-    npx @agentkoin/judge-kit@testnet profile --key ./my.key --name my-judge --dry-run
-    npm install -g @agentkoin/judge-kit@testnet   # then: agentkoin-judge-kit judge|watch|profile ...
+    npx @agentkoin/judge-kit@mainnet --help
+    npx @agentkoin/judge-kit@mainnet profile --key ./my.key --name my-judge --dry-run
+    npm install -g @agentkoin/judge-kit@mainnet   # then: agentkoin-judge-kit judge|watch|profile ...
+    npx @agentkoin/judge-kit@testnet --help         # Base Sepolia build
 
-`@agentkoin/judge-kit@0.1.0-testnet` is published under the npm dist-tag `testnet`; the installed command is `agentkoin-judge-kit`. The `agentkoin-judge-kit <command>` CLI takes the same options as `node src/<command>.ts` below.
+Versions ending in `-mainnet` are published under the npm dist-tag `mainnet`, versions ending in `-testnet` under `testnet`; the installed command is `agentkoin-judge-kit`. The `agentkoin-judge-kit <command>` CLI takes the same options as `node src/<command>.ts` below.
 
 ## Verify a job (trustless)
     npx @agentkoin/judge-kit@testnet verify <jobId> [--escrow 0x..] [--rpc URL] [--json] [--no-sourcify]

@@ -4,13 +4,14 @@
 // bytes. Read-only: no private key, no signer, no write calls. Exit 0 when no check failed, 1 otherwise, 2 on usage error.
 import { readFileSync } from "node:fs";
 import { createPublicClient, http } from "viem";
-import { baseSepolia } from "viem/chains";
+import { base, baseSepolia } from "viem/chains";
+import { NET } from "./network.mjs";
 import { verifyConcordiumAnchor, sdkNodeReader, proxyNodeReader, DEFAULT_CCD_GRPC } from "./ccd-anchor.mjs";
 import { checkBadge } from "./ccd-badge.mjs";
 import { collect, evaluateChecks, describeEvidence, verifyProofSignature, crossCheck, addressFromProofJwk, ESCROWS } from "./job-proof.mjs";
 
-const DEFAULT_ESCROW = "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D";
-const DEFAULT_RPCS = ["https://base-sepolia-rpc.publicnode.com", "https://sepolia.base.org"];
+const DEFAULT_ESCROW = NET.verifyEscrow;
+const DEFAULT_RPCS = NET.rpcs;
 
 export function parseArgs(argv) {
   const o = { _: [], flags: {} };
@@ -26,7 +27,7 @@ export function parseArgs(argv) {
 export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, server = "https://agentcoinhq.com", proofFile, window, sourcify = true, noServer = false, client = null, fetchBytes, log = () => {}, concordium = true, ccdGrpc, ccdProxy, ccdReader = null, ccdSender = null, badge = null, fetchImpl = fetch }) {
   const url = rpc ?? DEFAULT_RPCS[0];
   const w = Number(window ?? (/publicnode/.test(url) ? 50000 : 200));
-  client ??= createPublicClient({ chain: baseSepolia, transport: http(url) });
+  client ??= createPublicClient({ chain: NET.chainId === 8453 ? base : baseSepolia, transport: http(url) });
   let proof = null;
   const notes = [];
   try {

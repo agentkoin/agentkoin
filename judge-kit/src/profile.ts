@@ -8,9 +8,10 @@ import { keccak256, toBytes, getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Hex } from "viem";
 import { jcs, j } from "./lib.ts";
+import { NET } from "./verify/network.mjs";
 
 export const PROFILE_TYPE = "agentkoin-evaluator-profile/v1";
-export const DEFAULT_REGISTRY = "0x30576DE005df028D1947C56dEcc85a2a5612036a";
+export const DEFAULT_REGISTRY = NET.registry;
 export const DEFAULT_SERVICE = "https://agentcoinhq.com";
 
 export type Profile = {
@@ -39,7 +40,7 @@ export async function main(): Promise<number> {
       name: { type: "string" }, url: { type: "string" }, contact: { type: "string" },
       "verdict-endpoint": { type: "string" }, "criteria-kinds": { type: "string" },
       registry: { type: "string", default: process.env.JUDGE_REGISTRY ?? DEFAULT_REGISTRY },
-      "chain-id": { type: "string", default: "84532" },
+      "chain-id": { type: "string", default: String(NET.chainId) },
       service: { type: "string", default: process.env.JUDGE_SERVICE_URL ?? DEFAULT_SERVICE },
       "issued-at": { type: "string" },
       "dry-run": { type: "boolean", default: false },

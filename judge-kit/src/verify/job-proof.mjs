@@ -11,11 +11,13 @@ export const PROOF_SCHEMA = "agentkoin-job-proof/v1";
 export const ESCROWS = {
   "0x4eaf6d09f8c22980bb16e719779ace73a7b1cb3d": { version: "v0.5", deployBlock: 52030644 },
   "0xd6e00d3419c16a3bee1b8cc030a7062bf2014b2c": { version: "v0.6", deployBlock: 59708557 },
+  "0xb647158de59588e1070d616bdb31459d610ce885": { version: "v0.6-mainnet", deployBlock: 61301651 }, // Base mainnet (8453)
 };
 // Known CrossCurrencySettler contracts (AD-009). A job funded through one of these is paid in another token by the client, swapped to USDC by the settler,
 // and the settler transfers the USDC into the escrow. The path is accepted only when ALL on-chain facts below hold in the fund tx.
 export const CROSS_CURRENCY_SETTLERS = ["0x6258d112bf27006287253424a1fa877c607b564a"];
 export const USDC_84532 = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+export const USDC_BY_CHAIN = { 84532: USDC_84532, 8453: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" };
 export const NOTARY_SPEC_TEXT = "agentcoin-notary/v1: JSON receipt {v, digest, note, jobId, client, settleTx, notarizedAt, chainId}; deliverableHash = keccak256(RFC8785(receipt))";
 // Legacy v0.5 testnet jobs #1-4 were opened by STOS's own smoke scripts (script/SmokeTestnet.s.sol, agent/scripts/sepolia-v03.mjs, agent/x402/server.mjs) with
 // literal strings as spec/deliverable commitments, so no criteria or receipt document was ever published. The strings are public here; a job verifies only
@@ -227,7 +229,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   let payment = null;
   if (created) {
     const tf = created.tx;
-    const usdc = ev.chainId === 84532 ? USDC_84532 : null;
+    const usdc = USDC_BY_CHAIN[ev.chainId] ?? null;
     const xfers = parseEventLogs({ abi: ERC20_EVENTS, logs: tf.logs.filter((l) => (usdc ? same(l.address, usdc) : true)), eventName: "Transfer", strict: false });
     const intoEscrow = xfers.filter((x) => same(x.args.to, escrow));
     const first = intoEscrow[0];
@@ -254,7 +256,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   ev.ruled = ruled && { arbitrator: getAddress(ruled.arbitrator), verdictPayoutBps: Number(ruled.verdictPayoutBps), rulingPayoutBps: Number(ruled.rulingPayoutBps), overturned: !!ruled.overturned, txHash: ruled.tx.hash, blockNumber: String(ruled.tx.blockNumber) };
   ev.settled = settled && { payoutBps: Number(settled.payoutBps) };
   if (settled) {
-    const usdc = ev.chainId === 84532 ? USDC_84532 : null;
+    const usdc = USDC_BY_CHAIN[ev.chainId] ?? null;
     const xs = parseEventLogs({ abi: ERC20_EVENTS, logs: settled.tx.logs.filter((l) => (usdc ? same(l.address, usdc) : true)), eventName: "Transfer", strict: false });
     const out = xs.filter((x) => same(x.args.from, escrow)).map((x) => ({ from: getAddress(x.args.from), to: getAddress(x.args.to), value: String(x.args.value), logIndex: x.logIndex }));
     const sum = (a) => out.filter((x) => same(x.to, a)).reduce((t, x) => t + BigInt(x.value), 0n);

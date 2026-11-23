@@ -4,9 +4,10 @@ import { readFile } from "node:fs/promises";
 import { createPublicClient, defineChain, http, parseAbi, getAddress } from "viem";
 import type { Address, Hex, PublicClient } from "viem";
 
-export const DEFAULT_ESCROW = "0xd6E00d3419C16a3bEE1B8CC030A7062bf2014b2c";
-export const DEFAULT_RPC = "https://sepolia.base.org";
-export const CHAIN_ID = 84532;
+import { NET } from "./verify/network.mjs";
+export const DEFAULT_ESCROW = NET.escrow;
+export const DEFAULT_RPC = NET.rpc;
+export const CHAIN_ID = NET.chainId;
 export const STATES = ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"] as const;
 
 export const escrowAbi = parseAbi([
