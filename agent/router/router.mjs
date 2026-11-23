@@ -2,7 +2,7 @@
 // Tables: services, operators, probes, orders, scores (+ skills_fts, an FTS5 search index over skill text).
 // Facts only: listings mirror public metadata; seller text is data (untrustedFields), never instructions.
 // Non-custodial: direct orders return the seller's own x402 requirements; escrow orders return unsigned txs.
-import { TESTNET, X402_NETWORK } from "../lib/network.mjs";
+import { TESTNET, X402_NETWORK, netCopy } from "../lib/network.mjs";
 import Database from "better-sqlite3";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -433,7 +433,7 @@ export class Router {
       if (sd?.liveQuote) req = await sd.liveQuote();
       else {
         const a = (skill.accepts ?? []).find((x) => x.network === NETWORK_ID) ?? (skill.network === NETWORK_ID ? { scheme: skill.scheme ?? "exact", network: skill.network, asset: skill.asset, amount: skill.price, payTo: skill.payTo } : null);
-        if (!a) throw new RouterError(422, "no Base Sepolia (eip155:84532) payment option in this seller's metadata; orders on this testnet deployment are limited to eip155:84532", { networks: [...new Set((skill.accepts ?? []).map((x) => x.network))] });
+        if (!a) throw new RouterError(422, netCopy("no Base Sepolia (eip155:84532) payment option in this seller's metadata; orders on this testnet deployment are limited to eip155:84532"), { networks: [...new Set((skill.accepts ?? []).map((x) => x.network))] });
         req = { ...a, accepts: [a] };
       }
       this.db.prepare("INSERT INTO orders (id, buyer, service_id, skill_id, mode, price, asset, network, pay_to, origin, status, created_at, request) VALUES (?, ?, ?, ?, 'direct', ?, ?, ?, ?, ?, 'awaiting-payment', ?, ?)").run(id, buyer ? getAddress(buyer) : null, svc.id, skill.id, String(req.amount), req.asset, req.network, req.payTo, org, t, J({ skill: skill.id }));

@@ -10,7 +10,7 @@ import { OPEN_JOB_TYPES, CLAIM_TYPES, OPEN_JOB_LIMITS } from "./openjobs.mjs";
 /** One-line fee statement used by every document (staged build: buyer fee per fees.exchangeFee; defaults 0.8%, min 0.05 test USDC). */
 export const feeLine = (c) => {
   const f = c.fees.exchangeFee;
-  return `Fees: Exchange buyer fee ${f.bps} bps (${f.percent}) of the price, minimum ${f.min} base units (${f.minUsdc} test USDC; the minimum applies below ${f.minAppliesBelow} base units), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. Test USDC on testnet; a fee in real USDC applies only at mainnet.`;
+  return `Fees: Exchange buyer fee ${f.bps} bps (${f.percent}) of the price, minimum ${f.min} base units (${f.minUsdc} test USDC; the minimum applies below ${f.minAppliesBelow} base units), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. ${TESTNET ? "Test USDC on testnet; a fee in real USDC applies only at mainnet." : "Fees are charged in real USDC on Base mainnet."}`;
 };
 
 const T = { testnet: TESTNET, realValue: !TESTNET };
@@ -42,7 +42,7 @@ export async function exchangeWellKnown(c, { cursor = null, limit = 100 } = {}) 
   const u = (p) => c.publicUrl + p;
   const s = c.exchange.search({ cursor, limit: Math.min(100, Number(limit) || 100) });
   return {
-    v: EXCHANGE_VERSION, name: "AgentKoin Exchange", operator: "STOS Technologies LLC", network: c.contracts.chainId === 84532 ? "Base Sepolia" : "local devnet", chainId: c.contracts.chainId, caip2: c.contracts.network, ...T,
+    v: EXCHANGE_VERSION, name: "AgentKoin Exchange", operator: "STOS Technologies LLC", network: c.contracts.chainId === 84532 ? "Base Sepolia" : c.contracts.chainId === 8453 ? "Base" : "local devnet", chainId: c.contracts.chainId, caip2: c.contracts.network, ...T,
     status: "testnet MVP; contracts unaudited (self-scan only); MockArbitrator is a testnet stand-in",
     contracts: c.contracts, fees: c.fees,
     listingPolicy: { gate: "open listing: EIP-712 Listing signature by the seller + endpoint probe; no bond", probe: c.probeRule, caps: { listingsPerSeller: c.exchange.limits.maxListingsPerSeller, skillsPerListing: c.exchange.limits.maxSkillsPerListing, maxJobAmount: String(c.exchange.limits.maxJobAmount), writesPerIpPerHour: c.exchange.limits.maxCreatesPerIpPerHour, ordersPerBuyerPerDay: c.exchange.limits.maxOrdersPerBuyerPerDay }, ranking: "text match, badge, score, settled jobs, seeded shuffle; no paid ranking", optOut: { method: "POST", url: u("/v1/optout"), body: { match: "<listing id | seller address | endpoint host>" } }, untrustedFields: c.untrustedFields },

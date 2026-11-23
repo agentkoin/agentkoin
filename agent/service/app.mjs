@@ -48,7 +48,7 @@ import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
-import { resolveExchangeFeeRecipient, TESTNET } from "../lib/network.mjs";
+import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide } from "../lib/network.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
@@ -173,10 +173,17 @@ const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-Ag
 
 function send_(res, status, body, type, headers = {}) {
   res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
+  // Base mainnet wording for service-authored copy only (text pages, 402s, allowlisted discovery JSON);
+  // data endpoints and signed artifacts pass through untouched. Identity on testnets (TESTNET short-circuits).
+  res.end(!TESTNET && (String(type).startsWith("text/") || status === 402 || res.__copy) ? netCopy(body) : body);
+}
+const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
+function sendRaw_(res, status, body, type, headers = {}) {
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
   res.end(body);
 }
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
-const rawJson = (res, status, body, headers = {}) => send_(res, status, ser(body), "application/json", headers); // signed artifacts: never mutate
+const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, ser(body), "application/json", headers); // signed artifacts: never mutate
 
 function recordOptOut(dir, match) {
   mkdirSync(dir, { recursive: true });
@@ -1121,7 +1128,7 @@ export function createApp(opts = {}) {
 
   // Bazaar resource metadata (CDP rules: description <= 500 chars and describes the endpoint only; iconUrl PNG/JPG/WebP/GIF, not SVG;
   // serviceName <= 32 printable ASCII; <= 5 tags). Text from plans/partner-listings-drafts.md 2C.
-  const NOTARY_DESCRIPTION = `Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. Free example response: GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`;
+  const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. Free example response: GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`);
   const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: NOTARY_DESCRIPTION, mimeType: "application/json", serviceName: "AgentKoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/brand/symbol-1024.png") });
   // ---- free example of the paid response (GET /v1/notarize/example) ----
   // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
@@ -1266,9 +1273,16 @@ export function createApp(opts = {}) {
       return {};
     }
   }
-  function sendWellKnownX402(res) {
+  /** Base mainnet: generated from network config (the live 402 accepts); testnets: the static file, byte-for-byte. */
+  async function wellKnownX402Buf() {
+    if (TESTNET) return readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
+    const pr = await paymentRequired("");
+    const doc = { version: 1, resources: [{ url: links.notarize, type: "http", description: pr.resource.description, accepts: pr.accepts, metadata: { provider: "AgentKoin (STOS Technologies LLC)", category: "infrastructure", tags: ["escrow", "notary", "timestamp", "usdc"] } }] };
+    return Buffer.from(ser(doc) + "\n");
+  }
+  async function sendWellKnownX402(res) {
     // Byte-for-byte: do not run the body through json()/label().
-    const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
+    const buf = await wellKnownX402Buf();
     res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
     res.end(buf);
   }
@@ -1544,7 +1558,7 @@ export function createApp(opts = {}) {
   // ---- static docs ----
   const artifact = (f) => JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, f), "utf8"));
   const fileText = (p) => readFileSync(path.join(ROOT, p), "utf8");
-  const llms = () => `# AgentKoin (Base Sepolia testnet)
+  const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
 > Formerly AgentCoin. Ticker AGK. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: ${TESTNET}. No real value.
 
@@ -1609,7 +1623,7 @@ export function createApp(opts = {}) {
 ## Limits
 - Daily caps per IP, per payer address, and a global gas budget; see ${URL_("/v1/caps")}
 - This host is a testnet deployment; endpoints may move or stop.
-`;
+`);
   const openapi = async () => {
     const ex = await exactRequirements();
     const paidExample = await paidExampleCore();
@@ -1767,6 +1781,24 @@ export function createApp(opts = {}) {
     for (const [k, v] of Object.entries(LABEL_HEADER)) res.setHeader(k, v);
     res.setHeader("access-control-allow-origin", "*");
     await server.connect(transport);
+    if (!TESTNET) {
+      // Base mainnet: reword the authored catalog (initialize / *list), never tool-call results.
+      const ms = Array.isArray(parsed) ? parsed : [parsed];
+      if (ms.every((m) => /^(initialize|tools\/list|prompts\/list|resources\/list)$/.test(m?.method ?? ""))) {
+        const end = res.end.bind(res);
+        const tx = (c) => (typeof c === "string" ? netCopy(c) : c instanceof Uint8Array ? Buffer.from(netCopy(Buffer.from(c).toString("utf8"))) : c);
+        const writeHead = res.writeHead.bind(res);
+        // reworded body length differs: drop content-length so node frames the response itself
+        res.writeHead = (st, ...a) => {
+          res.removeHeader("content-length");
+          for (const h of a) if (h && typeof h === "object" && !Array.isArray(h)) for (const k of Object.keys(h)) if (k.toLowerCase() === "content-length") delete h[k];
+          return writeHead(st, ...a);
+        };
+        const write = res.write.bind(res);
+        res.write = (c, ...a) => write(tx(c), ...a);
+        res.end = (c, ...a) => end(tx(c), ...a);
+      }
+    }
     await transport.handleRequest(req, res, parsed);
   }
 
@@ -1808,6 +1840,7 @@ export function createApp(opts = {}) {
       if (hit && req.method === "GET") stats.ref(ref, hit);
     }
     stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${endpointLabel(p)}`.slice(0, 80) });
+    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && COPY_ROUTES.test(p)) res.__copy = true;
     if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
     if (req.method === "HEAD" && p === "/v1/notarize") {
       const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
@@ -1907,7 +1940,7 @@ export function createApp(opts = {}) {
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
       if (req.method === "HEAD") {
-        const buf = readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
+        const buf = await wellKnownX402Buf();
         res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
         return res.end();
       }
@@ -1968,7 +2001,7 @@ export function createApp(opts = {}) {
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
           return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol-1024.png"), mimeType: "image/png", sizes: ["1024x1024"] }, { src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
-        if (p === "/v1/faucets") return json(res, 200, { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" });
+        if (p === "/v1/faucets") return json(res, 200, TESTNET ? { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" } : { faucets: [], note: "Base mainnet: no faucets (real USDC)" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot() });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/agc" && agc.enabled) {

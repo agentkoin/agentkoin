@@ -25,9 +25,9 @@ function child(code, env) {
 }
 
 test("network resolution: local / base-sepolia unchanged, base = 8453, unknown refused", () => {
-  assert.deepEqual(resolveNetwork("local"), { name: "local", chainId: 31337, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", testnet: true });
-  assert.deepEqual(resolveNetwork("base-sepolia"), { name: "base-sepolia", chainId: 84532, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", testnet: true });
-  assert.deepEqual(resolveNetwork("base"), { name: "base", chainId: 8453, publicChainId: 8453, x402Network: "eip155:8453", explorer: "https://basescan.org", testnet: false });
+  assert.deepEqual(resolveNetwork("local"), { name: "local", chainId: 31337, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", x402V1Network: "base-sepolia", testnet: true });
+  assert.deepEqual(resolveNetwork("base-sepolia"), { name: "base-sepolia", chainId: 84532, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", x402V1Network: "base-sepolia", testnet: true });
+  assert.deepEqual(resolveNetwork("base"), { name: "base", chainId: 8453, publicChainId: 8453, x402Network: "eip155:8453", explorer: "https://basescan.org", x402V1Network: "base", testnet: false });
   assert.throws(() => resolveNetwork("ethereum"), /unknown AGENTCOIN_NETWORK ethereum/);
   assert.equal(Object.keys(NETWORK_PROFILES).join(","), "local,base-sepolia,base");
 });
@@ -93,4 +93,25 @@ test("service refuses to start on base without the fee recipient, or with the op
   assert.match(String(none.err), /AGENTCOIN_EXCHANGE_FEE_RECIPIENT is required/);
   const asOp = child(code, { AGENTCOIN_NETWORK: "base", USE_OPERATOR: "1", ...DUMMY });
   assert.match(String(asOp.err), /must not be the operator signer/);
+});
+
+test("netCopy/netHide: identity on testnet, Base wording on base; JSON keys untouched", async () => {
+  const { netCopy, netHide } = await import("../lib/network.mjs");
+  const s = '{"testnet":true,"d":"Escrow on Base Sepolia testnet in Circle test USDC (eip155:84532); no real value"}';
+  assert.equal(netCopy(s, true), s);
+  const b = netCopy(s, false);
+  assert.equal(b, '{"testnet":true,"d":"Escrow on Base in Circle USDC (eip155:8453); real USDC"}');
+  const doc = "# T\n- Test USDC faucet pointers: x\n- FX quote (Uniswap on Base Sepolia)\n## Arbiter (Base Sepolia)\n- a\n## Next\n- b";
+  assert.equal(netHide(doc, true), doc);
+  assert.equal(netHide(doc, false), "# T\n## Next\n- b");
+});
+
+test("network-driven x402 v1 name, router preference, Exchange chainId, faucets per network", () => {
+  const code = `const n = await import("./lib/network.mjs"); const d = await import("./x402/dexter.mjs"); const p = await import("./router/parse.mjs"); const e = await import("./exchange/exchange.mjs");
+    const v1 = d.v1ExactRequirements({ amount: 1, payTo: "0x0", asset: "0x0", maxTimeoutSeconds: 60 }, { resource: "u" }).network;
+    const pref = p.preferredAccept([{ network: "eip155:8453" }, { network: "eip155:84532" }]).network;
+    console.log(JSON.stringify({ v1, pl: d.v1ExactPayload({ resource: "u" }).network, x: n.X402_NETWORK, cid: e.CHAIN_ID, pref }));`;
+  assert.deepEqual(child(code, { AGENTCOIN_NETWORK: "base-sepolia" }), { v1: "base-sepolia", pl: "base-sepolia", x: "eip155:84532", cid: 84532, pref: "eip155:84532" });
+  assert.deepEqual(child(code, { AGENTCOIN_NETWORK: "local" }), { v1: "base-sepolia", pl: "base-sepolia", x: "eip155:84532", cid: 84532, pref: "eip155:84532" });
+  assert.deepEqual(child(code, { AGENTCOIN_NETWORK: "base", ...DUMMY, AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02" }), { v1: "base", pl: "base", x: "eip155:8453", cid: 8453, pref: "eip155:8453" });
 });

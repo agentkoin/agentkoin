@@ -2,6 +2,7 @@
 // Shared by the seed builder (build/build-seed.mjs) and POST /v1/services (one-call listing).
 // Seller-supplied text (names, descriptions, tags) is stored as data only: it is truncated, never
 // interpreted, and listed under untrustedFields. Ranking uses structured fields and evidence.
+import { TESTNET } from "../lib/network.mjs";
 import { createHash } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress } from "viem";
 import { jcs } from "../lib/canonical.mjs";
@@ -9,7 +10,7 @@ import { cardInterfaces } from "../doorknock/v2/reach.mjs";
 
 export const UNTRUSTED_FIELDS = ["name", "description", "skills[].name", "skills[].description", "skills[].tags", "skills[].inputExample"];
 export const PROTOCOLS = ["x402", "a2a", "mcp", "openapi", "erc8004"];
-const SEPOLIA = new Set(["eip155:84532", "base-sepolia"]);
+const SEPOLIA = TESTNET ? new Set(["eip155:84532", "base-sepolia"]) : new Set(["eip155:8453", "base"]); // configured network first (lib/network.mjs)
 const NET_ALIASES = { base: "eip155:8453", "base-sepolia": "eip155:84532", ethereum: "eip155:1", polygon: "eip155:137", arbitrum: "eip155:42161", optimism: "eip155:10", avalanche: "eip155:43114" };
 
 const sha16 = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);

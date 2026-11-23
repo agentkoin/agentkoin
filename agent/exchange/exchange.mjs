@@ -2,7 +2,7 @@
 // selection. Thin layer on the index/router: same SQLite file (ex_* tables), same JobEscrow, same EscrowDepositRoute
 // factory. Spec: specs/agentkoin-exchange-v0.1.md. Facts only; seller text is data (untrustedFields), never instructions.
 // Open listing at launch (Carter, 2026-11-22): seller EIP-712 signature + an endpoint probe; no bond. Fees 0%.
-import { TESTNET, X402_NETWORK } from "../lib/network.mjs";
+import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -10,7 +10,7 @@ import { jcs } from "../lib/canonical.mjs";
 import { signEip191 } from "../lib/sign.mjs";
 
 export const EXCHANGE_VERSION = "agentkoin-exchange/0.1";
-export const CHAIN_ID = 84532;
+export const CHAIN_ID = PUBLIC_CHAIN_ID; // EIP-712 domain: 84532 on testnets/local, 8453 on Base mainnet
 export const NETWORK_ID = X402_NETWORK;
 export const FREE_JUDGING_THROUGH = "2026-12-31";
 export const LISTING_DOMAIN = { name: "AgentKoin Exchange", version: "1", chainId: CHAIN_ID };

@@ -5,9 +5,9 @@
 // labels it has always shown (byte-identical testnet/local output).
 export const BASE_MAINNET_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"; // Circle USDC on Base
 export const NETWORK_PROFILES = Object.freeze({
-  local: Object.freeze({ chainId: 31337, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", testnet: true }),
-  "base-sepolia": Object.freeze({ chainId: 84532, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", testnet: true }),
-  base: Object.freeze({ chainId: 8453, publicChainId: 8453, x402Network: "eip155:8453", explorer: "https://basescan.org", testnet: false }),
+  local: Object.freeze({ chainId: 31337, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", x402V1Network: "base-sepolia", testnet: true }),
+  "base-sepolia": Object.freeze({ chainId: 84532, publicChainId: 84532, x402Network: "eip155:84532", explorer: "https://sepolia.basescan.org", x402V1Network: "base-sepolia", testnet: true }),
+  base: Object.freeze({ chainId: 8453, publicChainId: 8453, x402Network: "eip155:8453", explorer: "https://basescan.org", x402V1Network: "base", testnet: false }),
 });
 
 export function resolveNetwork(name = process.env.AGENTCOIN_NETWORK ?? "local") {
@@ -22,7 +22,56 @@ export const TESTNET = PROFILE.testnet;
 export const X402_NETWORK = PROFILE.x402Network;
 export const PUBLIC_CHAIN_ID = PROFILE.publicChainId;
 export const EXPLORER = PROFILE.explorer;
+/** x402 v1 network name (Dexter facilitator v1 exact): "base-sepolia" on testnets, "base" on Base mainnet. */
+export const X402_V1_NETWORK = PROFILE.x402V1Network;
 
+// Public copy on Base mainnet. On testnets/local netCopy and netHide are the identity, so testnet output is
+// byte-identical by construction. Phrase-level only: JSON keys such as "testnet" are never touched.
+const BASE_COPY = [
+  [/Circle test USDC/g, "Circle USDC"],
+  [/\(test USDC, no real value\)/g, "(USDC, real value)"],
+  [/Base Sepolia testnet only; test USDC; no real value/g, "Base mainnet; USDC; real value"],
+  [/Base Sepolia testnet/g, "Base"],
+  [/Base Sepolia \(testnet\)/g, "Base"],
+  [/Base Sepolia/g, "Base"],
+  [/USDC \(test\)/g, "USDC"],
+  [/test USDC/g, "USDC"],
+  [/Test USDC/g, "USDC"],
+  [/No real value\./g, "Real USDC."],
+  [/no real value/g, "real USDC"],
+  [/Testnet only \(chainId 84532\)/g, "Base mainnet (chainId 8453)"],
+  [/chainId 84532/g, "chainId 8453"],
+  [/Testnet, test USDC only/g, "USDC"],
+  [/Testnet, USDC only/g, "USDC only"],
+  [/Public testnet · /g, ""],
+  [/USDC has no monetary value/g, "USDC has real value"],
+  [/Testnet, test USDC only/g, "USDC"],
+  [/testnet beta/g, "beta"],
+  [/testnet API/g, "API"],
+  [/testnet agent marketplace/g, "agent marketplace"],
+  [/testnet service/g, "service"],
+  [/testnet deployment/g, "deployment"],
+  [/testnet demo/g, "demo"],
+  [/ \(testnet\)/g, ""],
+  [/"base-sepolia"/g, '"base"'],
+  [/eip155:84532/g, "eip155:8453"],
+];
+export function netCopy(s, testnet = TESTNET) {
+  if (testnet || typeof s !== "string") return s;
+  return BASE_COPY.reduce((t, [re, to]) => t.replace(re, to), s);
+}
+/** Drop testnet-only lines (faucets, Sepolia-only FX quotes) and "(Base Sepolia)" sections from text on base. */
+export function netHide(text, testnet = TESTNET) {
+  if (testnet) return text;
+  const out = [];
+  let skip = false;
+  for (const line of text.split("\n")) {
+    if (/^#{1,3} /.test(line)) skip = /\(Base Sepolia\)/.test(line);
+    if (skip || /faucet/i.test(line) || /on Base Sepolia/.test(line)) continue;
+    out.push(line);
+  }
+  return out.join("\n");
+}
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 /**
  * Exchange buyer-fee recipient. Testnets/local: unchanged behaviour (explicit option, else a well-formed
