@@ -1141,7 +1141,7 @@ export function createApp(opts = {}) {
     const live = jobs.get(EXAMPLE_JOB_ID);
     if (live?.receipt) return { jobId: EXAMPLE_JOB_ID, ...live, source: "job store" };
     const snap = JSON.parse(readFileSync(path.join(AGENT_DIR, "static", "notarize-example-job.json"), "utf8"));
-    return { ...snap, source: "bundled snapshot of GET /v1/notarize/" + snap.jobId };
+    return { ...snap, source: "bundled snapshot of GET /v1/notarize/" + snap.jobId, ...(TESTNET ? {} : { illustrative: "Base Sepolia testnet job shown for its shape only; not a Base mainnet job" }) };
   }
   // agentcoin.payment (non-USDC payments only) sits in the footer, outside the receipt, so responseSchemaHash is unchanged.
   const statusBody = async (jobId, j) => {
@@ -1181,7 +1181,7 @@ export function createApp(opts = {}) {
   }
   async function exampleBody(shape) {
     const j = exampleRecord();
-    const meta = { example: true, sampleOf: links.notarize + "/" + String(j.jobId), sampleSource: j.source, schema: links.notarizeSchema, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH };
+    const meta = { example: true, sampleOf: links.notarize + "/" + String(j.jobId), sampleSource: j.source, ...(j.illustrative ? { illustrative: j.illustrative } : {}), schema: links.notarizeSchema, responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH };
     if (shape === "post") {
       const core = await paidExampleCore();
       return { ...meta, shape: "POST /v1/notarize 200", ...core, agentcoin: await notaryFooter(core.jobId, core.receipt, core.receiptSignature) };
@@ -1689,7 +1689,7 @@ export function createApp(opts = {}) {
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } },
         parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }, { name: "spec", in: "query", required: false, schema: { type: "string", enum: [CRITERIA_VOCABULARY] }, description: "opt-in: specHash = sha256 of an RFC 8785 criteria document (gvp-criteria-checks/1); needs digest" }, { name: "digest", in: "query", required: false, schema: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, description: "with spec: the sha256 the receipt will carry; must equal the body digest" }, { name: "nonce", in: "query", required: false, schema: { type: "string", pattern: "^[0-9a-z]{1,32}$" }, description: "with spec: distinguishes repeat notarizations of one digest" }],
         responses: {
-          200: { description: `receipt + on-chain anchoring. Free sample: GET ${links.notarizeExample}?shape=post; JSON Schema: ${links.notarizeSchema} (responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH})`, content: { "application/json": { schema: schemaRef, example: paidExample } } },
+          200: { description: `receipt + on-chain anchoring. Free sample: GET ${links.notarizeExample}?shape=post; JSON Schema: ${links.notarizeSchema} (responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH})`, content: { "application/json": { schema: schemaRef, ...(TESTNET ? { example: paidExample } : {}) } } },
           400: { description: "invalid input" },
           402: {
             description: "Payment required. The JSON body and the PAYMENT-REQUIRED header carry the same x402 v2 challenge (exact 0.01 USDC on Base Sepolia plus agentcoin-escrow).",
@@ -1994,7 +1994,7 @@ export function createApp(opts = {}) {
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
-        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
