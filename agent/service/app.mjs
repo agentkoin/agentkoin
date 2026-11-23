@@ -19,7 +19,7 @@ import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChai
 import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
-import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader } from "./site.mjs";
+import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
 import { wantsHtml, landingHtml, privacyHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -423,6 +423,16 @@ export function createApp(opts = {}) {
     } catch {
       return [];
     }
+  };
+  // live figures for the landing page and /status: the same data the trust page and Exchange stats serve; 30 s memo; a failing source is left out
+  let liveMemo = { at: 0, v: null };
+  const liveSnapshot = () => {
+    if (liveMemo.v && Date.now() - liveMemo.at < 30_000) return liveMemo.v;
+    const v = { generatedAt: new Date().toISOString(), trustJobs: null, exchangeStats: null };
+    try { v.trustJobs = readTrustJobs(); } catch { /* tile omitted */ }
+    try { v.exchangeStats = exchange.stats(); } catch { /* tile omitted */ }
+    liveMemo = { at: Date.now(), v };
+    return v;
   };
   const exchangeProbeFetch = makeFetchDoc({ timeoutMs: 8000, maxBytes: 262_144, userAgent: "agentkoin-exchange/0.1 (listing endpoint probe; testnet)" });
   const exchange =
@@ -1799,9 +1809,9 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
     if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
       // informational human site (static HTML; fee numbers come from exchange.fees())
-      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT };
+      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot() };
       const kind = negotiate(req.headers.accept, u.searchParams.get("format"));
-      const hdr = { "cache-control": "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
+      const hdr = { "cache-control": p === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
       if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); return send_(res, 200, m.body, m.type, hdr); }
       return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
     }
@@ -1887,7 +1897,7 @@ export function createApp(opts = {}) {
         // AD-012: browsers (Accept prefers text/html) get the landing page; everything else the unchanged JSON index.
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
-        if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, tiles: liveTiles(liveSnapshot()) }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
         return json(res, 200, { service: "AgentKoin testnet service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: "test USDC (6 decimals)" }], formerly: "AgentCoin", ticker: "AGK" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
