@@ -1,0 +1,50 @@
+# AgentKoin Base mainnet deploy runbook
+
+**Nothing in this runbook may be broadcast until Carter types "deploy to mainnet" in chat.** Script: `script/DeployMainnet.s.sol` (branch `mainnet-prep`). Rehearsed on a local anvil fork of Base mainnet on Nov 23, 2026 (`docs/mainnet/fork-rehearsal-2026-11-23.json`).
+
+## What it deploys (Base 8453; Sepolia 84532 for rehearsal)
+UMAArbitratorAdapter (owner = OWNER_SAFE, oracle = UMA OOv3 `0x2aBf1Bd76655de80eDB3086114315Eec75AF500c`) → EvaluatorRegistry (owner = OWNER_SAFE, slasher = escrow, treasury = FEE_RECIPIENT_SAFE) → JobEscrow (owner = OWNER_SAFE, pauser = PAUSER_SAFE, treasury = FEE_RECIPIENT_SAFE, arbitrator = UMA adapter, caps 50e6 / 500e6) → EscrowDepositRouteFactory + RecoveryVault (owner = OWNER_SAFE, keepers k-of-n, vault treasury = FEE_RECIPIENT_SAFE). USDC is fixed per chain (Base `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). Routes are created later on demand by `factory.deploy(offer)`; ERC8183 adapter, CrossCurrencySettler, AGC are not deployed.
+
+## Prerequisites
+1. Three Safes on Base (can be the same Safe; script requires each to have contract code, refuses EOAs and EIP-7702-delegated EOAs unless `ALLOW_EOA=1`, rehearsal only): `OWNER_SAFE`, `FEE_RECIPIENT_SAFE`, `PAUSER_SAFE`. Signers chosen by Carter (READINESS item 3).
+2. `KEEPERS`: ≥ 2 keeper hot keys (comma-separated), threshold `KEEPER_THRESHOLD` (default 2; the factory refuses k < 2 on 8453). The deployer must not be a keeper (script refuses).
+3. Fresh deployer key in a file (`DEPLOYER_KEY_FILE`, under `./.secrets/` because of `fs_permissions`), funded with **0.002 ETH** on Base (fork cost ≈ 0.000075 ETH; 0.002 covers a >20× gas spike).
+4. Decisions recorded: `FEE_BPS` / `EVALUATOR_FEE_BPS` (default 100 / 50, item 6), `MIN_STAKE` (default 100e6 = 100 USDC), `UMA_LIVENESS` (default 7200 s), `UMA_TOKEN_FEE` (0).
+
+## Commands
+```bash
+export PATH=$HOME/.foundry/bin:$PATH
+export OWNER_SAFE=0x… FEE_RECIPIENT_SAFE=0x… PAUSER_SAFE=0x… KEEPERS=0x…,0x… DEPLOYER_KEY_FILE=.secrets/mainnet-deployer.key
+# 1. SIMULATE (documented default; no --broadcast = nothing is sent). Review addresses and "Estimated amount required".
+forge script script/DeployMainnet.s.sol --rpc-url https://mainnet.base.org
+# 2. BROADCAST — only after Carter types "deploy to mainnet". Without CONFIRM_MAINNET the script reverts MainnetNotConfirmed.
+CONFIRM_MAINNET="deploy to mainnet" forge script script/DeployMainnet.s.sol --rpc-url https://mainnet.base.org --broadcast --slow
+```
+Output: `deployments/8453.json` (addresses, Safes, caps, fees, keepers, deploy block). The script asserts at the end that the deployer holds no role (owner/pendingOwner/pauser/treasury/keeper/slasher) and that caps are 50e6 / 500e6.
+
+## Verify
+1. Source verification (Basescan or Sourcify) for each address in `deployments/8453.json`, e.g. `forge verify-contract <addr> src/JobEscrow.sol:JobEscrow --chain 8453 --verifier sourcify` (constructor args from `broadcast/DeployMainnet.s.sol/8453/run-latest.json`).
+2. Read back (`R=https://mainnet.base.org`, `E=<escrow>`): `cast call $E 'owner()(address)'`, `'pendingOwner()(address)'` (= 0), `'pauser()(address)'`, `'treasury()(address)'`, `'maxPerJob()(uint256)'` (50000000), `'maxTotalLocked()(uint256)'` (500000000), `'paused()(bool)'` (false); `owner()` on registry, factory, UMA adapter = OWNER_SAFE; `registry.isSlasher(escrow)` = true; `factory.threshold()` ≥ 2.
+
+## Post-deploy Safe transactions
+- **No acceptOwnership step is needed**: every owner is set to OWNER_SAFE in the constructor (no transfer, `pendingOwner` = 0). If ownership is ever transferred later, the new Safe must call `acceptOwnership()` (Ownable2Step) on JobEscrow, EvaluatorRegistry and the factory. The UMA adapter owner is immutable.
+- OWNER_SAFE: `UMAArbitratorAdapter.setArbitrable(<escrow>, true)` (45,711 gas on the fork). Until then `challenge()` reverts; jobs still settle via finalize.
+- Real UMA OOv3 minimum bond for Base USDC is **500 USDC** (read on the fork). Whoever proposes a ruling must post it; budget accordingly before enabling challenges for real.
+
+## Pause procedure
+PAUSER_SAFE (or OWNER_SAFE) executes `JobEscrow.pause()`. Effect: no new jobs or funding (x402 route settles revert so payers are not charged). Still works while paused: cancel, claimRefund, submit, verdict, challenge, rule, finalize. Verify `paused()` = true. Resume with `unpause()` (pauser or owner).
+
+## Rollback / emergency
+Contracts are not upgradeable. Emergency: (1) pause; (2) optionally owner lowers caps (`setMaxPerJob`, `setMaxTotalLocked`, lower-only) to stop new funding permanently; (3) let open jobs exit: clients `cancel` unaccepted jobs, anyone `claimRefund` after deadline, `finalize` after the challenge window; (4) point the server/x402 offers back to Base Sepolia; (5) redeploy a fixed version and move offers to it. Keeper or vault issues: factory owner resolutions are timelocked (48h); route sweeps go to the RecoveryVault, never to the treasury.
+
+## Cost (fork rehearsal, Nov 23, 2026, 8:26 AM ET)
+| Tx | Gas |
+|---|---|
+| UMAArbitratorAdapter | 1,281,351 |
+| EvaluatorRegistry | 1,658,157 |
+| JobEscrow | 4,945,478 |
+| EscrowDepositRouteFactory (+ RecoveryVault) | 4,487,526 |
+| **Total deploy** | **12,372,512** |
+| Safe `setArbitrable` | 45,711 |
+
+At Base gas price 0.006 gwei (`cast gas-price`, mainnet.base.org) the L2 cost is 0.0000742 ETH; L1 data fee (GasPriceOracle `getL1Fee` on the four init codes) 0.00000065 ETH; **total ≈ 0.000075 ETH ≈ $0.13** at ETH $1,721.87 (CoinGecko). 10× gas: ≈ $1.29. Fork job flow gas: stake 96,916; createAndFund 351,657 (first) / 334,545; cancel-refund 74,258; pause 29,819; unpause 29,774.
