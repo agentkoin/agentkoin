@@ -39,8 +39,17 @@ if (NETWORK !== "local") {
 // ONLY=trust-manifest re-signs the trust manifest alone (registration, card and jwks are left untouched).
 // ONLY=agent-card re-signs the A2A card + jwks; ONLY=agent-card,registration also the ERC-8004 registration + sidecar.
 const only = process.env.ONLY ?? null;
-const ONLY_SETS = ["trust-manifest", "agent-card", "agent-card,registration"];
+const ONLY_SETS = ["trust-manifest", "agent-card", "agent-card,registration", "registration"];
 if (only && !ONLY_SETS.includes(only)) throw new Error(`ONLY=${only}: supported: ${ONLY_SETS.join(" | ")}`);
+// ONLY=registration re-signs the ERC-8004 registration + sidecar alone (agent card, jwks and trust manifest untouched).
+if (only === "registration") {
+  const registration = await buildRegistration({ agentId });
+  const signedReg = await signEip191(registration, operator.privateKey);
+  write("agent-registration.json", registration);
+  write("agent-registration.sig.json", { document: "agent-registration.json", signature: signedReg.signature });
+  console.log(JSON.stringify({ operator: operator.address, network: NETWORK, agentId: agentId === null ? null : agentId.toString(), files: ["agent-registration.json", "agent-registration.sig.json"] }, null, 2));
+  process.exit(0);
+}
 if (only && only.startsWith("agent-card")) {
   const files = [];
   if (only.includes("registration")) {

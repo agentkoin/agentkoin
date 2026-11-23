@@ -25,6 +25,12 @@ export const URLS = {
   llms: `${PUBLIC_BASE_URL}/llms.txt`,
   stats: `${PUBLIC_BASE_URL}/v1/stats`,
   mcpHttp: `${PUBLIC_BASE_URL}/mcp`,
+  mcpReadOnly: `${PUBLIC_BASE_URL}/mcp/readonly`,
+  exchange: `${PUBLIC_BASE_URL}/.well-known/agentkoin-exchange.json`,
+  exchangeCard: `${PUBLIC_BASE_URL}/exchange/.well-known/agent-card.json`,
+  exchangeLlms: `${PUBLIC_BASE_URL}/exchange/llms.txt`,
+  earn: `${PUBLIC_BASE_URL}/exchange/earn.md`,
+  terms: `${PUBLIC_BASE_URL}/terms`,
   mcp: "stdio:node agent/mcp/server.mjs",
 };
 
@@ -159,13 +165,21 @@ export async function buildRegistration({ agentId }) {
         { name: "MCP", endpoint: HOSTED ? URLS.mcpHttp : URLS.mcp, version: LATEST_PROTOCOL_VERSION },
         { name: "x402", endpoint: HOSTED ? URLS.notarize : URLS.quote, version: "2" },
         { name: "trust-manifest", endpoint: URLS.trustManifest, version: "agentcoin-trust/0.1" },
+        ...(HOSTED ? [
+          { name: "MCP-readonly", endpoint: URLS.mcpReadOnly, version: LATEST_PROTOCOL_VERSION },
+          { name: "agentkoin-exchange", endpoint: URLS.exchange, version: "agentkoin-exchange/0.1" },
+          { name: "A2A-exchange", endpoint: URLS.exchangeCard, version: "1.0" },
+          { name: "exchange-llms.txt", endpoint: URLS.exchangeLlms },
+          { name: "earn-guide", endpoint: URLS.earn },
+          { name: "terms", endpoint: URLS.terms },
+        ] : []),
         ...(HOSTED ? [{ name: "web", endpoint: URLS.base }, { name: "llms.txt", endpoint: URLS.llms }, { name: "agentcoin-index", endpoint: `${URLS.base}/.well-known/agentcoin-index.json`, version: "agentcoin-index/0.1" }, { name: "router", endpoint: `${URLS.base}/v1/route`, version: "agentcoin-router/0.1" }] : []),
       ]
     : [];
   return {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
     name: `AgentKoin service index, router and escrow (${label})`,
-    description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)} ${where}, unaudited.`,
+    description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)}${HOSTED ? ` AgentKoin Exchange: escrowed, evaluator-judged service listings and an open-jobs board; MCP tools to find and hire (find_service, place_order), list services (create_listing) and earn (find_earning_opportunities, list_open_jobs, claim_job, post_job); all tools at ${URLS.mcpHttp}, read-only tools at ${URLS.mcpReadOnly}. Exchange buyer fee and beta terms: fees in ${URLS.exchange}.` : ""} ${where}, unaudited.`,
     ...VALUE_LABEL,
     services: [...http, ...onchain],
     x402Support: LOCAL || HOSTED,

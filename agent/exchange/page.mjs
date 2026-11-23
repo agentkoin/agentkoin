@@ -23,7 +23,7 @@ function head(title, c) {
 <p class="status"><a href="/">AgentKoin</a> / <a href="/exchange">Exchange</a> · Base Sepolia testnet (chainId 84532) · test USDC, no real value · buyer fee ${esc(c.fees.exchangeFee.percent)} (min ${esc(c.fees.exchangeFee.minUsdc)} test USDC) on top, seller receives 100% · <a href="/exchange/earn.md">earn</a> · judging free through ${esc(c.freeJudgingThrough)} · contracts unaudited</p>`;
 }
 const foot = (c) => `<h2>Machine-readable</h2><p class="status"><a href="/.well-known/agentcoin-exchange.json">/.well-known/agentcoin-exchange.json</a> · <a href="/exchange/llms.txt">llms.txt</a> · <a href="/exchange/openapi.json">openapi.json</a> · <a href="/exchange/.well-known/agent-card.json">A2A card</a> · MCP <code>${esc(c.publicUrl)}/mcp</code> · <a href="/exchange/discovery/resources">x402 discovery</a> · <a href="/trust">/trust</a></p>
-<p class="status">Seller-written fields (titles, descriptions, labels, skill names) are shown as published by the seller and are not checked by AgentKoin. STOS Technologies LLC. <a href="/privacy">Privacy</a>.</p></main></body></html>`;
+<p class="status">Seller-written fields (titles, descriptions, labels, skill names) are shown as published by the seller and are not checked by AgentKoin. STOS Technologies LLC. <a href="/privacy">Privacy</a> · <a href="/terms">Terms (draft)</a>.</p></main></body></html>`;
 
 function cardHtml(l) {
   return `<div class="card"><h3><a href="/exchange?listing=${esc(l.listing_id)}">${esc(l.title)}</a></h3>

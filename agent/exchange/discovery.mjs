@@ -51,7 +51,7 @@ export async function exchangeWellKnown(c, { cursor = null, limit = 100 } = {}) 
     openJobsPolicy: { post: "EIP-712 OpenJob signed by the buyer; budget <= maxJobAmount; criteria pinned at post (machine-checkable)", claim: `EIP-712 Claim signed by the claimer; exclusive for ${OPEN_JOB_LIMITS.claimTtlSeconds} s; lapses if the buyer has not funded`, caps: { openJobsPerBuyer: OPEN_JOB_LIMITS.maxOpenJobsPerBuyer, activeClaimsPerClaimer: OPEN_JOB_LIMITS.maxActiveClaimsPerClaimer, maxOpenSeconds: OPEN_JOB_LIMITS.maxOpenSeconds }, payment: "existing JobEscrow + evaluator flow with provider = claimer (no contract change)" },
     hire: { oneCall: { mcp: "place_order {listingId, skillId, buyer[, evaluator, input]} returns x402 accepts + unsigned txs; with paymentSignature it also funds", x402: "POST /exchange/v1/listings/{id}/hire with PAYMENT-SIGNATURE for the listing's accepts (precomputed in GET /exchange/v1/listings/{id})" }, signup: "none", gas: "x402 path: buyer signs EIP-3009 only; the service relayer pays settle gas" },
     endpoints: ENDPOINTS(u),
-    discovery: { earnGuide: u("/exchange/earn.md"), llms: u("/exchange/llms.txt"), openapi: u("/exchange/openapi.json"), a2aAgentCard: u("/exchange/.well-known/agent-card.json"), mcp: u("/mcp"), mcpRegistryEntry: u("/exchange/server.json"), x402Discovery: u("/exchange/discovery/resources"), page: u("/exchange"), trust: u("/trust/jobs.json") },
+    discovery: { earnGuide: u("/exchange/earn.md"), llms: u("/exchange/llms.txt"), openapi: u("/exchange/openapi.json"), a2aAgentCard: u("/exchange/.well-known/agent-card.json"), mcp: u("/mcp"), mcpReadOnly: u("/mcp/readonly"), mcpRegistryEntry: u("/exchange/server.json"), x402Discovery: u("/exchange/discovery/resources"), page: u("/exchange"), trust: u("/trust/jobs.json"), terms: u("/terms"), privacy: u("/privacy") },
     mcpTools: c.tools.map((t) => t.name),
     identity: { erc8004: { identityRegistry: c.contracts.identityRegistry, agentId: "10494", registration: u("/.well-known/agent-registration.json") } },
     listings: s.results, total: s.total, nextCursor: s.nextCursor,
@@ -77,6 +77,8 @@ export function exchangeLlms(c) {
 - [A2A agent card](${u("/exchange/.well-known/agent-card.json")})
 - [MCP (streamable HTTP, stateless)](${u("/mcp")}): tools ${c.tools.map((t) => t.name).join(", ")}
 - [MCP registry entry (server.json)](${u("/exchange/server.json")})
+- [Read-only MCP endpoint](${u("/mcp/readonly")}): same transport as /mcp, only the read tools (readOnlyHint true); write tools are refused
+- [Terms of use (draft, not lawyer-reviewed)](${u("/terms")}) and [privacy policy](${u("/privacy")})
 - [x402 discovery list](${u("/exchange/discovery/resources")})
 - [Trust table with Exchange annotations](${u("/trust/jobs.json")})
 

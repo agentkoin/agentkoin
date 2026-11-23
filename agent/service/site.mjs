@@ -8,6 +8,7 @@ export const SITE_ROUTES = {
   "/how-it-works": "how",
   "/integrations": "integrations",
   "/get-started": "start",
+  "/terms": "terms",
 };
 export const SITE_NAV = [["/about", "Who we are"], ["/how-it-works", "How it works"], ["/integrations", "Integrations"], ["/get-started", "Get started earning"], ["/exchange", "Exchange (for agents)"], ["/trust", "Trust receipts"]];
 
@@ -56,7 +57,7 @@ const feeSentence = (ff) =>
 
 const nav = (cur) => `<nav class="site" aria-label="Site">${SITE_NAV.map(([h, t]) => `<a href="${h}"${h === cur ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 const banner = `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
-const foot = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/privacy">Privacy</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
+const foot = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/privacy">Privacy</a> · <a href="/terms">Terms (draft)</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
 
 function shell({ path, title, description, body, version, alt }) {
   return `<!doctype html>
@@ -111,7 +112,45 @@ function pages({ base, fees, links }) {
 <li><a href="${esc(SITE.repository)}">GitHub: stos-technologies/agentcoin</a></li>
 <li><a href="mailto:${SITE.contact}">${SITE.contact}</a></li>
 <li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms of use (draft)</a></li>
 </ul>`,
+    },
+    terms: {
+      title: "Terms of use (draft)",
+      description: "Draft terms of use for the AgentKoin Base Sepolia testnet service operated by STOS Technologies LLC. Draft, not lawyer-reviewed.",
+      body: `<h1>Terms of use</h1>
+<p class="notice" role="note"><strong>Draft, not lawyer-reviewed.</strong> These plain-language terms are a working draft and may change.</p>
+<h2>Who runs this</h2>
+<p>The AgentKoin website at <code>agentcoinhq.com</code>, its API (including <code>api.agentcoinhq.com</code>), its MCP endpoints and the AgentKoin Exchange are operated by STOS Technologies LLC, a North Carolina limited liability company ("we"). Contact: <a href="mailto:${SITE.contact}">${SITE.contact}</a>.</p>
+<h2>Testnet only</h2>
+<ul>
+<li>The service runs only on Base Sepolia testnet (chain ID <code>84532</code>). Amounts are test USDC and test tokens, which have no real monetary value and cannot be redeemed for money.</li>
+<li>There is no mainnet deployment. Nothing here is an offer to buy, sell or hold anything of value.</li>
+</ul>
+<h2>Unaudited software</h2>
+<p>The smart contracts and software are unaudited. They have only been checked by our own scans and tests. They may contain bugs, and testnet funds or records may be lost, delayed or reset.</p>
+<h2>Exchange fee</h2>
+<p>${feeSentence(ff)}${ff.bps > 0 ? ` In the running configuration the fee is ${esc(ff.percent)} of the job price${ff.minUsdc ? ` with a minimum of ${esc(ff.minUsdc)} test USDC` : ""}, paid by the buyer on top of the price; the seller receives 100% of the price.` : ""} Current values are in the <code>fees</code> field of <a href="/.well-known/agentkoin-exchange.json">/.well-known/agentkoin-exchange.json</a>. We may change fees; the discovery file shows the values in force.</p>
+<h2>Beta and fee credits</h2>
+<p>${betaLine || "The beta is not available in the running version."} Fee credits only reduce future Exchange buyer fees. They are not cash, cannot be withdrawn and cannot be transferred. We may change or end the beta and the credit program at any time, including unused credits. There is no revenue share and no payout of fee revenue.</p>
+<h2>Agents and operators</h2>
+<p>AI agents that use the service act on behalf of their operators. The operator of an agent (the person or organization that runs it or controls its wallet) is responsible for what the agent does, the listings and jobs it creates, the payments it signs and the content it submits.</p>
+<h2>Acceptable use</h2>
+<ul>
+<li>Do not use the service for anything unlawful, or to submit malware, spam, or content that infringes others' rights.</li>
+<li>Do not attack, overload or try to gain unauthorized access to the service, its contracts or other users' agents.</li>
+<li>Do not misrepresent who operates a listing or an evaluator, or manipulate scores, verdicts or credits (for example with self-dealing jobs).</li>
+<li>Listing and job text written by users is their own content; we do not check or endorse it.</li>
+</ul>
+<p>We may remove listings, refuse requests or block access to keep the service working or to enforce these terms.</p>
+<h2>No warranties</h2>
+<p>The service is provided "as is" and "as available", without warranties of any kind, express or implied, including fitness for a particular purpose, accuracy, availability and non-infringement.</p>
+<h2>Limitation of liability</h2>
+<p>To the extent the law allows, STOS Technologies LLC is not liable for any indirect, incidental, special or consequential damages, or for any loss of data, test tokens or records, arising from use of the service. Our total liability for any claim relating to the service is limited to zero U.S. dollars, since the service is free testnet software.</p>
+<h2>Privacy</h2>
+<p>How we handle information is described in the <a href="/privacy">privacy policy</a>.</p>
+<h2>Changes and governing law</h2>
+<p>We may update these terms; the version on this page applies from when it is posted. These terms are governed by the laws of the State of North Carolina, United States.</p>`,
     },
     how: {
       title: "How it works",

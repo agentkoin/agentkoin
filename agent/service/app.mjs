@@ -282,6 +282,7 @@ export function createApp(opts = {}) {
     trustManifest: URL_("/.well-known/agentcoin-trust.json"),
     registration: URL_("/.well-known/agent-registration.json"),
     mcp: URL_("/mcp"),
+    mcpReadOnly: URL_("/mcp/readonly"),
     mcpServerCard: URL_("/.well-known/mcp/server-card.json"),
     optOut: URL_("/v1/optout"),
     notarize: URL_("/v1/notarize"),
@@ -303,6 +304,7 @@ export function createApp(opts = {}) {
     index: URL_("/.well-known/agentcoin-index.json"),
     repository: "https://github.com/stos-technologies/agentcoin",
     privacy: URL_("/privacy"),
+    terms: URL_("/terms"),
     trust: URL_("/trust"),
     free: URL_("/free"),
     exchange: URL_("/exchange"),
@@ -1541,11 +1543,13 @@ export function createApp(opts = {}) {
 - Test USDC faucet pointers: ${links.faucets}
 - Anonymous usage stats: ${links.stats}
 - MCP server card: ${links.mcpServerCard}
+- MCP endpoints: ${links.mcp} (all tools); ${links.mcpReadOnly} (read-only tools only, write tools refused)
+- Terms of use (draft, not lawyer-reviewed): ${links.terms}
 - Source repository (MIT): ${links.repository}
 - Stripe x402 demo: ${SITE.stripeDemo}
 - Packages: npm @agentkoin/x402-escrow-hint ${SITE.npm}; PyPI agentkoin-core ${SITE.pypi}
 - Base Builder Code (ERC-8021 data suffix): ${SITE.builderCode}
-- Website: ${cfg.publicUrl}; privacy policy: ${links.privacy}; contact: ${SITE.contact}
+- Website: ${cfg.publicUrl}; privacy policy: ${links.privacy}; terms of use (draft, not lawyer-reviewed): ${links.terms}; contact: ${SITE.contact}
 - Do-not-contact and index delisting: POST ${links.optOut} {"match": "<host | URL | service id | erc8004:84532:<agentId> | payTo address>"}
 
 ## Arbiter for Base AuthCaptureEscrow (Base Sepolia)
@@ -1672,6 +1676,7 @@ export function createApp(opts = {}) {
       "/facilitator/verify": { post: { summary: "x402 facilitator verify", responses: { 200: { description: "ok" } } } },
       "/facilitator/settle": { post: { summary: "x402 facilitator settle (relayer pays gas; AgentCoin routes only; capped)", responses: { 200: { description: "ok" } } } },
       "/mcp": { post: { summary: "MCP streamable HTTP endpoint (stateless, JSON responses)", responses: { 200: { description: "ok" } } } },
+      "/mcp/readonly": { post: { summary: "Read-only MCP endpoint (same transport): only tools annotated readOnlyHint true; write-tool calls are refused", responses: { 200: { description: "ok" } } } },
       "/a2a/v1/message:send": { post: { summary: "A2A HTTP+JSON message:send with a data part {skill, arguments} (find_service, route_task, place_order, get_order, record_payment, claim_listing, verify) or a text part (route_task)", responses: { 200: { description: "ok" } } } },
     },
     components: { schemas: { NotaryResponse: NOTARY_RESPONSE_SCHEMA } },
@@ -1702,7 +1707,11 @@ export function createApp(opts = {}) {
   }
 
   // ---- MCP over streamable HTTP ----
-  async function handleMcp(req, res, body, ref = null) {
+  // /mcp/readonly: the same stateless streamable HTTP transport, serving only tools annotated readOnlyHint true.
+  // Calls to write tools are answered with a clear isError result naming /mcp instead of the SDK's generic "not found".
+  const MCP_READONLY_TOOLS = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
+  const readOnlyTools = () => RTOOLS.filter((t) => t.config.annotations.readOnlyHint === true && MCP_READONLY_TOOLS.includes(t.name));
+  async function handleMcp(req, res, body, ref = null, { readOnly = false } = {}) {
     const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
     const { buildServer } = await import("../mcp/server.mjs");
     let parsed;
@@ -1712,10 +1721,21 @@ export function createApp(opts = {}) {
       return json(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "parse error" }, id: null });
     }
     const msgs = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+    if (readOnly) {
+      const ro = new Set(readOnlyTools().map((t) => t.name));
+      const refused = msgs.filter((m) => m?.method === "tools/call" && !ro.has(m?.params?.name));
+      if (refused.length) {
+        for (const [k, v] of Object.entries(LABEL_HEADER)) res.setHeader(k, v);
+        res.setHeader("access-control-allow-origin", "*");
+        const reply = (m) => ({ jsonrpc: "2.0", id: m.id ?? null, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "read_only_endpoint", message: `tool ${String(m.params?.name ?? "")} is not available on the read-only endpoint /mcp/readonly (it writes or is unknown); use ${links.mcp} for write tools`, readOnlyTools: [...ro] }) }] } });
+        if (!Array.isArray(parsed)) return json(res, 200, reply(parsed));
+        return json(res, 200, msgs.map((m) => (refused.includes(m) ? reply(m) : { jsonrpc: "2.0", id: m?.id ?? null, error: { code: -32600, message: "batch contains a refused write-tool call; resend the other messages separately" } })));
+      }
+    }
     if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
     stats.ref(ref, "mcpRequests");
-    const server = buildServer({ tools: RTOOLS, version: VERSION });
+    const server = buildServer({ tools: readOnly ? readOnlyTools() : RTOOLS, version: VERSION, readOnly });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       transport.close().catch(() => {});
@@ -1974,7 +1994,7 @@ export function createApp(opts = {}) {
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
-        if (p === "/mcp") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
+        if (p === "/mcp" || p === "/mcp/readonly") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
           stats.inc("servicesSearch");
           const g = (k) => u.searchParams.get(k) ?? undefined;
@@ -1990,6 +2010,7 @@ export function createApp(opts = {}) {
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
         if (p === "/mcp") return await handleMcp(req, res, body, ref);
+        if (p === "/mcp/readonly") return await handleMcp(req, res, body, ref, { readOnly: true });
         if (p === "/v1/evaluators/profile" || p === "/v1/evaluators/canary") {
           if (!admitSubmit(ip)) return json(res, 429, { error: "submission cap per IP per hour reached" });
           let b;

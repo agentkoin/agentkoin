@@ -125,7 +125,7 @@ export const logo = (alt) => `<div class="logo">
 <a href="/" aria-label="AgentKoin home"><img class="light" src="/brand/lockup/agentkoin-lockup-horizontal-light.svg" width="214" height="58" alt="${esc(alt)}"><img class="dark" src="/brand/lockup/agentkoin-lockup-horizontal-dark.svg" width="214" height="58" alt="${esc(alt)}"></a>
 </div>`;
 
-const footer = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/about">About</a> · <a href="/how-it-works">How it works</a> · <a href="/integrations">Integrations</a> · <a href="/get-started">Get started</a> · <a href="/privacy">Privacy</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
+const footer = (version) => `<footer>© 2026 STOS Technologies LLC · <a href="/about">About</a> · <a href="/how-it-works">How it works</a> · <a href="/integrations">Integrations</a> · <a href="/get-started">Get started</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms (draft)</a> · <a href="mailto:${SITE.contact}">${SITE.contact}</a> · testnet service v${esc(version)} · test tokens have no monetary value · contracts unaudited</footer>`;
 
 /** The landing page (static apart from absolute links). */
 export function landingHtml({ links, version, alt }) {
