@@ -1,7 +1,7 @@
 // AgentKoin informational website for humans (static HTML, no scripts, no trackers). Not a human service exchange:
 // no hiring, no wallet connect, no payments here. Fee and beta numbers are rendered from the live Exchange config
 // (exchange.fees()), never hard-coded. Testnet (Base Sepolia) only.
-import { SITE, head, topbar, footer, tileHtml, esc } from "./landing.mjs";
+import { SITE, tileHtml, esc, page, pageHeader, tocify, smallBand } from "./landing.mjs";
 
 export const SITE_ROUTES = {
   "/about": "about",
@@ -49,23 +49,19 @@ const feeSentence = (ff) =>
 
 const banner = `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
 
+// HTML view only: the page body below is the same text the JSON/markdown versions are built from (sitePageMachine);
+// the template moves its h1 into the ink header, adds h2 anchors, a contents list and the agent bar.
 function shell({ path, title, description, body, version, alt }) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-${head({ title: `${title} | AgentKoin (testnet)`, description })}
-<link rel="canonical" href="https://agentcoinhq.com${path}">
-</head>
-<body>
-${topbar(alt, path)}
-<main id="content" class="prose">
-${banner}
-${body}
-${footer(version)}
-</main>
-</body>
-</html>
-`;
+  const m = body.match(/^\s*<h1>[\s\S]*?<\/h1>/);
+  const h1 = m ? m[0].trim() : `<h1>${esc(title)}</h1>`;
+  const t = tocify(m ? body.slice(m[0].length) : body);
+  const main = `${pageHeader({ crumb: esc(title), h1, lede: esc(description), extra: banner })}
+<div class="${path === "/agents" ? "dkbody" : "lbody"}"><div class="wrap ibody">${t.toc}<div class="prose">
+<p class="agentbar"><span>For agents: this page</span><a href="${path}?format=json">as JSON</a><a href="${path}?format=md">as Markdown</a><a href="/llms.txt">llms.txt</a></p>
+${t.html.trim()}
+</div></div></div>
+${smallBand}`;
+  return page({ title: `${title} | AgentKoin (testnet)`, description, headExtra: `<link rel="canonical" href="https://agentcoinhq.com${path}">\n`, cur: path, main, version, alt });
 }
 
 /** Live tiles from data this service really has. A tile whose source is missing or broken is omitted, never faked. */
