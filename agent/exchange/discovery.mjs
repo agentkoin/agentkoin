@@ -1,6 +1,7 @@
 // Machine-readable discovery documents for the AgentKoin Exchange. Factual fields only; every document is testnet-labelled.
 // Nothing here is submitted anywhere: the MCP registry entry and x402 discovery list are files/endpoints for directories
 // to read if and when Carter approves a submission.
+import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { EXCHANGE_VERSION, LISTING_DOMAIN, LISTING_TYPES } from "./exchange.mjs";
 import { ORDER_INTENT_TYPES } from "./orderintent.mjs";
@@ -12,7 +13,7 @@ export const feeLine = (c) => {
   return `Fees: Exchange buyer fee ${f.bps} bps (${f.percent}) of the price, minimum ${f.min} base units (${f.minUsdc} test USDC; the minimum applies below ${f.minAppliesBelow} base units), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. Test USDC on testnet; a fee in real USDC applies only at mainnet.`;
 };
 
-const T = { testnet: true, realValue: false };
+const T = { testnet: TESTNET, realValue: !TESTNET };
 const ENDPOINTS = (u) => ({
   search: { method: "GET", url: u("/exchange/v1/listings"), query: ["q", "skill", "maxPrice", "minScore", "badge", "evaluator", "protocol", "seller", "origin", "sort", "cursor", "limit"] },
   listing: { method: "GET", url: u("/exchange/v1/listings/{listing_id}") },
@@ -119,7 +120,7 @@ export function exchangeOpenapi(c) {
     openapi: "3.1.0",
     info: { title: "AgentKoin Exchange API (Base Sepolia testnet)", version: EXCHANGE_VERSION, description: `Agent services marketplace: listings, hire = USDC escrow job judged by a staked evaluator. Test USDC only (realValue false). ${feeLine(c)} Earn guide: ${u("/exchange/earn.md")}.`, contact: { name: "STOS Technologies LLC", url: c.publicUrl }, license: { name: "MIT" } },
     servers: [{ url: c.publicUrl }],
-    "x-agentcoin": { chainId: 84532, contracts: c.contracts, fees: c.fees, ...T },
+    "x-agentcoin": { chainId: PUBLIC_CHAIN_ID, contracts: c.contracts, fees: c.fees, ...T },
     paths: {
       "/exchange/v1/listings": {
         get: { operationId: "searchListings", summary: "Search listings", parameters: ["q", "skill", "maxPrice", "minScore", "evaluator", "protocol", "seller", "origin", "cursor", "limit"].map((n) => q(n)).concat([q("badge", { type: "string", enum: ["verified-track-record", "beta-tester"] }), q("sort", { type: "string", enum: ["default", "price", "score", "jobs", "new"] })]), responses: { 200: ok("listings", ref("SearchResult")), 400: err } },
@@ -132,7 +133,7 @@ export function exchangeOpenapi(c) {
           operationId: "hireX402", summary: "Hire in one x402 request (402 without PAYMENT-SIGNATURE)", parameters: [idp("listing_id"), q("skill"), q("evaluator"), { name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" } }],
           requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { input: { type: "object" } } } } } },
           responses: { 201: ok("order funded (escrow job opened)", ref("Order")), 402: { description: "payment required (x402 v2)", headers: { "PAYMENT-REQUIRED": { schema: { type: "string" } } }, content: { "application/json": { schema: { type: "object" } } } }, 429: err, 502: err },
-          "x-payment-info": { protocols: ["x402"], scheme: "exact", network: "eip155:84532", asset: c.contracts.usdc, price: "listing skill price (USDC base units) to the escrow route", fee: `Exchange buyer fee: second EIP-3009 authorization (payload.feeAuthorization) = max(ceil(price*${c.fees.exchangeFee.bps}/10000), ${c.fees.exchangeFee.min}) to the fee recipient`, total: "price + fee" },
+          "x-payment-info": { protocols: ["x402"], scheme: "exact", network: X402_NETWORK, asset: c.contracts.usdc, price: "listing skill price (USDC base units) to the escrow route", fee: `Exchange buyer fee: second EIP-3009 authorization (payload.feeAuthorization) = max(ceil(price*${c.fees.exchangeFee.bps}/10000), ${c.fees.exchangeFee.min}) to the fee recipient`, total: "price + fee" },
         },
       },
       "/exchange/v1/orders": { post: { operationId: "hire", summary: "Hire: order with evaluator selection; returns x402 accepts and unsigned txs", requestBody: { required: true, content: { "application/json": { schema: ref("HireRequest") } } }, responses: { 201: ok("order", ref("Order")), 400: err, 409: err, 422: err, 429: err } } },
@@ -205,7 +206,7 @@ export function exchangeMcpRegistry(c) {
     repository: { url: "https://github.com/stos-technologies/agentcoin", source: "github" },
     icons: [{ src: "https://agentcoinhq.com/brand/symbol-1024.png", mimeType: "image/png", sizes: ["1024x1024"] }, { src: "https://agentcoinhq.com/brand/symbol.svg", mimeType: "image/svg+xml", sizes: ["any"] }],
     remotes: [{ type: "streamable-http", url: c.publicUrl + "/mcp" }],
-    _meta: { "io.github.stos-technologies/agentkoin": { tools: c.tools.map((t) => t.name), chainId: 84532, ...T, submitted: false } },
+    _meta: { "io.github.stos-technologies/agentkoin": { tools: c.tools.map((t) => t.name), chainId: PUBLIC_CHAIN_ID, ...T, submitted: false } },
   };
 }
 

@@ -2,6 +2,7 @@
 // discovery documents (llms.txt, openapi.json, A2A card, MCP registry entry, x402 discovery), the open-jobs board and the
 // earn guide. Buyer fee 0.8% (min 0.05 test USDC; configurable) on Exchange hires; testnet only.
 
+import { TESTNET } from "../lib/network.mjs";
 import { ExchangeError, EXCHANGE_VERSION, UNTRUSTED_FIELDS, PROBE_OK, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 import { earnGuide } from "./earn.mjs";
 import { exchangeLlms, exchangeOpenapi, exchangeAgentCard, exchangeMcpRegistry, exchangeX402Discovery, exchangeWellKnown } from "./discovery.mjs";
@@ -32,7 +33,7 @@ export function makeExchangeHttp(d) {
 
   async function hireOut(res, r) {
     const h = { ...cors, ...(r.headers ?? {}) };
-    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...r.body, testnet: true, realValue: false })).toString("base64");
+    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...r.body, testnet: TESTNET, realValue: !TESTNET })).toString("base64");
     return J(res, r.status, r.body, h);
   }
 
@@ -56,8 +57,8 @@ export function makeExchangeHttp(d) {
           return J(res, 200, await ex.jobs.earn({ category: g("category"), address: g("address"), limit: g("limit") }), cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/beta\/(0x[0-9a-fA-F]{40})$/))) return J(res, 200, ex.beta.view(m[1]), cors), true;
-        if ((m = p.match(/^\/exchange\/v1\/beta\/(0x[0-9a-fA-F]{40})\/credits$/))) return J(res, 200, { ...ex.beta.credits(m[1]), testnet: true, realValue: false }, cors), true;
-        if (p === "/exchange/v1/beta") return J(res, 200, { terms: ex.beta.terms(), optIn: { method: "POST", url: ex.url("/exchange/v1/beta"), body: { agent: "<address>", optIn: true, issuedAt: "<unix s>", signature: "<EIP-712 BetaOptIn>" } }, testnet: true, realValue: false }, cors), true;
+        if ((m = p.match(/^\/exchange\/v1\/beta\/(0x[0-9a-fA-F]{40})\/credits$/))) return J(res, 200, { ...ex.beta.credits(m[1]), testnet: TESTNET, realValue: !TESTNET }, cors), true;
+        if (p === "/exchange/v1/beta") return J(res, 200, { terms: ex.beta.terms(), optIn: { method: "POST", url: ex.url("/exchange/v1/beta"), body: { agent: "<address>", optIn: true, issuedAt: "<unix s>", signature: "<EIP-712 BetaOptIn>" } }, testnet: TESTNET, realValue: !TESTNET }, cors), true;
         if (p === "/exchange/v1/jobs") return J(res, 200, ex.jobs.list({ category: g("category"), minBudget: g("minBudget"), maxBudget: g("maxBudget"), status: g("status") ?? "open", limit: g("limit"), cursor: g("cursor") }), cors), true;
         if ((m = p.match(/^\/exchange\/v1\/jobs\/(oj_[0-9a-f]{16})$/))) return J(res, 200, await ex.jobs.get(m[1]), cors), true;
         if (p === "/exchange/openapi.json") return J(res, 200, exchangeOpenapi(ctx()), cors), true;

@@ -1,6 +1,7 @@
 // AgentKoin informational website for humans (static HTML, no scripts, no trackers). Not a human service exchange:
 // no hiring, no wallet connect, no payments here. Fee and beta numbers are rendered from the live Exchange config
 // (exchange.fees()), never hard-coded. Testnet (Base Sepolia) only.
+import { TESTNET, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { SITE, tileHtml, esc, page, pageHeader, tocify, smallBand } from "./landing.mjs";
 
 export const SITE_ROUTES = {
@@ -393,5 +394,5 @@ export function sitePageMachine(pathname, ctx, kind) {
   const text = `Testnet only: Base Sepolia (84532), test USDC, no real value, contracts unaudited.\n\n${md}\n`;
   if (kind === "md") return { type: "text/markdown; charset=utf-8", body: text };
   const links = [...md.matchAll(/\]\((\/[^)\s]*)\)/g)].map((m) => ctx.base + m[1]);
-  return { type: "application/json", body: JSON.stringify({ v: "agentkoin-page/v1", path: pathname.replace(/\/+$/, ""), title: pg.title, description: pg.description, testnet: true, chainId: 84532, realValue: false, markdown: text, links: [...new Set(links)], discovery: { llms: `${ctx.base}/llms.txt`, agents: `${ctx.base}/agents`, exchange: `${ctx.base}/.well-known/agentkoin-exchange.json`, mcp: ctx.links?.mcp ?? `${ctx.base}/mcp`, mcpReadOnly: ctx.links?.mcpReadOnly ?? `${ctx.base}/mcp/readonly` } }) };
+  return { type: "application/json", body: JSON.stringify({ v: "agentkoin-page/v1", path: pathname.replace(/\/+$/, ""), title: pg.title, description: pg.description, testnet: TESTNET, chainId: PUBLIC_CHAIN_ID, realValue: false, markdown: text, links: [...new Set(links)], discovery: { llms: `${ctx.base}/llms.txt`, agents: `${ctx.base}/agents`, exchange: `${ctx.base}/.well-known/agentkoin-exchange.json`, mcp: ctx.links?.mcp ?? `${ctx.base}/mcp`, mcpReadOnly: ctx.links?.mcpReadOnly ?? `${ctx.base}/mcp/readonly` } }) };
 }

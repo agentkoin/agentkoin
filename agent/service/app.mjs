@@ -48,6 +48,7 @@ import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
+import { resolveExchangeFeeRecipient, TESTNET } from "../lib/network.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
@@ -168,7 +169,7 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 const label = (o) => (o && typeof o === "object" && !Array.isArray(o) ? { ...o, ...VALUE_LABEL } : o);
 const ser = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
-const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": "false" };
+const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": String(VALUE_LABEL.realValue) };
 
 function send_(res, status, body, type, headers = {}) {
   res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
@@ -255,6 +256,8 @@ export const receiptHash = (receipt) => keccak256(toBytes(jcs(receipt)));
 
 // ---------------- the app ----------------
 export function createApp(opts = {}) {
+  // Base mainnet: the Exchange fee recipient (fee Safe) is required and must not be the operator signer; refuse to start otherwise.
+  const baseFeeRecipient = NETWORK === "base" ? resolveExchangeFeeRecipient({ network: NETWORK, option: opts.exchangeFeeRecipient, env, operatorAddress: wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null }) : undefined;
   const cfg = { ...CONFIG, ...opts, caps: { ...CONFIG.caps, ...(opts.caps ?? {}) } };
   mkdirSync(cfg.stateDir, { recursive: true });
   refreshEscrowArbitrator().catch(() => {}); // envelope() reports the live JobEscrow.arbitrator()
@@ -457,7 +460,7 @@ export function createApp(opts = {}) {
       feeBps: opts.exchangeFeeBps ?? (/^[0-9]{1,4}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_BPS ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_BPS : undefined),
       feeMin: opts.exchangeFeeMin ?? (/^[0-9]{1,12}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_MIN ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_MIN : undefined),
       // Exchange buyer fee recipient (off-chain fee leg): AGENTCOIN_EXCHANGE_FEE_RECIPIENT, else the operator signer address
-      feeRecipient: opts.exchangeFeeRecipient ?? (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT : wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null),
+      feeRecipient: NETWORK === "base" ? baseFeeRecipient : opts.exchangeFeeRecipient ?? (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT : wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null),
       chain: {
         get usdc() {
           return contracts().usdc.address;
@@ -1543,7 +1546,7 @@ export function createApp(opts = {}) {
   const fileText = (p) => readFileSync(path.join(ROOT, p), "utf8");
   const llms = () => `# AgentKoin (Base Sepolia testnet)
 
-> Formerly AgentCoin. Ticker AGK. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: true. No real value.
+> Formerly AgentCoin. Ticker AGK. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: ${TESTNET}. No real value.
 
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
@@ -1855,7 +1858,7 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
       // factual index of discovery URLs; optional state-dir files are listed only when they exist
-      const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: true, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt"), exchange: URL_("/.well-known/agentcoin-exchange.json"), exchangeLlms: URL_("/exchange/llms.txt"), exchangeOpenapi: URL_("/exchange/openapi.json"), exchangeAgentCard: URL_("/exchange/.well-known/agent-card.json") } };
+      const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: TESTNET, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt"), exchange: URL_("/.well-known/agentcoin-exchange.json"), exchangeLlms: URL_("/exchange/llms.txt"), exchangeOpenapi: URL_("/exchange/openapi.json"), exchangeAgentCard: URL_("/exchange/.well-known/agent-card.json") } };
       if (existsSync(path.join(cfg.stateDir, "concordium-agent-card.json"))) d.discovery.concordiumAgentCard = URL_("/.well-known/concordium-agent-card.json");
       d.criteria = { notarizeBindingV1: { specId: "agentkoin-notarize-binding-criteria/v1", url: URL_("/specs/criteria/notarize-binding-v1.json"), sha256: "0x" + createHash("sha256").update(readFileSync(path.join(AGENT_DIR, "criteria", "notarize-binding-v1.json"))).digest("hex"), digestUrl: URL_("/specs/criteria/notarize-binding-v1.sha256") } };
       if (readTrust(cfg.stateDir, "json")) d.discovery.trustJobs = URL_("/trust/jobs.json");

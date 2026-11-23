@@ -1,6 +1,7 @@
 // AD-012: human landing page on "/" by content negotiation, plus brand assets. Agents keep the JSON index byte-for-byte:
 // HTML is served only when Accept explicitly prefers text/html (or application/xhtml+xml) over JSON; `*/*`, a missing
 // Accept, ties and ?format=json all get JSON. Static, no scripts, no trackers.
+import { EXPLORER } from "../lib/network.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -361,7 +362,7 @@ ${extra}
 </div></div>`;
 
 const CHECK = "";
-const BASESCAN = "https://sepolia.basescan.org";
+const BASESCAN = EXPLORER;
 export const shortHash = (h) => (h && h.length > 14 ? `${h.slice(0, 6)}…${h.slice(-4)}` : String(h ?? ""));
 const sitePath = (u) => { try { return new URL(u, "https://agentcoinhq.com").pathname; } catch { return null; } };
 
