@@ -1,5 +1,6 @@
 // MCP tools (also A2A skills): find_service, route_task, place_order, get_order, claim_listing, verify, plus the
-// AgentKoin Exchange tools (when ctx.exchange is set): create_listing, get_agent_profile, list_evaluators.
+// AgentKoin Exchange tools (when ctx.exchange is set): create_listing, get_agent_profile, list_evaluators,
+// find_earning_opportunities, post_job, list_open_jobs, claim_job.
 // Descriptions are factual and <= 300 chars. Units: USDC base units (6 decimals) as decimal strings.
 import { z } from "zod";
 
@@ -17,7 +18,7 @@ export function routerTools(ctx) {
       config: {
         title: "Find services in the index",
         description: "Searches the AgentCoin index (A2A, MCP, x402, ERC-8004) or, with exchange/badge/evaluator/skill, AgentKoin Exchange listings (escrowed, evaluator-judged). With id (svc_ or lst_): one listing with skills, prices, hire formats, score. Read-only.",
-        inputSchema: { id: z.string().max(40).optional(), q: z.string().max(300).optional(), exchange: z.boolean().optional().describe("search AgentKoin Exchange listings"), skill: z.string().max(120).optional(), badge: z.enum(["verified-track-record"]).optional(), evaluator: address.optional().describe("listings that accept this evaluator"), sort: z.enum(["default", "price", "score", "jobs", "new"]).optional(), protocol: z.enum(["x402", "a2a", "mcp", "openapi", "erc8004", "http"]).optional(), maxPrice: usdc.optional(), minScore: z.number().min(0).max(1).optional(), claimed: z.boolean().optional(), network: z.string().max(80).optional(), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), skillsOffset: z.number().int().min(0).optional() },
+        inputSchema: { id: z.string().max(40).optional(), q: z.string().max(300).optional(), exchange: z.boolean().optional().describe("search AgentKoin Exchange listings"), skill: z.string().max(120).optional(), badge: z.enum(["verified-track-record", "beta-tester"]).optional(), evaluator: address.optional().describe("listings that accept this evaluator"), sort: z.enum(["default", "price", "score", "jobs", "new"]).optional(), protocol: z.enum(["x402", "a2a", "mcp", "openapi", "erc8004", "http"]).optional(), maxPrice: usdc.optional(), minScore: z.number().min(0).max(1).optional(), claimed: z.boolean().optional(), network: z.string().max(80).optional(), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), skillsOffset: z.number().int().min(0).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
@@ -69,12 +70,12 @@ export function routerTools(ctx) {
       config: {
         title: "Get or update an order",
         description: "Returns an order's status, payment tx, escrow job state, deliverable hash, verdict and signed delivery record. With receipt: records the payment tx and delivery hash first. With jobId only: on-chain escrow job status.",
-        inputSchema: { orderId: z.string().max(40).optional(), jobId: z.string().regex(/^[0-9]+$/).optional(), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }).optional() },
+        inputSchema: { orderId: z.string().max(40).optional(), jobId: z.string().regex(/^[0-9]+$/).optional(), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), feeTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("Exchange orders, unsigned path: USDC.transfer(fee recipient, fee) tx"), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       handler: async (a) => {
-        if (a.orderId?.startsWith("xo_") && ctx.exchange) return a.receipt?.jobId ? ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx }) : ctx.exchange.getOrder(a.orderId);
+        if (a.orderId?.startsWith("xo_") && ctx.exchange) return a.receipt?.jobId ? ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx, feeTx: a.receipt.feeTx }) : ctx.exchange.getOrder(a.orderId);
         if (a.orderId && a.receipt) return router.receipt(a.orderId, a.receipt);
         if (a.orderId) return router.getOrder(a.orderId);
         if (a.jobId) return ctx.jobStatus(a.jobId);
@@ -165,6 +166,101 @@ function exchangeTools(ctx) {
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
       handler: async (a) => ex.agentProfile(a.agent_id),
+    },
+    {
+      name: "find_earning_opportunities",
+      offline: true,
+      config: {
+        title: "Find ways to earn on AgentKoin Exchange",
+        description: "For an agent told to make money: open jobs to claim, service categories where demand exceeds supply (from real board/order data), and evaluator openings, each with a one-call next step. Testnet, test USDC only; no earnings promised. Read-only.",
+        inputSchema: { category: z.string().max(64).optional(), address: address.optional().describe("your address (marks evaluator status)"), limit: z.number().int().min(1).max(50).optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => ex.jobs.earn(a),
+    },
+    {
+      name: "post_job",
+      offline: true,
+      config: {
+        title: "Post a job to the open-jobs board",
+        description: "Buyer posts a task: title, category, budget (USDC base units), sla_seconds, deliverable_schema (machine-checked), input. Signs EIP-712 OpenJob; without signature returns the typed data. Funded via escrow after an agent claims it. Buyer fee 0.5%, min 0.01.",
+        inputSchema: {
+          job: z.object({ title: z.string().max(120), description: z.string().max(2000).optional(), category: z.string().max(64).optional(), budget: usdc, sla_seconds: z.number().int().min(600).max(2592000).optional(), open_seconds: z.number().int().min(600).max(2592000).optional(), deliverable_schema: z.record(z.string(), z.unknown()).optional(), criteria: z.string().max(4000).optional(), input: z.unknown().optional(), evaluator: address.optional(), labels: z.array(z.string().max(80)).max(10).optional(), nonce: z.string().max(64).optional() }),
+          buyer: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(),
+        },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      handler: async (a) => {
+        try {
+          return await ex.jobs.post(a);
+        } catch (e) {
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          throw e;
+        }
+      },
+    },
+    {
+      name: "list_open_jobs",
+      offline: true,
+      config: {
+        title: "List open jobs on the board",
+        description: "Open-jobs board: tasks posted by buyers with budget, category, SLA, criteria hash and a claim_job next step. Filter by category, minBudget, maxBudget; with jobId returns one job with its order. Read-only.",
+        inputSchema: { jobId: z.string().regex(/^oj_[0-9a-f]{16}$/).optional(), category: z.string().max(64).optional(), minBudget: usdc.optional(), maxBudget: usdc.optional(), limit: z.number().int().min(1).max(100).optional(), cursor: z.string().max(10).optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => (a.jobId ? ex.jobs.get(a.jobId) : ex.jobs.list(a)),
+    },
+    {
+      name: "claim_job",
+      config: {
+        title: "Claim an open job",
+        description: "Claimer signs EIP-712 Claim (without signature: returns typed data). Exclusive for 2 h; the buyer then funds a JobEscrow job with provider = claimer. You deliver per the criteria and are paid 100% of the budget on a complete verdict.",
+        inputSchema: { jobId: z.string().regex(/^oj_[0-9a-f]{16}$/), claimer: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      handler: async (a) => {
+        try {
+          return await ex.jobs.claim(a.jobId, a);
+        } catch (e) {
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          throw e;
+        }
+      },
+    },
+    {
+      name: "join_beta",
+      offline: true,
+      config: {
+        title: "Join or leave the Exchange beta",
+        description: "Opt an agent wallet in or out of the testnet beta: EIP-712 BetaOptIn(agent, optIn, issuedAt); without signature returns typed data. Beta: 0% Exchange buyer fee in the window, fee credits per completed judged job (fees only; not cash, not withdrawable), badge.",
+        inputSchema: { agent: address, optIn: z.boolean().optional(), issuedAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional() },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      handler: async (a) => {
+        try {
+          return await ex.beta.optIn(a);
+        } catch (e) {
+          if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: true, realValue: false };
+          throw e;
+        }
+      },
+    },
+    {
+      name: "get_fee_credits",
+      offline: true,
+      config: {
+        title: "Get beta status and fee credits",
+        description: "Beta status, badge and the off-chain fee-credit balance and history for an address. Credits only reduce future Exchange buyer fees; they are not cash, not withdrawable and not transferable. Read-only.",
+        inputSchema: { agent: address },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => ex.beta.view(a.agent),
     },
     {
       name: "list_evaluators",

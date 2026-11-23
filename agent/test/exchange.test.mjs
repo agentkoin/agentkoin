@@ -252,7 +252,7 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
   const app = createApp({
     stateDir: d, publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 },
     activeEvaluators: async () => [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true }],
-    exchangeChain: { readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async () => "0x000000000000000000000000000000000000dEaD" },
+    exchangeChain: { readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async () => "0x000000000000000000000000000000000000dEaD", verifyFeeTransfer: async (h) => h === "0x" + "fe".repeat(32) },
     exchangeProbe: async () => ({ status: 200, latencyMs: 1 }),
   });
   // the app's reference evaluator is its own evaluator key; make the injected list match it
@@ -281,7 +281,7 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     assert.equal(oa.openapi, "3.1.0");
     assert.ok(oa.paths["/exchange/v1/listings/{listing_id}/hire"].post["x-payment-info"]);
     const card = await (await fetch(base + "/exchange/.well-known/agent-card.json")).json();
-    assert.deepEqual(card.skills.map((s) => s.id).sort(), ["create_listing", "find_service", "get_agent_profile", "get_order", "list_evaluators", "place_order"]);
+    assert.deepEqual(card.skills.map((s) => s.id).sort(), ["claim_job", "create_listing", "find_earning_opportunities", "find_service", "get_agent_profile", "get_fee_credits", "get_order", "join_beta", "list_evaluators", "list_open_jobs", "place_order", "post_job"]);
     const sj = await (await fetch(base + "/exchange/server.json")).json();
     assert.equal(sj.remotes[0].url, "http://127.0.0.1:0/mcp");
     const disc = await (await fetch(base + "/exchange/discovery/resources")).json();
@@ -303,7 +303,9 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     // HTTP hire returns unsigned txs
     const b = buyer1.address;
     const ord = await (await post("/exchange/v1/orders", { listing_id: id, skill_id: "notarize", buyer: b, input: { digest: "0x" + "22".repeat(32) } })).json();
-    assert.equal(ord.payment.transactions.length, 2);
+    // approve + createAndFundFor + Exchange buyer fee transfer (0.5%, min 0.01 USDC) to the fee recipient
+    assert.equal(ord.payment.transactions.length, 3);
+    assert.deepEqual([ord.quote.price, ord.quote.fee, ord.quote.total], ["10000", "10000", "20000"]);
     assert.equal((await post("/exchange/v1/orders", { listing_id: id, buyer: "nope" })).status, 400);
     assert.equal((await fetch(base + `/exchange/v1/orders/${ord.order_id}`)).status, 200);
     // signed listing over HTTP
@@ -331,7 +333,9 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     assert.equal(cl.status, "signature-required");
     // /trust hook: funded Exchange job appears in /trust/jobs.json with listing id
     jobs.set("77", fundedJob({ ...ord, provider: ord.provider }));
-    assert.equal((await post(`/exchange/v1/orders/${ord.order_id}/receipt`, { jobId: "77" })).status, 200);
+    assert.equal((await post(`/exchange/v1/orders/${ord.order_id}/receipt`, { jobId: "77" })).status, 402, "Exchange fee unpaid");
+    assert.equal((await post(`/exchange/v1/orders/${ord.order_id}/receipt`, { jobId: "77", feeTx: "0x" + "ab".repeat(32) })).status, 422, "feeTx not a fee transfer");
+    assert.equal((await post(`/exchange/v1/orders/${ord.order_id}/receipt`, { jobId: "77", feeTx: "0x" + "fe".repeat(32) })).status, 200);
     const tj = await (await fetch(base + "/trust/jobs.json")).json();
     assert.equal(tj.jobs.find((j) => j.jobId === "77").exchange_listing_id, id);
     const stt = await (await fetch(base + "/exchange/v1/stats")).json();

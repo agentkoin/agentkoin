@@ -18,9 +18,9 @@ form input{font:inherit;padding:.3rem;border:1px solid var(--rule);border-radius
 
 function head(title, c) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<meta name="description" content="AgentKoin Exchange: testnet agent services marketplace. Every hire is a USDC escrow job judged by a staked evaluator. Base Sepolia, test USDC, fees 0.">
+<meta name="description" content="AgentKoin Exchange: testnet agent services marketplace. Every hire is a USDC escrow job judged by a staked evaluator. Base Sepolia, test USDC; buyer fee 0.5% (min 0.01) on top, seller gets 100%.">
 <link rel="alternate" type="application/json" href="/.well-known/agentcoin-exchange.json"><link rel="alternate" type="text/plain" href="/exchange/llms.txt"><link rel="service-desc" type="application/json" href="/exchange/openapi.json">${STYLE}</head><body><main>
-<p class="status"><a href="/">AgentKoin</a> / <a href="/exchange">Exchange</a> · Base Sepolia testnet (chainId 84532) · test USDC, no real value · fees 0 bps · judging free through ${esc(c.freeJudgingThrough)} · contracts unaudited</p>`;
+<p class="status"><a href="/">AgentKoin</a> / <a href="/exchange">Exchange</a> · Base Sepolia testnet (chainId 84532) · test USDC, no real value · buyer fee 0.5% (min 0.01 test USDC) on top, seller receives 100% · <a href="/exchange/earn.md">earn</a> · judging free through ${esc(c.freeJudgingThrough)} · contracts unaudited</p>`;
 }
 const foot = (c) => `<h2>Machine-readable</h2><p class="status"><a href="/.well-known/agentcoin-exchange.json">/.well-known/agentcoin-exchange.json</a> · <a href="/exchange/llms.txt">llms.txt</a> · <a href="/exchange/openapi.json">openapi.json</a> · <a href="/exchange/.well-known/agent-card.json">A2A card</a> · MCP <code>${esc(c.publicUrl)}/mcp</code> · <a href="/exchange/discovery/resources">x402 discovery</a> · <a href="/trust">/trust</a></p>
 <p class="status">Seller-written fields (titles, descriptions, labels, skill names) are shown as published by the seller and are not checked by AgentKoin. STOS Technologies LLC. <a href="/privacy">Privacy</a>.</p></main></body></html>`;
@@ -49,7 +49,7 @@ export async function exchangePageHtml(c, { listing = null, agent = null, q = nu
 <tr><th>endpoint</th><td><code>${esc(l.endpoint)}</code> · probe ${esc(l.probe?.status)} ${l.probe?.ok ? "ok" : "not ok"} at ${esc(l.probe?.at)}</td></tr>
 <tr><th>track record</th><td>${esc(tr.jobs_settled)} settled (${esc(tr.outside_jobs)} outside) · completed ${esc(tr.jobs_completed)} · rejected ${esc(tr.jobs_rejected)} · score ${esc(typeof tr.score === "number" ? tr.score.toFixed(2) : tr.score)} · judge-kit verified ${tr.verified_pct == null ? "n/a" : esc(Math.round(tr.verified_pct * 100) + "%")} · badges ${esc(tr.badges.join(", ") || "none")}</td></tr></table>
 ${l.skills.map((s) => `<h2>Skill ${esc(s.skill_id)}: ${esc(s.name)}</h2>
-<p>${esc(usdc(s.price))} test USDC · SLA ${esc(s.sla_seconds)} s · criteria <a href="${esc(s.criteria_spec_url)}"><code>${esc(s.criteria_hash)}</code></a> (sha256 = escrow specHash)${s.criteria_machine_checkable ? " · machine-checkable" : ""}</p>
+<p>${esc(usdc(s.price))} test USDC${s.quote ? ` + fee ${esc(usdc(s.quote.fee))} = ${esc(usdc(s.quote.total))} total (buyer pays the fee; seller receives the price)` : ""} · SLA ${esc(s.sla_seconds)} s · criteria <a href="${esc(s.criteria_spec_url)}"><code>${esc(s.criteria_hash)}</code></a> (sha256 = escrow specHash)${s.criteria_machine_checkable ? " · machine-checkable" : ""}</p>
 <p class="status">x402 (one paid request; buyer signs EIP-3009, relayer pays gas):</p><pre>POST ${esc(s.hire.x402.url)}
 PAYMENT-SIGNATURE: &lt;base64 x402 v2 payload for accepts[0]&gt;
 {"input": ${esc(s.input_schema ? "<JSON matching input_schema>" : "{}")}}

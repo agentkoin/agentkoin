@@ -13,7 +13,7 @@
 import http from "node:http";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
-import { keccak256, toBytes, getAddress, parseEventLogs, isHex } from "viem";
+import { keccak256, toBytes, getAddress, parseEventLogs, isHex, erc20Abi as erc20AbiViem } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChain, rawLogsChunked } from "../lib/chain.mjs";
 import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
@@ -39,7 +39,9 @@ import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
-import { Exchange, ExchangeError } from "../exchange/exchange.mjs";
+import { Exchange, ExchangeError, exchangeFee } from "../exchange/exchange.mjs";
+import { OpenJobs } from "../exchange/openjobs.mjs";
+import { Beta } from "../exchange/beta.mjs";
 import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
@@ -430,6 +432,8 @@ export function createApp(opts = {}) {
       internalAddresses: () => [...internalAddrs(), referenceEvaluator()],
       referenceEvaluator: referenceEvaluator(),
       tokenEip712: TOKEN_EIP712,
+      // Exchange buyer fee recipient (off-chain fee leg): AGENTCOIN_EXCHANGE_FEE_RECIPIENT, else the operator signer address
+      feeRecipient: opts.exchangeFeeRecipient ?? (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT : wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null),
       chain: {
         get usdc() {
           return contracts().usdc.address;
@@ -451,6 +455,12 @@ export function createApp(opts = {}) {
         },
         readJob: readJobFull,
         routeFor: (o) => read(contracts().routeFactory, "routeFor", [o]),
+        verifyFeeTransfer: async (hash, { from, to, min }) => {
+          const rc = await publicClient.getTransactionReceipt({ hash }).catch(() => null);
+          if (!rc || rc.status !== "success") return false;
+          const logs = parseEventLogs({ abi: erc20AbiViem, logs: rc.logs.filter((l) => getAddress(l.address) === getAddress(contracts().usdc.address)), eventName: "Transfer", strict: false });
+          return logs.some((l) => getAddress(l.args.from) === getAddress(from) && getAddress(l.args.to) === getAddress(to) && BigInt(l.args.value) >= BigInt(min));
+        },
         ...(opts.exchangeChain ?? {}),
       },
       evaluators: () => evaluatorList(),
@@ -480,6 +490,14 @@ export function createApp(opts = {}) {
       },
       limits: { maxJobAmount: cfg.facilitatorMaxAmount, ...(opts.exchangeLimits ?? {}) },
     });
+  const openJobs = (exchange.jobs ??= new OpenJobs(exchange, { evaluatorOnboarding: () => onboarding(), limits: opts.openJobLimits }));
+  // beta window/credit config: AGENTCOIN_EXCHANGE_BETA_START / _END (ISO), AGENTCOIN_EXCHANGE_BETA_CREDIT (base units)
+  if (!exchange.beta)
+    new Beta(exchange, {
+      start: opts.betaStart ?? env.AGENTCOIN_EXCHANGE_BETA_START ?? null,
+      end: opts.betaEnd ?? env.AGENTCOIN_EXCHANGE_BETA_END ?? null,
+      creditPerJob: opts.betaCreditPerJob ?? (/^[0-9]{1,12}$/.test(String(env.AGENTCOIN_EXCHANGE_BETA_CREDIT ?? "")) ? env.AGENTCOIN_EXCHANGE_BETA_CREDIT : null),
+    });
   let exchangeSeeded = false;
   async function registerExchangeSeeds() {
     if (exchangeSeeded) return;
@@ -500,6 +518,7 @@ export function createApp(opts = {}) {
     seedInFlight.add(orderId);
     try {
       const o = await exchange.refresh(orderId);
+      if (o.listing_id.startsWith("oj_")) return; // open-jobs board: the claimer delivers
       const l = exchange._row(o.listing_id);
       if (l.origin !== "agentcoin" || getAddress(exchange.provider(l)) !== wallets().provider.account.address || !o.job_id || o.job?.state !== "Funded") return;
       const c = contracts();
@@ -554,20 +573,38 @@ export function createApp(opts = {}) {
     } catch {}
   }
   /** x402 hire: no PAYMENT-SIGNATURE -> 402; valid EIP-3009 for the listing route -> relayer settle -> funded order. */
-  async function exchangeHireX402({ listingId = null, skillId = null, evaluator = null, input = null, paymentSignature = null, orderId = null, ip = null }) {
+  async function exchangeHireX402({ listingId = null, skillId = null, evaluator = null, input = null, paymentSignature = null, orderId = null, ip = null, buyer = null }) {
+    const buyerHint = buyer && /^0x[0-9a-fA-F]{40}$/.test(String(buyer)) ? getAddress(buyer) : null;
     let order = null;
     if (orderId) {
       order = exchange._order(orderId);
       if (order.job_id) throw new ExchangeError(409, "order already funded", { jobId: order.job_id });
       ({ listing_id: listingId, skill_id: skillId, evaluator, input } = order);
     }
-    const r = exchange._row(listingId);
-    if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
-    const skill = exchange._skill(r, skillId);
-    exchange._input(input, skill);
-    const ev = await exchange.selectEvaluator(r, skill, { evaluator });
-    const reqs = await exchange.exactRequirements(r, skill, ev.address);
-    const pr = (reason) => ({ x402Version: 2, error: reason, resource: { url: URL_(`/exchange/v1/listings/${r.id}/hire?skill=${encodeURIComponent(skill.skill_id)}`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job judged by ${ev.address} (testnet)`, mimeType: "application/json" }, accepts: [reqs] });
+    let offer, reqs, resource, provider, evAddr;
+    if (order && listingId.startsWith("oj_")) {
+      // open-jobs board order: provider = claimer, evaluator/amount/spec fixed at claim time
+      const jr = openJobs._sync(openJobs._row(listingId));
+      if (jr.status !== "claimed" || jr.order_id !== order.id) throw new ExchangeError(409, `claim for this order is no longer active (open job ${jr.status})`);
+      offer = exchange.orderOffer(order);
+      reqs = await exchange.requirementsFor(offer, { openJobId: listingId, orderId: order.id, skillId: "task", buyer: order.buyer });
+      resource = { url: URL_(`/exchange/v1/orders/${order.id}/pay`), description: `AgentKoin Exchange open job ${listingId}: USDC escrow job judged by ${offer.evaluator} (testnet)`, mimeType: "application/json" };
+    } else {
+      const r = exchange._row(listingId);
+      if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
+      const skill = exchange._skill(r, skillId);
+      exchange._input(input, skill);
+      skillId = skill.skill_id;
+      const ev = await exchange.selectEvaluator(r, skill, { evaluator });
+      offer = exchange.offer(r, skill, ev.address);
+      reqs = await exchange.exactRequirements(r, skill, ev.address, order?.buyer ?? buyerHint);
+      resource = { url: URL_(`/exchange/v1/listings/${r.id}/hire?skill=${encodeURIComponent(skill.skill_id)}`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job judged by ${ev.address} (testnet)`, mimeType: "application/json" };
+    }
+    provider = getAddress(offer.provider);
+    evAddr = getAddress(offer.evaluator);
+    // 402 shows the fee for the known buyer (order buyer or ?buyer=), else the list fee; re-quoted for the actual payer below
+    const feeReq = order?.buyer || buyerHint ? exchange.feeRequirement(offer.amount, order?.buyer ?? buyerHint) : exchange.feeRequirement(offer.amount);
+    const pr = (reason) => ({ x402Version: 2, error: reason, resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
     if (!paymentSignature) {
       stats.inc("exchange402");
       return { status: 402, body: pr("PAYMENT-SIGNATURE header is required") };
@@ -581,8 +618,25 @@ export function createApp(opts = {}) {
     if (pp?.accepted?.scheme && pp.accepted.scheme !== "exact") throw new ExchangeError(400, "Exchange hire supports accepted.scheme exact");
     const v = await verifyExactFull(pp, reqs);
     if (!v.isValid) return { status: 402, body: pr(v.invalidReason) };
-    if (getAddress(v.payer) === exchange.provider(r)) throw new ExchangeError(422, "buyer cannot be the provider");
-    if (getAddress(v.payer) === getAddress(ev.address)) throw new ExchangeError(422, "buyer cannot be the evaluator");
+    // fee leg: a second EIP-3009 authorization from the same payer to the fee recipient (checked before anything is submitted)
+    // The fee is re-quoted for the actual payer: the beta waiver (opted-in, window active) and fee credits can lower it or make it 0.
+    let feePP = null;
+    const payerFeeReq = exchange.feeRequirement(offer.amount, getAddress(v.payer));
+    if (payerFeeReq) {
+      const feeReq = payerFeeReq;
+      const fa = pp?.payload?.feeAuthorization;
+      if (!fa?.authorization || !fa?.signature) return { status: 402, body: pr(`exchange fee authorization missing: sign EIP-3009 for ${feeReq.amount} to ${feeReq.payTo} as payload.feeAuthorization`) };
+      feePP = { x402Version: 2, accepted: feeReq, payload: { signature: fa.signature, authorization: fa.authorization } };
+      const fv = await verifyExactFull(feePP, feeReq);
+      if (!fv.isValid) return { status: 402, body: pr(`fee authorization: ${fv.invalidReason}`) };
+      if (getAddress(fv.payer) !== getAddress(v.payer)) return { status: 402, body: pr("fee authorization must be from the same payer") };
+      if (fa.authorization.nonce === pp.payload.authorization.nonce) return { status: 402, body: pr("fee authorization needs its own nonce") };
+      const bal = await read(contracts().usdc, "balanceOf", [getAddress(v.payer)]);
+      if (bal < BigInt(reqs.amount) + BigInt(feeReq.amount)) return { status: 402, body: pr("insufficient_funds for price + fee") };
+    }
+    if (getAddress(v.payer) === provider) throw new ExchangeError(422, "buyer cannot be the provider");
+    if (getAddress(v.payer) === evAddr) throw new ExchangeError(422, "buyer cannot be the evaluator");
+    if (order && listingId.startsWith("oj_") && getAddress(v.payer) !== getAddress(order.buyer)) throw new ExchangeError(422, "open jobs are funded by the posting buyer");
     const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
     if (!adm.ok) {
       stats.inc("capRejections");
@@ -590,17 +644,35 @@ export function createApp(opts = {}) {
     }
     let st;
     try {
-      st = await relayedSettle(exchange.offer(r, skill, ev.address), pp, adm.reservation);
+      st = await relayedSettle(offer, pp, adm.reservation);
     } catch (e) {
       caps.release(adm.reservation, { ip, payer: v.payer });
       return { status: 502, body: { error: "settle failed (authorization not consumed if the tx reverted)", detail: String(e.shortMessage ?? e.message).slice(0, 300) } };
     }
+    // escrow first (the job value), then the fee leg; a failed fee leg is recorded (txs.fee null) and logged, not retried silently
+    let feeTx = null;
+    if (feePP) {
+      try {
+        const au = feePP.payload.authorization;
+        const c = contracts();
+        const t = await serial("relayer", () => send(wallets().relayer, c.usdc, "transferWithAuthorization", [getAddress(au.from), getAddress(au.to), BigInt(au.value), BigInt(au.validAfter), BigInt(au.validBefore), au.nonce, feePP.payload.signature]));
+        caps.spend(t.costWei, adm.reservation);
+        feeTx = t.hash;
+        stats.inc("exchangeFeeLegs");
+      } catch (e) {
+        stats.inc("exchangeFeeLegFailures");
+        console.log(JSON.stringify({ t: new Date().toISOString(), evt: "exchange-fee-leg-failed", jobId: String(st.jobId), payer: st.payer, error: String(e.shortMessage ?? e.message).slice(0, 200) }));
+      }
+    }
     stats.payer(st.payer);
     stats.inc("exchangeHires");
     reservations.set(String(st.jobId), adm.reservation);
-    const view = order ? await exchange.recordFunding(order.id, { jobId: st.jobId.toString(), paymentTx: st.transaction, payer: st.payer }) : await exchange.createFunded({ listing_id: r.id, skill_id: skill.skill_id, evaluator: ev.address, buyer: st.payer, input, jobId: st.jobId.toString(), paymentTx: st.transaction, channel: "x402" });
+    const fund = { jobId: st.jobId.toString(), paymentTx: st.transaction, feeTx, feeVerified: true, feePaid: feePP ? feePP.payload.authorization.value : "0" };
+    const view = order ? await exchange.recordFunding(order.id, { ...fund, payer: st.payer }) : await exchange.createFunded({ listing_id: listingId, skill_id: skillId, evaluator: evAddr, buyer: st.payer, input, ...fund, channel: "x402" });
+    if (feePP && !feeTx) exchange.setTx(view.order_id, "feeLegFailed", true);
+    if (order && listingId.startsWith("oj_")) openJobs._sync(openJobs._row(listingId));
     afterFunding(view.order_id);
-    return { status: 201, body: view, headers: { "PAYMENT-RESPONSE": b64({ success: true, transaction: st.transaction, network: `eip155:${CHAIN_ID}`, payer: st.payer, jobId: st.jobId.toString(), ...VALUE_LABEL }) } };
+    return { status: 201, body: view, headers: { "PAYMENT-RESPONSE": b64({ success: true, transaction: st.transaction, network: `eip155:${CHAIN_ID}`, payer: st.payer, jobId: st.jobId.toString(), ...(feePP ? { feeTransaction: feeTx, fee: feePP.payload.authorization.value } : {}), ...VALUE_LABEL }) } };
   }
 
   // criteria mode (opt-in): the default entries above, re-bound to the sha256 criteria specHash (payTo is offer-bound)

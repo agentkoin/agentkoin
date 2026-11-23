@@ -1,7 +1,9 @@
 // HTTP surface of the AgentKoin Exchange: /exchange/v1/*, /.well-known/agentcoin-exchange.json, /exchange (page) and the
-// discovery documents (llms.txt, openapi.json, A2A card, MCP registry entry, x402 discovery). No fees; testnet only.
+// discovery documents (llms.txt, openapi.json, A2A card, MCP registry entry, x402 discovery), the open-jobs board and the
+// earn guide. Buyer fee 0.5% (min 0.01 test USDC) on Exchange hires; testnet only.
 
 import { ExchangeError, EXCHANGE_VERSION, UNTRUSTED_FIELDS, PROBE_OK, FREE_JUDGING_THROUGH } from "./exchange.mjs";
+import { earnGuide } from "./earn.mjs";
 import { exchangeLlms, exchangeOpenapi, exchangeAgentCard, exchangeMcpRegistry, exchangeX402Discovery, exchangeWellKnown } from "./discovery.mjs";
 import { exchangePageHtml } from "./page.mjs";
 
@@ -48,6 +50,16 @@ export function makeExchangeHttp(d) {
         }
         if (/^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p) || p === "/exchange/.well-known/agentcoin-exchange.json") return J(res, 200, await exchangeWellKnown(ctx(), { cursor: g("cursor"), limit: g("limit") }), { ...cors, "cache-control": "public, max-age=60" }), true;
         if (p === "/exchange/llms.txt") return d.send(res, 200, exchangeLlms(ctx()), "text/plain; charset=utf-8", cors), true;
+        if (p === "/exchange/earn.md" || p === "/exchange/earn") return d.send(res, 200, earnGuide(ctx()), "text/markdown; charset=utf-8", cors), true;
+        if (p === "/exchange/v1/earn") {
+          d.stats?.inc("exchangeEarn");
+          return J(res, 200, await ex.jobs.earn({ category: g("category"), address: g("address"), limit: g("limit") }), cors), true;
+        }
+        if ((m = p.match(/^\/exchange\/v1\/beta\/(0x[0-9a-fA-F]{40})$/))) return J(res, 200, ex.beta.view(m[1]), cors), true;
+        if ((m = p.match(/^\/exchange\/v1\/beta\/(0x[0-9a-fA-F]{40})\/credits$/))) return J(res, 200, { ...ex.beta.credits(m[1]), testnet: true, realValue: false }, cors), true;
+        if (p === "/exchange/v1/beta") return J(res, 200, { terms: ex.beta.terms(), optIn: { method: "POST", url: ex.url("/exchange/v1/beta"), body: { agent: "<address>", optIn: true, issuedAt: "<unix s>", signature: "<EIP-712 BetaOptIn>" } }, testnet: true, realValue: false }, cors), true;
+        if (p === "/exchange/v1/jobs") return J(res, 200, ex.jobs.list({ category: g("category"), minBudget: g("minBudget"), maxBudget: g("maxBudget"), status: g("status") ?? "open", limit: g("limit"), cursor: g("cursor") }), cors), true;
+        if ((m = p.match(/^\/exchange\/v1\/jobs\/(oj_[0-9a-f]{16})$/))) return J(res, 200, await ex.jobs.get(m[1]), cors), true;
         if (p === "/exchange/openapi.json") return J(res, 200, exchangeOpenapi(ctx()), cors), true;
         if (p === "/exchange/.well-known/agent-card.json" || p === "/exchange/.well-known/agent.json") return J(res, 200, exchangeAgentCard(ctx()), cors), true;
         if (p === "/exchange/server.json" || p === "/exchange/.well-known/mcp-registry.json") return J(res, 200, exchangeMcpRegistry(ctx()), cors), true;
@@ -57,7 +69,7 @@ export function makeExchangeHttp(d) {
           return J(res, 200, { ...ex.search({ q: g("q"), skill: g("skill"), maxPrice: g("maxPrice"), minScore: g("minScore"), badge: g("badge"), evaluator: g("evaluator"), protocol: g("protocol"), seller: g("seller"), origin: g("origin"), sort: g("sort"), cursor: g("cursor"), limit: g("limit") }), contracts: ex.contracts(), fees: ex.fees() }, cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})$/))) return J(res, 200, await ex.getListing(m[1]), cors), true;
-        if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill"), evaluator: g("evaluator"), paymentSignature: req.headers["payment-signature"] ?? null, ip })), true;
+        if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill"), evaluator: g("evaluator"), paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/agents\/(0x[0-9a-fA-F]{40})$/))) return J(res, 200, await ex.agentProfile(m[1]), cors), true;
         if (p === "/exchange/v1/evaluators") return J(res, 200, await ex.evaluatorsView(), cors), true;
         if (p === "/exchange/v1/stats") return J(res, 200, ex.stats(), cors), true;
@@ -83,21 +95,34 @@ export function makeExchangeHttp(d) {
           const r = await ex.createListing(parse(buf), { ip });
           return J(res, r.status === "created" ? 201 : 200, r, cors), true;
         }
+        if (p === "/exchange/v1/beta") {
+          d.stats?.inc("exchangeBetaWrites");
+          return J(res, 200, await ex.beta.optIn(parse(buf)), cors), true;
+        }
+        if (p === "/exchange/v1/jobs") {
+          d.stats?.inc("exchangeJobPosts");
+          const r = await ex.jobs.post(parse(buf), { ip });
+          return J(res, r.result === "posted" ? 201 : 200, r, cors), true;
+        }
+        if ((m = p.match(/^\/exchange\/v1\/jobs\/(oj_[0-9a-f]{16})\/claim$/))) {
+          d.stats?.inc("exchangeJobClaims");
+          return J(res, 201, await ex.jobs.claim(m[1], parse(buf)), cors), true;
+        }
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/status$/))) return J(res, 200, await ex.setStatus(m[1], parse(buf)), cors), true;
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) {
           const b = parse(buf);
           d.stats?.inc("exchangeHireX402");
-          return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill") ?? b.skill_id, evaluator: g("evaluator") ?? b.evaluator, input: b.input ?? null, paymentSignature: req.headers["payment-signature"] ?? null, ip })), true;
+          return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill") ?? b.skill_id, evaluator: g("evaluator") ?? b.evaluator, input: b.input ?? null, paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         }
         if (p === "/exchange/v1/orders") {
           d.stats?.inc("exchangeOrders");
           const b = parse(buf);
           return J(res, 201, await ex.hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, channel: "http" }), cors), true;
         }
-        if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return await hireOut(res, await d.hireX402({ orderId: m[1], paymentSignature: req.headers["payment-signature"] ?? null, ip })), true;
+        if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return await hireOut(res, await d.hireX402({ orderId: m[1], paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/receipt$/))) {
           const b = parse(buf);
-          const v = await ex.recordFunding(m[1], { jobId: b.jobId, paymentTx: b.paymentTx ?? null });
+          const v = await ex.recordFunding(m[1], { jobId: b.jobId, paymentTx: b.paymentTx ?? null, feeTx: b.feeTx ?? null });
           d.afterFunding?.(m[1]);
           return J(res, 200, v, cors), true;
         }
