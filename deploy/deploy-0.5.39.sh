@@ -121,21 +121,21 @@ echo "agents json ok"
 for a in application/json text/markdown; do c=$(curl -sS -o /dev/null -w '%{http_code} %{content_type}' -H "accept: $a" $B/how-it-works); echo "/how-it-works $a $c"; case "$c" in "200 "*) ;; *) rollback;; esac; done
 curl -sS -H 'accept: application/json' $B/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]=="AgentKoin testnet service" and d["version"]=="'$T'"' || rollback
 echo "/ json unchanged"
-curl -sS -D - -o /dev/null $B/ -H 'accept: application/json' | grep -qi '^link: .*llms.txt' || rollback
+curl -sS -D - -o /dev/null $B/ -H 'accept: application/json' > /tmp/agentcoin-g1.txt || rollback; grep -qi '^link: .*llms.txt' /tmp/agentcoin-g1.txt || rollback
 m=$(curl -sS -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' $B/mcp | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["result"]["tools"]))' || echo 0); echo "/mcp tools $m"; [ "$m" -ge 10 ] || rollback
 # ---- 0.5.38: redesign ----
 for p in /security /status /agents; do c=$(curl -sS -o /tmp/agentcoin-pg.html -w '%{http_code}' -H 'accept: text/html' $B$p); echo "$p $c"; [ "$c" = "200" ] || rollback; done
 curl -sS -H 'accept: text/html' $B/ -o /tmp/agentcoin-home.html; grep -q 'class="hero"' /tmp/agentcoin-home.html || rollback
 ! grep -qi '<script' /tmp/agentcoin-home.html || rollback
 echo "home bytes $(wc -c < /tmp/agentcoin-home.html)"; [ "$(wc -c < /tmp/agentcoin-home.html)" -lt 40000 ] || rollback
-curl -sS -H 'accept: text/html' $B/status | grep -q 'responding' || rollback
+curl -sS -H 'accept: text/html' $B/status > /tmp/agentcoin-g2.txt || rollback; grep -q 'responding' /tmp/agentcoin-g2.txt || rollback
 echo "status page ok"
 # ---- 0.5.39: OrderIntent + Verified agent ----
 curl -sS $B/.well-known/agentkoin-exchange.json | python3 -c 'import json,sys; d=json.load(sys.stdin); a=d["agentVerification"]; assert "OrderIntent" in a["orderIntent"]["eip712"]["types"] and a["badge"]["name"]=="verified-agent" and "not prove" in a["caveat"]; print("well-known agentVerification ok", a["orderIntent"]["unsignedOrders"])' || rollback
 c=$(curl -sS -o /tmp/agentcoin-ord.json -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"listing_id":"lst_0000000000000000","buyer":"0x0000000000000000000000000000000000000001","signature":"0x12","expiresAt":"1","nonce":"1"}' $B/exchange/v1/orders); echo "POST /exchange/v1/orders (bad, nothing created) $c"; case "$c" in 400|404) ;; *) rollback;; esac
-curl -sS -H 'accept: text/markdown' $B/agents | grep -q 'OrderIntent' || rollback
-curl -sS $B/exchange/llms.txt | grep -q 'OrderIntent' || rollback
-curl -sS $B/exchange/openapi.json | grep -q 'erc8004_id' || rollback
+curl -sS -H 'accept: text/markdown' $B/agents > /tmp/agentcoin-g3.txt || rollback; grep -q 'OrderIntent' /tmp/agentcoin-g3.txt || rollback
+curl -sS $B/exchange/llms.txt > /tmp/agentcoin-g4.txt || rollback; grep -q 'OrderIntent' /tmp/agentcoin-g4.txt || rollback
+curl -sS $B/exchange/openapi.json > /tmp/agentcoin-g5.txt || rollback; grep -q 'erc8004_id' /tmp/agentcoin-g5.txt || rollback
 echo "orderintent docs ok"
 # pipefail-safe listing (no head: SIGPIPE under pipefail failed the 0.5.34 run after DEPLOY checks)
 docker ps -a --filter name=agentcoin-testnet --format "table {{.Names}}\t{{.Image}}\t{{.Status}}" > /tmp/agentcoin-ps.txt || true
