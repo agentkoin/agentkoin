@@ -57,12 +57,12 @@ contract DecisionsTest is BaseTest {
 
     function test_E18_FeeSumValidated() public {
         JobEscrow.Config memory c = escrow.currentConfig();
-        c.feeBps = 9_990;
-        c.evaluatorFeeBps = 11;
+        c.feeBps = 450;
+        c.evaluatorFeeBps = 51;
         vm.prank(owner);
-        vm.expectRevert(JobEscrow.InvalidConfig.selector);
+        vm.expectRevert(abi.encodeWithSelector(JobEscrow.FeeCeilingExceeded.selector, 501, 500));
         escrow.setConfig(c);
-        c.evaluatorFeeBps = 10;
+        c.evaluatorFeeBps = 50;
         vm.prank(owner);
         escrow.setConfig(c);
     }

@@ -3,6 +3,7 @@
 // earn guide. Buyer fee 0.8% (min 0.05 test USDC; configurable) on Exchange hires; testnet only.
 
 import { TESTNET } from "../lib/network.mjs";
+import { assertNotSanctioned } from "../lib/ofac.mjs";
 import { ExchangeError, EXCHANGE_VERSION, UNTRUSTED_FIELDS, PROBE_OK, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 import { earnGuide } from "./earn.mjs";
 import { exchangeLlms, exchangeOpenapi, exchangeAgentCard, exchangeMcpRegistry, exchangeX402Discovery, exchangeWellKnown } from "./discovery.mjs";
@@ -47,7 +48,7 @@ export function makeExchangeHttp(d) {
           d.stats?.inc("exchangePage");
           const wantsJson = /application\/json/.test(req.headers.accept ?? "") && !/text\/html/.test(req.headers.accept ?? "");
           if (wantsJson || g("format") === "json") return J(res, 200, await exchangeWellKnown(ctx(), { cursor: g("cursor"), limit: g("limit") }), cors), true;
-          return d.send(res, 200, await exchangePageHtml(ctx(), { listing: g("listing"), agent: g("agent"), q: g("q") }), "text/html; charset=utf-8", { "cache-control": "no-store", vary: "Accept" }), true;
+          return d.send(res, 200, await exchangePageHtml({ ...ctx(), escrowMode: ex.escrowMode }, { listing: g("listing"), agent: g("agent"), q: g("q"), escrow: g("escrow") }), "text/html; charset=utf-8", { "cache-control": "no-store", vary: "Accept" }), true;
         }
         if (/^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p) || p === "/exchange/.well-known/agentcoin-exchange.json") return J(res, 200, await exchangeWellKnown(ctx(), { cursor: g("cursor"), limit: g("limit") }), { ...cors, "cache-control": "public, max-age=60" }), true;
         if (p === "/exchange/llms.txt") return d.send(res, 200, exchangeLlms(ctx()), "text/plain; charset=utf-8", cors), true;
@@ -113,12 +114,15 @@ export function makeExchangeHttp(d) {
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) {
           const b = parse(buf);
           d.stats?.inc("exchangeHireX402");
+          // opt-in mode: an x402 hire opens an escrow job, so a paid request must opt in explicitly (escrow:true or ?escrow=true)
+          if (ex.escrowMode === "optin" && req.headers["payment-signature"] && !(b.escrow === true || g("escrow") === "true")) throw new ExchangeError(400, "escrow_opt_in_required", { code: "ESCROW_OPT_IN_REQUIRED", detail: "x402 hires open an escrow job; repeat with escrow:true after reading the risks, or use POST /exchange/v1/orders for direct pay", risks_url: ex.risksUrl });
           return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill") ?? b.skill_id, evaluator: g("evaluator") ?? b.evaluator, input: b.input ?? null, paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         }
         if (p === "/exchange/v1/orders") {
           d.stats?.inc("exchangeOrders");
           const b = parse(buf);
-          return J(res, 201, await (ex.intents ?? { hire: (a) => ex.hire(a) }).hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, channel: "http", signature: b.signature, expiresAt: b.expiresAt, nonce: b.nonce, erc8004_id: b.erc8004_id }), cors), true;
+          assertNotSanctioned([b?.buyer, b?.evaluator]); // OFAC SDN screen at order intake (403 OFAC_SDN_MATCH)
+          return J(res, 201, await (ex.intents ?? { hire: (a) => ex.hire(a) }).hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, ...(b.escrow !== undefined ? { escrow: b.escrow } : {}), channel: "http", signature: b.signature, expiresAt: b.expiresAt, nonce: b.nonce, erc8004_id: b.erc8004_id }), cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return await hireOut(res, await d.hireX402({ orderId: m[1], paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/receipt$/))) {

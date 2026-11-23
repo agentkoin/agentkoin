@@ -1,3 +1,4 @@
+import { JUDGE_KIT_REF } from "./network.mjs";
 // /free (offer description) and /trust (job table) pages. Facts only. Testnet only. HTML or JSON on Accept, like "/".
 import { TESTNET, EXPLORER, PUBLIC_CHAIN_ID } from "./network.mjs";
 import { readFileSync, existsSync } from "node:fs";
@@ -137,7 +138,7 @@ export function trustPageHtml(doc, { version, alt, page: pg = 1 }) {
   const main = `${pageHeader({ crumb: "Receipts", h1: "<h1>Public receipts</h1>", lede: "Every escrow job we can enumerate, with its signed proof, its Concordium anchor and the command to check it yourself. Each row can be re-checked with the command in its last column.", extra: strip + notice })}
 <div class="wrap tbody">
 <details class="howv"><summary>How to verify a job yourself</summary>
-<ol><li>Run <code>npx @agentkoin/judge-kit@testnet verify &lt;jobId&gt;</code> (add <code>--escrow &lt;address&gt;</code> for v0.6 jobs). It reads the job straight from Base Sepolia, re-hashes the deliverable, recovers every signer and, where present, checks the Concordium anchor bytes. It prints pass/fail per check.</li>
+<ol><li>Run <code>npx ${JUDGE_KIT_REF} verify &lt;jobId&gt;</code> (add <code>--escrow &lt;address&gt;</code> for v0.6 jobs). It reads the job straight from Base Sepolia, re-hashes the deliverable, recovers every signer and, where present, checks the Concordium anchor bytes. It prints pass/fail per check.</li>
 <li>Or by hand: fetch the proof URL, read <code>JobEscrow.getJob(jobId)</code> on the escrow at any Base Sepolia RPC, and compare. Each proof lists its own checks with the exact method.</li>
 <li>Concordium anchor: the RegisterData payload is <code>"AGK1" ‖ sha256(proof core) ‖ jobId ‖ escrow ‖ chainId</code>. Open the explorer link and compare the data bytes with <code>anchors.concordium.payloadHex</code> in the proof.</li></ol>
 <p>"Our last run" shows pass/fail/skip counts from running the same command ourselves; failures are listed as they came out, with the cause where known. Most failures say the verifier could not find published bytes that hash to the on-chain criteria or deliverable hash. Job 26 fails the payment-flow check because it was funded through the CrossCurrencySettler.</p>

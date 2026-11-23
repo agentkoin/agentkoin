@@ -23,8 +23,19 @@ CONFIRM_MAINNET="deploy to mainnet" forge script script/DeployMainnet.s.sol --rp
 ```
 Output: `deployments/8453.json` (addresses, Safes, caps, fees, keepers, deploy block). The script asserts at the end that the deployer holds no role (owner/pendingOwner/pauser/treasury/keeper/slasher) and that caps are 50e6 / 500e6.
 
+## Fee ceiling (contract)
+`JobEscrow.MAX_TOTAL_FEE_BPS = 500`: `feeBps + evaluatorFeeBps` above 5% reverts `FeeCeilingExceeded(total, 500)` in the constructor and in `setConfig` (the only setter that touches either fee). Launch values are 0 / 0. `FEE_BPS=450 EVALUATOR_FEE_BPS=51` makes the deploy script revert before any tx.
+
 ## Verify
-1. Source verification (Basescan or Sourcify) for each address in `deployments/8453.json`, e.g. `forge verify-contract <addr> src/JobEscrow.sol:JobEscrow --chain 8453 --verifier sourcify` (constructor args from `broadcast/DeployMainnet.s.sol/8453/run-latest.json`).
+1. Source verification (Sourcify needs no API key; Basescan needs `ETHERSCAN_API_KEY`). For each contract in `broadcast/DeployMainnet.s.sol/8453/run-latest.json` (constructor args are in each CREATE's `arguments`):
+   ```
+   forge verify-contract <escrow> src/JobEscrow.sol:JobEscrow --chain 8453 --verifier sourcify --watch \
+     --constructor-args $(cast abi-encode "constructor(address,address,address,address,(uint256,uint256,uint64,uint64,uint64,uint16,uint16,uint16,uint16,uint16,uint16,uint16,uint16),address,address,uint256,uint256)" <args from run-latest.json>)
+   forge verify-contract <registry> src/EvaluatorRegistry.sol:EvaluatorRegistry --chain 8453 --verifier sourcify --watch --guess-constructor-args --rpc-url https://mainnet.base.org
+   forge verify-contract <factory> src/EscrowDepositRoute.sol:EscrowDepositRouteFactory --chain 8453 --verifier sourcify --watch --guess-constructor-args --rpc-url https://mainnet.base.org
+   forge verify-contract <uma> src/arbitration/UMAArbitratorAdapter.sol:UMAArbitratorAdapter --chain 8453 --verifier sourcify --watch --guess-constructor-args --rpc-url https://mainnet.base.org
+   ```
+   Repeat with `--verifier etherscan` for Basescan. Same compiler settings as `foundry.toml` (no edits between deploy and verify). Rehearse on Sepolia first with `--chain 84532` against the rehearsal addresses.
 2. Read back (`R=https://mainnet.base.org`, `E=<escrow>`): `cast call $E 'owner()(address)'`, `'pendingOwner()(address)'` (= 0), `'pauser()(address)'`, `'treasury()(address)'`, `'maxPerJob()(uint256)'` (50000000), `'maxTotalLocked()(uint256)'` (500000000), `'paused()(bool)'` (false), `'arbitrator()(address)'` (0x0 = disputes off), `'currentConfig()'` feeBps/evaluatorFeeBps 0; registry `minStake()` = 10000000; `owner()` on registry, factory, UMA adapter = OWNER_SAFE; `registry.isSlasher(escrow)` = true; `factory.threshold()` ≥ 2.
 
 ## Disputes (off at launch)
@@ -61,4 +72,33 @@ Deploy 12,372,248 gas (≈ 0.000075 ETH ≈ $0.13 at 0.006 gwei). escrow.arbitra
 2. Start; it must fail fast if the fee recipient is missing or equals the operator. Check `GET /` reports `chainId 8453`, `testnet: false`, `realValue: true`, and explorer links point to basescan.org.
 3. Instant release stays ON at mainnet (Carter, Nov 23, 8:56 AM ET): defaults unchanged — `instantThreshold` 1e6 (≤ 1 USDC) and `instantBondCoverBps` 10000 (the provider's bond must cover 100% of the price). Why: the amount is capped at 1 USDC and the provider is bonded, so a wrong instant release is covered by the provider's stake; with disputes off these jobs have no other recourse.
 4. Copy check on base: `/llms.txt`, `/openapi.json`, MCP `initialize`/`tools/list`, the notary description and `x-agentcoin-real-value: true` must say "Base"/"USDC" (no "Sepolia", "test USDC", faucets). `/v1/faucets` returns `[]`. `/.well-known/x402` is generated from the live 402 (`eip155:8453`, Base USDC). Re-check with `AGENTCOIN_NETWORK=base node scripts/public-output-snapshot.mjs <dir>` against the deployed addresses.
-5. TODO (Dexter): v2 uses `eip155:8453` (Dexter docs). The v1 EIP-3009 fallback now sends network `"base"` (x402 v1 naming); confirm it is listed in `https://x402.dexter.cash/supported` before enabling Dexter on mainnet (not called from this session).
+5. Dexter (confirmed Nov 23 from public source, nothing contacted): v2 uses CAIP-2 `eip155:8453`; the x402 v1 bare name for Base mainnet is `"base"`. Source: Dexter-DAO/dexter-x402-sdk `src/payment/network-map.ts` (`{ caip2: 'eip155:8453', bare: 'base' }`, commit 0fe18ef, Nov 17, 2026) and its `v1-header.test.ts`; docs.dexter.cash/docs/reference/networks lists Base as `eip155:8453`. `X402_V1_NETWORK` in `agent/lib/network.mjs` is `"base"` on base, `"base-sepolia"` on testnets: no change needed.
+
+## Cost after the fee ceiling (Nov 23, 2026, 11:00 AM ET)
+Mainnet fork simulation (anvil fork of Base at block 61294901, no `--broadcast`, no `CONFIRM_MAINNET`): 4 CREATEs, script estimate 16,129,222 gas (forge 1.3× margin), "Estimated amount required 0.000178 ETH" at 0.011 gwei max fee (base fee 0.005 gwei). Real gas on the Sepolia rehearsal (same bytecode): 12,407,083 (UMA 1,281,555; registry 1,658,565; escrow 4,979,029; factory+vault 4,487,934), paid 0.0000744 ETH incl. L1 fee. Mainnet ≈ 12.41M × (0.005 + 0.001) gwei ≈ 0.000074 ETH + L1 data fee (< 0.00004 ETH). Deployer funding stays **0.003 ETH**.
+
+## Post-deploy checklist (in order)
+Contracts (right after the broadcast; deployer = `0xd53D…Fe00`):
+1. Save `deployments/8453.json` and `broadcast/DeployMainnet.s.sol/8453/run-latest.json`; commit both (stage by path). Delete `./.secrets/mainnet-deployer.key` from the deploy checkout.
+2. Read back every role (see Verify step 2) and `MAX_TOTAL_FEE_BPS() = 500`, `currentConfig()` fees 0 / 0, `arbitrator() = 0`, `paused() = false`.
+3. Verify source on Sourcify and Basescan (Verify step 1).
+4. Sweep any leftover deployer ETH is optional; the deployer holds no role.
+
+Artifacts and config:
+5. Sign the Base artifacts: `node agent/scripts/sign-base-artifacts.mjs --deploy deployments/8453.json --evaluator <reference evaluator> --rpc <base rpc>` with `AGENTCOIN_OPERATOR_KEY_FILE` set. Output `agent/artifacts/base/` (agent card + JWKS, ERC-8004 registration + sidecar, trust manifest). Until then `/.well-known/agent-card.json` returns 503 `ARTIFACTS_NOT_SIGNED`.
+6. Refresh the OFAC list: `node agent/scripts/ofac-refresh.mjs` (writes `agent/static/ofac-sdn-addresses.json`); commit it. Re-run weekly.
+7. Fill the mainnet env from `deploy/mainnet.env.example`: `AGENTCOIN_NETWORK=base`, `AGENTCOIN_DEPLOYMENT_FILE`, `AGENTCOIN_EXCHANGE_FEE_RECIPIENT` = fee Safe `0xD183…0474`, operator/relayer keys from the secret store, `RPC_URL`, `AGENTCOIN_JUDGE_KIT_TAG` (default `mainnet`; publish `@agentkoin/judge-kit@mainnet` or set the tag that exists), `AGENTCOIN_ESCROW_DEFAULT=optin` (base default) and `AGENTCOIN_ESCROW_FEE_BPS=60`. Put `legal/risk-disclosure-draft.md` and `legal/privacy-policy-mainnet-draft.md` under the service root (or set `AGENTCOIN_RISK_DRAFT` / `AGENTCOIN_PRIVACY_DRAFT`).
+
+Keepers:
+8. Fund keeper 1 `0xb300…D2e5` and keeper 2 `0xa9d3…6586` with 0.005 ETH each; start them per `KEEPERS.md` with the service's offers file.
+
+Service (needs Carter: droplet + Caddy):
+9. Deploy the service build with the mainnet env; start; check `GET /` → `chainId 8453`, `testnet: false`; run the copy check (step 4 above) and `AGENTCOIN_NETWORK=base node agent/scripts/public-output-snapshot.mjs <dir>`.
+10. Check `/risks`, `/terms`, `/privacy` (draft banners), `/.well-known/security.txt`, `/.well-known/agent-card.json` (200 once signed), `/exchange` (escrow checkbox, direct pay default).
+11. Smoke with real USDC ≤ 1 USDC: one direct-pay Exchange order, one `escrow: true` order (badge, 0.6% fee), one sanctioned-address request → 403 `OFAC_SDN_MATCH`.
+
+Safes (Carter, 2-of-3):
+12. Practise a pause: pauser Safe `0x76a1…b010` proposes `JobEscrow.pause()`, two owners sign, execute; check `paused() = true`; then `unpause()`. Do it once in the Safe UI right after launch while no jobs are open.
+13. Nothing else to sign at launch (no acceptOwnership; disputes off). If disputes are enabled later: post a notice on the site ≥ 7 days ahead, then owner Safe `uma.setArbitrable(escrow, true)` → `escrow.setArbitrator(uma)`.
+14. Record everything (addresses, tx hashes, Safe tx hashes) in `docs/mainnet/READINESS.md`.
+

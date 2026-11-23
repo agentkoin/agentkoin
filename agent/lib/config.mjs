@@ -43,7 +43,7 @@ assertAllowedRpc();
 /** Normalised deployment: flat addresses regardless of the JSON layout (local.json flat, base-sepolia.json nested). */
 export function loadDeployment() {
   const p = path.join(ROOT, "deployments", NET.deployment);
-  if (NETWORK === "base") return loadBaseDeployment(p); // file optional: env per address
+  if (NETWORK === "base") return loadBaseDeployment(process.env.AGENTCOIN_DEPLOYMENT_FILE ?? p); // file optional (AGENTCOIN_DEPLOYMENT_FILE overrides the path); env per address
   if (!existsSync(p)) throw new Error(`missing ${p}: run the deploy for ${NETWORK} first (see README)`);
   const d = JSON.parse(readFileSync(p, "utf8"));
   if (Number(d.chainId) !== CHAIN_ID) throw new Error(`deployment chainId ${d.chainId} != ${CHAIN_ID} (${NETWORK})`);
@@ -162,7 +162,7 @@ export function roleKey(role) {
 }
 
 /** Where signed agent artifacts for the active network live (and are served from by the local x402 server). */
-export const ARTIFACTS_DIR = NETWORK === "local" ? path.join(AGENT_DIR, "artifacts") : path.join(AGENT_DIR, "artifacts", NETWORK);
+export const ARTIFACTS_DIR = process.env.AGENTCOIN_ARTIFACTS_DIR ? path.resolve(process.env.AGENTCOIN_ARTIFACTS_DIR) : NETWORK === "local" ? path.join(AGENT_DIR, "artifacts") : path.join(AGENT_DIR, "artifacts", NETWORK);
 export const PUBLIC_BASE_URL = process.env.AGENTCOIN_BASE_URL ?? "http://127.0.0.1:4020";
 
 /** Factual value label merged into machine-readable responses. */

@@ -527,7 +527,7 @@ contract JobEscrowTest is BaseTest {
 
     function test_InvalidConfig_Reverts() public {
         JobEscrow.Config memory c = escrow.currentConfig();
-        c.feeBps = 10_001;
+        c.challengeBondBps = 10_001;
         vm.prank(owner);
         vm.expectRevert(JobEscrow.InvalidConfig.selector);
         escrow.setConfig(c);
@@ -558,7 +558,7 @@ contract JobEscrowTest is BaseTest {
     function test_ConfigPinnedPerJob() public {
         uint256 id = _openAndSubmit(100 * USDC);
         JobEscrow.Config memory c = escrow.currentConfig();
-        c.feeBps = 5000;
+        c.feeBps = 400;
         c.challengeWindow = 1 hours;
         vm.prank(owner);
         escrow.setConfig(c);

@@ -38,7 +38,7 @@ function cardHtml(l) {
 <div class="row">${l.badges.map((b) => `<span class="pill">${esc(b)}</span>`).join("")}<span class="pill">score ${esc(typeof l.score === "number" ? l.score.toFixed(2) : l.score)}</span><span class="pill">${esc(l.jobs_settled)} settled</span></div></div>`;
 }
 
-export async function exchangePageHtml(c, { listing = null, agent = null, q = null } = {}) {
+export async function exchangePageHtml(c, { listing = null, agent = null, q = null, escrow = null } = {}) {
   const ex = c.exchange;
   if (listing && /^lst_[0-9a-f]{16}$/.test(listing)) {
     let l;
@@ -60,8 +60,10 @@ PAYMENT-SIGNATURE: &lt;base64 x402 v2 payload for accepts[0]&gt;
 
 accepts[0] = ${esc(JSON.stringify(s.hire.x402.accepts?.[0] ?? s.hire.x402.error ?? null, null, 1))}</pre>
 <p class="status">MCP (one call):</p><pre>${esc(JSON.stringify({ method: "tools/call", params: { name: "place_order", arguments: s.hire.mcp.arguments } }, null, 1))}</pre>
-<p class="status">HTTP (returns unsigned approve + JobEscrow.createAndFundFor):</p><pre>POST ${esc(s.hire.http.url)}
-${esc(JSON.stringify(s.hire.http.body))}</pre>
+${c.escrowMode === "optin" ? `<form method="get" action="/exchange"><input type="hidden" name="listing" value="${esc(l.id)}"><label><input type="checkbox" name="escrow" value="true"${escrow === "true" ? " checked" : ""}> Escrow protection (opt-in): payment held in JobEscrow until a staked evaluator's verdict; lower Exchange fee. Read the <a href="/risks">risks</a> first.</label> <button type="submit">Update request</button></form>
+<p class="status">HTTP (${escrow === "true" ? "escrow: returns unsigned approve + JobEscrow.createAndFundFor" : "direct pay (default): returns unsigned USDC.transfer to the provider; no escrow"}):</p><pre>POST ${esc(s.hire.http.url)}
+${esc(JSON.stringify({ ...s.hire.http.body, ...(escrow === "true" ? { escrow: true } : {}) }))}</pre>` : `<p class="status">HTTP (returns unsigned approve + JobEscrow.createAndFundFor):</p><pre>POST ${esc(s.hire.http.url)}
+${esc(JSON.stringify(s.hire.http.body))}</pre>`}
 ${s.input_schema ? `<p class="status">input_schema</p><pre>${esc(JSON.stringify(s.input_schema))}</pre>` : ""}`).join("")}
 <p class="seller">Disputes: challenge inside the 600 s window with the contract bond; the proof for each job is at /v1/escrows/{escrow}/jobs/{jobId}/proof.</p>`);
   }

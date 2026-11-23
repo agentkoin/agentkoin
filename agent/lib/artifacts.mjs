@@ -35,6 +35,7 @@ export const URLS = {
 };
 
 const LOCAL = NETWORK === "local";
+const MAINNET = NETWORK === "base"; // Base mainnet wording; testnet/local strings below are unchanged
 // AGENTCOIN_HOSTED=1: AGENTCOIN_BASE_URL is a live public URL of agent/service/app.mjs. Otherwise artifacts state
 // that HTTP endpoints are not publicly hosted and list only what an outside agent can reach (contracts, Sourcify ABIs).
 export const HOSTED = process.env.AGENTCOIN_HOSTED === "1" && !LOCAL;
@@ -53,12 +54,14 @@ export const EMPTY_CODE_HASH = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca8227
 export async function buildTrustManifest({ operator, agentId, evaluators }) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
+  // Base mainnet deploys no ERC8183EvaluatorAdapter (c.adapter.address null): adapter fields are omitted there.
+  const hasAdapter = !!c.adapter?.address;
   const [adapterCfgVersion, adapterCfg, slasherTimelock] = await Promise.all([
-    read(c.adapter, "currentConfigVersion"),
-    read(c.adapter, "currentConfig"),
+    hasAdapter ? read(c.adapter, "currentConfigVersion") : null,
+    hasAdapter ? read(c.adapter, "currentConfig") : null,
     read(c.registry, "slasherTimelock"),
   ]);
-  const adapterRequired = await read(c.adapter, "requiredExpiryDuration", [adapterCfgVersion]);
+  const adapterRequired = hasAdapter ? await read(c.adapter, "requiredExpiryDuration", [adapterCfgVersion]) : null;
   const [cfgVersion, escrowCfg, regCfg, treasury, arbitrator] = await Promise.all([
     read(c.escrow, "currentConfigVersion"),
     read(c.escrow, "currentConfig"),
@@ -99,12 +102,12 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       evaluatorRegistry: { address: c.registry.address, codeHash: hashes.evaluatorRegistry },
       token: LOCAL
         ? { address: c.usdc.address, codeHash: hashes.token, symbol: "mUSDC", decimals: 6, note: "MockUSDC test token, not Circle USDC" }
-        : { address: c.usdc.address, codeHash: hashes.token, symbol: "USDC", decimals: 6, note: "Circle test USDC on Base Sepolia (testnet, no value); proxy contract, codeHash is of the proxy" },
+        : { address: c.usdc.address, codeHash: hashes.token, symbol: "USDC", decimals: 6, note: MAINNET ? "Circle USDC on Base; proxy contract, codeHash is of the proxy" : "Circle test USDC on Base Sepolia (testnet, no value); proxy contract, codeHash is of the proxy" },
       arbitrator: noArb
         ? { address: arbitrator, codeHash: EMPTY_CODE_HASH, kind: NO_ARBITRATOR_TEXT }
         : { address: arbitrator, codeHash: hashes.arbitrator, kind: "MockArbitrator (owner-ruled stub for Kleros/UMA)" },
       ...(c.identity.address ? { identityRegistry: { address: c.identity.address, codeHash: hashes.identityRegistry, kind: LOCAL ? "MockIdentityRegistry (ERC-8004 subset, local)" : "ERC-8004 IdentityRegistry (official erc-8004-contracts deployment; upgradeable proxy, codeHash is of the proxy)" } } : {}),
-      evaluatorAdapter: { address: c.adapter.address, codeHash: hashes.evaluatorAdapter, kind: "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)" },
+      ...(hasAdapter ? { evaluatorAdapter: { address: c.adapter.address, codeHash: hashes.evaluatorAdapter, kind: "ERC8183EvaluatorAdapter (staked evaluator for external ERC-8183 kernels)" } } : {}),
       depositRouteFactory: { address: c.routeFactory.address, codeHash: hashes.depositRouteFactory, kind: "EscrowDepositRouteFactory (x402 exact payTo routes)" },
       treasury,
     },
@@ -122,7 +125,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       buyerBond: "none",
     },
     escrowConfig: { version: Number(cfgVersion), ...configToJson(escrowCfg) },
-    adapterConfig: { version: Number(adapterCfgVersion), ...configToJson(adapterCfg), requiredExpiryDuration: adapterRequired.toString() },
+    ...(hasAdapter ? { adapterConfig: { version: Number(adapterCfgVersion), ...configToJson(adapterCfg), requiredExpiryDuration: adapterRequired.toString() } } : {}),
     registryConfig: { ...configToJson(regCfg), slasherTimelockSeconds: slasherTimelock.toString() },
     evaluators: evs,
     sla: { quoteP95Ms: null, note: "not measured" },
@@ -134,13 +137,13 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       ? { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcpHttp, mcpStdio: URLS.mcp, notarize: URLS.notarize, quickstart: URLS.quickstart, llms: URLS.llms, stats: URLS.stats, evaluators: `${URLS.base}/v1/evaluators`, evaluatorOnboarding: `${URLS.base}/v1/evaluators/onboarding`, evaluatorProfile: `${URLS.base}/v1/evaluators/profile`, evaluatorCanary: `${URLS.base}/v1/evaluators/canary`, repository: "https://github.com/stos-technologies/agentcoin" }
       : { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcp },
     limitations: [
-      LOCAL ? "local Anvil prototype (chainId 31337); not deployed to any public network" : `${NET.name} (chainId ${CHAIN_ID}) TESTNET deployment only; no mainnet deployment; test USDC has no value`,
-      ...(LOCAL ? [] : [HOSTED ? `HTTP endpoints hosted at ${URLS.base} (testnet service; may move or stop)` : `HTTP endpoints (x402, A2A, MCP over HTTP) are not publicly hosted; URLs above are the service's local default (${URLS.base})`, "single keeper (k=1, deployer)"]),
+      MAINNET ? `Base mainnet (chainId ${CHAIN_ID}); Circle USDC (real value); per-job and total-locked caps enforced on chain (escrow maxPerJob / maxTotalLocked)` : LOCAL ? "local Anvil prototype (chainId 31337); not deployed to any public network" : `${NET.name} (chainId ${CHAIN_ID}) TESTNET deployment only; no mainnet deployment; test USDC has no value`,
+      ...(MAINNET ? [HOSTED ? `HTTP endpoints hosted at ${URLS.base}` : `HTTP endpoints (x402, A2A, MCP over HTTP) are not publicly hosted; URLs above are the service's local default (${URLS.base})`, "deposit-route keepers k=2 (deployer holds no role)"] : LOCAL ? [] : [HOSTED ? `HTTP endpoints hosted at ${URLS.base} (testnet service; may move or stop)` : `HTTP endpoints (x402, A2A, MCP over HTTP) are not publicly hosted; URLs above are the service's local default (${URLS.base})`, "single keeper (k=1, deployer)"]),
       "contracts unaudited",
       noArb ? `escrow arbitrator: ${NO_ARBITRATOR_TEXT}` : "arbitrator is an owner-controlled mock",
       ...(BigInt(treasury) === 0xdeadn ? ["escrow treasury is 0x000000000000000000000000000000000000dEaD (no fee or bond recipient; fees are 0)"] : []),
       ...labeled.filter((e) => e.label).map((e) => `evaluator ${getAddress(e.address)}: ${e.label}; operator ${e.operator ?? "unknown"}${e.default ? "; default evaluator of this service" : ""}`),
-      "throwaway operator key",
+      MAINNET ? "operator key held in the service secret store" : "throwaway operator key",
     ],
   };
   return signEip191(manifest, operator.privateKey);
@@ -149,8 +152,8 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
 export async function buildRegistration({ agentId }) {
   const c = contracts();
   const cfg = await read(c.escrow, "currentConfig");
-  const label = LOCAL ? "local prototype" : `${NETWORK} testnet`;
-  const where = LOCAL ? "Local Anvil (31337) prototype" : HOSTED ? `${NET.name}, chainId ${CHAIN_ID}: testnet only, test USDC, no real value; HTTP endpoints hosted at ${URLS.base}` : `${NET.name}, chainId ${CHAIN_ID}: testnet only, test USDC, no real value; HTTP endpoints not publicly hosted yet, contracts callable directly (ABIs on Sourcify)`;
+  const label = MAINNET ? "Base mainnet" : LOCAL ? "local prototype" : `${NETWORK} testnet`;
+  const where = MAINNET ? `Base mainnet, chainId ${CHAIN_ID}: Circle USDC (real value), per-job and total caps on chain; ${HOSTED ? `HTTP endpoints hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}` : LOCAL ? "Local Anvil (31337) prototype" : HOSTED ? `${NET.name}, chainId ${CHAIN_ID}: testnet only, test USDC, no real value; HTTP endpoints hosted at ${URLS.base}` : `${NET.name}, chainId ${CHAIN_ID}: testnet only, test USDC, no real value; HTTP endpoints not publicly hosted yet, contracts callable directly (ABIs on Sourcify)`;
   const onchain = LOCAL
     ? []
     : [
@@ -191,11 +194,12 @@ export async function buildRegistration({ agentId }) {
 
 export async function buildAgentCard() {
   const skill = (id, name, description, tags, extra = {}) => ({ id, name, description, tags, inputModes: ["application/json"], outputModes: ["application/json"], ...extra });
-  const label = LOCAL ? "local prototype" : `${NETWORK} testnet`;
-  const where = LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
+  const label = MAINNET ? "Base mainnet" : LOCAL ? "local prototype" : `${NETWORK} testnet`;
+  const where = MAINNET ? `Base mainnet (${CHAIN_ID}), Circle USDC (real value), capped; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}` : LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
   return {
     ...VALUE_LABEL,
     name: `AgentKoin service index, router and escrow (${label})`,
+    ...(MAINNET ? { risksUrl: `${URLS.base}/risks`, escrow: { default: "direct", optIn: "escrow: true", risks: `${URLS.base}/risks` } } : {}),
     description: `Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: "STOS Technologies LLC", url: URLS.base },
@@ -207,7 +211,7 @@ export async function buildAgentCard() {
     skills: [
       skill("find_service", "Find service", "Search the cross-protocol index (A2A, MCP, x402, ERC-8004) by text, protocol, max price (USDC base units), min delivery score, claimed status, network; or read one listing by id.", ["index", "discovery", "search"]),
       skill("route_task", "Route task", "Task + budget -> ranked candidate sellers with quote (indexed or live), the exact request each seller expects, delivery score and order modes. No payment.", ["router", "discovery", "quote"]),
-      skill("place_order", "Place order", "direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base Sepolia.", ["order", "x402", "escrow", "usdc"]),
+      skill("place_order", "Place order", `direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on ${MAINNET ? "Base" : "Base Sepolia"}.`, ["order", "x402", "escrow", "usdc"]),
       skill("get_order", "Get order", "Order status, payment tx, escrow job state, deliverable hash, verdict, signed delivery record; with receipt it records the payment tx and delivery hash; jobId alone returns on-chain job status.", ["order", "status", "escrow"]),
       skill("claim_listing", "Claim listing", "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed.", ["index", "claim", "eip712"]),
       skill("verify", "Verify", "Signature and on-chain checks of a trust manifest, attestation, card or registration; evaluator reputation counts; service delivery score with signature and evidence root.", ["verification", "reputation", "attestation"]),

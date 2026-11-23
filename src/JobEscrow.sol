@@ -23,6 +23,8 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard, Pausable {
     using SafeERC20 for IERC20;
 
     uint16 public constant BPS = 10_000;
+    /// @notice Hard ceiling on feeBps + evaluatorFeeBps (5%), enforced in the constructor and in setConfig.
+    uint16 public constant MAX_TOTAL_FEE_BPS = 500;
 
     enum State {
         None,
@@ -206,6 +208,7 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard, Pausable {
     error ZeroAddress();
     error ZeroAmount();
     error InvalidConfig();
+    error FeeCeilingExceeded(uint256 totalFeeBps, uint256 ceilingBps);
     error InvalidParty();
     error DeadlineInPast();
     error EvaluatorNotActive(address evaluator);
@@ -321,6 +324,10 @@ contract JobEscrow is IArbitrable, Ownable2Step, ReentrancyGuard, Pausable {
     }
 
     function _setConfig(Config memory c) internal {
+        // hard ceiling (constructor and every config update): protocol fee + evaluator fee <= 5%
+        if (uint256(c.feeBps) + c.evaluatorFeeBps > MAX_TOTAL_FEE_BPS) {
+            revert FeeCeilingExceeded(uint256(c.feeBps) + c.evaluatorFeeBps, MAX_TOTAL_FEE_BPS);
+        }
         if (
             c.evalWindow == 0 || c.challengeWindow == 0 || c.arbitrationTimeout == 0 || c.challengeBondBps > BPS
                 || c.missedVerdictSlashBps > BPS || c.wrongVerdictSlashBps > BPS || c.materialDiffBps > BPS

@@ -91,7 +91,7 @@ write("agent-card.json", card);
 write("jwks.json", buildJwks(operator)); // served at /.well-known/jwks.json (jku in the card's protected header)
 
 // 4. Trust manifest.
-const evaluator = privateKeyToAccount(roleKey("evaluator")).address; // address only
+const evaluator = process.env.AGENTCOIN_REFERENCE_EVALUATOR ?? privateKeyToAccount(roleKey("evaluator")).address; // address only
 const manifest = await buildTrustManifest({ operator, agentId, evaluators: [evaluator] });
 write("trust-manifest.json", manifest);
 

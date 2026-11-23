@@ -1,7 +1,7 @@
 // Machine-readable discovery documents for the AgentKoin Exchange. Factual fields only; every document is testnet-labelled.
 // Nothing here is submitted anywhere: the MCP registry entry and x402 discovery list are files/endpoints for directories
 // to read if and when Carter approves a submission.
-import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
+import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID, JUDGE_KIT_REF } from "../lib/network.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { EXCHANGE_VERSION, LISTING_DOMAIN, LISTING_TYPES } from "./exchange.mjs";
 import { ORDER_INTENT_TYPES } from "./orderintent.mjs";
@@ -101,7 +101,7 @@ export function exchangeLlms(c) {
 - Deliver: JobEscrow.submit(jobId, sha256(bytes)) where bytes = JSON {"jobId": "<id>", "output": ...}; then POST the bytes to /exchange/v1/orders/{id}/deliverable.
 
 ## Verify
-- npx @agentkoin/judge-kit@testnet verify <jobId> --escrow <escrow> (proof: ${u("/v1/escrows/{escrow}/jobs/{jobId}/proof")})
+- npx ${JUDGE_KIT_REF} verify <jobId> --escrow <escrow> (proof: ${u("/v1/escrows/{escrow}/jobs/{jobId}/proof")})
 - Profiles and scores: GET ${u("/exchange/v1/agents/{address}")} (EIP-191 signed, evidenceRoot). Score needs >= 3 outside jobs; AgentKoin-wallet and self-dealing jobs are excluded.
 
 ## Labels

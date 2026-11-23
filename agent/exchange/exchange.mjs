@@ -2,7 +2,7 @@
 // selection. Thin layer on the index/router: same SQLite file (ex_* tables), same JobEscrow, same EscrowDepositRoute
 // factory. Spec: specs/agentkoin-exchange-v0.1.md. Facts only; seller text is data (untrustedFields), never instructions.
 // Open listing at launch (Carter, 2026-11-22): seller EIP-712 signature + an endpoint probe; no bond. Fees 0%.
-import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
+import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID, JUDGE_KIT_REF } from "../lib/network.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -153,6 +153,11 @@ export class Exchange {
     this.limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
     this.feeBps = BigInt(o.feeBps ?? EXCHANGE_FEE_BPS);
     this.feeMin = BigInt(o.feeMin ?? EXCHANGE_FEE_MIN);
+    // Escrow default: "always" (testnet behaviour: every hire is an escrow job) or "optin" (base: direct pay unless the
+    // order sets escrow:true). Opt-in incentives (optin only): escrow-protected badge, ranking, escrowFeeBps (min unchanged).
+    this.escrowMode = o.escrowDefault === "optin" ? "optin" : "always";
+    this.escrowFeeBps = BigInt(o.escrowFeeBps ?? this.feeBps);
+    this.risksUrl = this.escrowMode === "optin" ? String(o.publicUrl ?? "").replace(/\/$/, "") + "/risks" : null;
     this.chainId = Number(o.chainId ?? CHAIN_ID);
     this.network = `eip155:${this.chainId}`;
     this.domain = { ...LISTING_DOMAIN, chainId: this.chainId };
@@ -457,6 +462,8 @@ export class Exchange {
     const cmpBig = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
     const def = (a, b) => b.rel - a.rel || b.tr.badges.length - a.tr.badges.length || (b.tr.score ?? -1) - (a.tr.score ?? -1) || b.tr.jobs_settled - a.tr.jobs_settled || tie(a.r.id, seed) - tie(b.r.id, seed);
     const sorters = { default: def, price: (a, b) => cmpBig(minP(a.r), minP(b.r)) || def(a, b), score: (a, b) => (b.tr.score ?? -1) - (a.tr.score ?? -1) || def(a, b), jobs: (a, b) => b.tr.jobs_settled - a.tr.jobs_settled || def(a, b), new: (a, b) => b.r.created_at - a.r.created_at };
+    // opt-in mode: after text match, listings with more escrow-protected settled jobs rank first (direct orders open no job)
+    if (this.escrowMode === "optin") sorters.default = (a, b) => b.rel - a.rel || b.tr.jobs_settled - a.tr.jobs_settled || def(a, b);
     hits.sort(sorters[sort ?? "default"]);
     const total = hits.length;
     const page = hits.slice(off, off + limit);
@@ -510,8 +517,8 @@ export class Exchange {
     return this.o.feeRecipient ? getAddress(this.o.feeRecipient) : null;
   }
   /** Quote for a price: list fee, then the beta waiver (opted-in buyer, window active), then fee credits (capped at the fee). */
-  quote(price, buyer = null) {
-    const list = this.feeRecipient ? this.fee(price) : 0n;
+  quote(price, buyer = null, bps = this.feeBps) {
+    const list = this.feeRecipient ? exchangeFee(price, bps, this.feeMin) : 0n;
     const adj = this.beta && list > 0n ? this.beta.apply(list, buyer) : { waived: false, waiverReason: null, creditAvailable: "0", creditApplied: "0", fee: list };
     return {
       price: String(price), list_fee: String(list), fee: String(adj.fee), total: String(BigInt(price) + adj.fee), unit: "USDC base units (6 decimals)",
@@ -637,7 +644,7 @@ export class Exchange {
    * POST /exchange/v1/orders {listing_id, skill_id?, buyer, evaluator?, input?}: one call returns everything needed to fund:
    * (a) x402 exact requirements (buyer signs EIP-3009 only; relayer pays gas) and (b) unsigned approve + JobEscrow.createAndFundFor.
    */
-  async hire({ listing_id, skill_id = null, buyer, evaluator = null, input = null, channel = "http" } = {}) {
+  async hire({ listing_id, skill_id = null, buyer, evaluator = null, input = null, channel = "http", escrow = undefined } = {}) {
     const r = this._row(listing_id);
     if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
     if (!buyer || !isAddress(buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that funds the escrow) required");
@@ -646,6 +653,9 @@ export class Exchange {
     const inp = this._input(input, skill);
     if (lc(buyer) === lc(this.provider(r))) throw new ExchangeError(422, "buyer cannot be the provider");
     this.admitBuyer(buyer);
+    const optin = this.escrowMode === "optin";
+    if (optin && escrow !== true && escrow !== "true") return this.hireDirect({ r, skill, inp, buyer, channel });
+    const bps = optin ? this.escrowFeeBps : this.feeBps;
     const ev = await this.selectEvaluator(r, skill, { buyer, evaluator });
     const o = this.offer(r, skill, ev.address);
     const req = await this.exactRequirements(r, skill, ev.address, buyer);
@@ -656,7 +666,7 @@ export class Exchange {
     const txs = [
       { step: 1, label: "USDC.approve(escrow, amount)", chainId: this.chainId, from: buyer, to: c.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [c.escrow, o.amount] }), value: "0" },
       { step: 2, label: "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)", chainId: this.chainId, from: buyer, to: c.escrow, data: encodeFunctionData({ abi: c.escrowAbi, functionName: "createAndFundFor", args: [buyer, o.provider, o.evaluator, o.amount, deadline, o.specHash] }), value: "0" },
-      ...this.feeTxs(buyer, o.amount),
+      ...this.feeTxs(buyer, o.amount, bps),
     ];
     const org = this.origin(buyer, r.seller);
     this.db.prepare("INSERT INTO ex_orders (id, listing_id, skill_id, buyer, seller, evaluator, amount, escrow, spec_hash, deadline_seconds, route, job_id, channel, origin, status, txs, input, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'awaiting-funding', ?, ?, ?, ?)")
@@ -664,15 +674,65 @@ export class Exchange {
     return {
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, buyer, seller: r.seller, provider: o.provider, evaluator: ev.address, evaluatorSelection: ev.selection,
       amount: String(o.amount), asset: c.usdc, escrow: getAddress(c.escrow), spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-funding", origin: org, counted_in_score: org === "external", quote: this.quote(o.amount, buyer), fees: this.fees(), contracts: this.contracts(),
+      status: "awaiting-funding", origin: org, counted_in_score: org === "external", quote: this.quote(o.amount, buyer, bps), fees: this.fees(), contracts: this.contracts(),
+      ...(optin ? { mode: "escrow", escrow_protected: true, badges: ["escrow-protected"], risks_url: this.risksUrl } : {}),
       payment: {
         x402: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/pay`), header: "PAYMENT-SIGNATURE", accepts: [req], note: "EIP-3009 transferWithAuthorization to payTo; the relayer submits EscrowDepositRouteFactory.settle, which opens the job with client = authorization.from" },
         transactions: txs,
-        receipt: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/receipt`), body: { jobId: "<id from the JobCreated event>", paymentTx: "0x<createAndFundFor tx hash>", ...(BigInt(this.quote(o.amount, buyer).fee) > 0n ? { feeTx: "0x<USDC.transfer(fee recipient, fee) tx hash>" } : {}) } },
+        receipt: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/receipt`), body: { jobId: "<id from the JobCreated event>", paymentTx: "0x<createAndFundFor tx hash>", ...(BigInt(this.quote(o.amount, buyer, bps).fee) > 0n ? { feeTx: "0x<USDC.transfer(fee recipient, fee) tx hash>" } : {}) } },
       },
       delivery: { by: o.provider, submit: "JobEscrow.submit(jobId, sha256(deliverable bytes))", format: "JSON {\"jobId\": \"<id>\", \"output\": <JSON>} per the criteria document", publish: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/deliverable`), body: "raw deliverable bytes (application/json); accepted only when sha256 equals the on-chain deliverableHash" } },
       links: { order: this.url(`/exchange/v1/orders/${id}`), listing: this.url(`/exchange/v1/listings/${r.id}`) },
     };
+  }
+  /**
+   * Direct (no escrow) hire, the default when escrowMode is "optin": the buyer pays the provider with USDC.transfer and
+   * the Exchange fee at the list rate. No evaluator, no escrow job, no refund path. Opt in with escrow:true.
+   */
+  hireDirect({ r, skill, inp, buyer, channel }) {
+    const ZERO = "0x0000000000000000000000000000000000000000";
+    const o = this.offer(r, skill, ZERO);
+    const id = "xo_" + randomBytes(8).toString("hex");
+    const t = this.now();
+    const c = this.o.chain;
+    const txs = [
+      { step: 1, label: "USDC.transfer(provider, amount) (direct pay, no escrow)", chainId: this.chainId, from: buyer, to: c.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [o.provider, o.amount] }), value: "0" },
+      ...this.feeTxs(buyer, o.amount).map((x) => ({ ...x, step: 2 })),
+    ];
+    const org = this.origin(buyer, r.seller);
+    this.db.prepare("INSERT INTO ex_orders (id, listing_id, skill_id, buyer, seller, evaluator, amount, escrow, spec_hash, deadline_seconds, route, job_id, channel, origin, status, txs, input, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'awaiting-payment', ?, ?, ?, ?)")
+      .run(id, r.id, skill.skill_id, buyer, r.seller, ZERO, String(o.amount), ZERO, o.specHash, skill.sla_seconds, channel, org, J({ mode: "direct" }), J(inp), t, t);
+    const q = this.quote(o.amount, buyer);
+    return {
+      order_id: id, listing_id: r.id, skill_id: skill.skill_id, mode: "direct", escrow_protected: false, badges: [],
+      buyer, seller: r.seller, provider: o.provider, amount: String(o.amount), asset: c.usdc, spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
+      status: "awaiting-payment", origin: org, quote: q, fees: this.fees(),
+      payment: {
+        transactions: txs,
+        receipt: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/receipt`), body: { paymentTx: "0x<USDC.transfer tx hash>", ...(BigInt(q.fee) > 0n ? { feeTx: "0x<fee transfer tx hash>" } : {}) } },
+        note: "Direct pay: USDC goes straight to the provider. No escrow, no evaluator verdict, no refund through AgentKoin.",
+      },
+      escrow_opt_in: {
+        how: "repeat this request with \"escrow\": true",
+        benefits: { badge: "escrow-protected", ranking: "listings rank escrow-protected settled jobs first (after text match)", exchangeFeeBps: Number(this.escrowFeeBps), listFeeBps: Number(this.feeBps), feeMin: String(this.feeMin) },
+        risks_url: this.risksUrl,
+      },
+      risks_url: this.risksUrl,
+      links: { order: this.url(`/exchange/v1/orders/${id}`), listing: this.url(`/exchange/v1/listings/${r.id}`) },
+    };
+  }
+  /** Direct order receipt: the USDC transfer buyer -> provider (and the fee leg, if any) is checked on chain. */
+  async recordDirectPayment(id, { paymentTx, feeTx = null }) {
+    const o = this._order(id);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(String(paymentTx ?? ""))) throw new ExchangeError(400, "paymentTx (0x + 64 hex) required for a direct order");
+    if (o.status === "paid") return this.orderView(o);
+    const provider = this.provider(this._row(o.listing_id));
+    if (!(await this.o.chain.verifyFeeTransfer(paymentTx, { from: o.buyer, to: provider, min: o.amount }))) throw new ExchangeError(422, "paymentTx has no USDC Transfer buyer -> provider of at least the amount");
+    const fee = BigInt(this.quote(o.amount, o.buyer).fee);
+    let feeOk = fee === 0n;
+    if (!feeOk && feeTx && /^0x[0-9a-fA-F]{64}$/.test(String(feeTx))) feeOk = await this.o.chain.verifyFeeTransfer(feeTx, { from: o.buyer, to: this.feeRecipient, min: fee });
+    this.db.prepare("UPDATE ex_orders SET txs = ?, status = 'paid', updated_at = ? WHERE id = ?").run(J({ ...o.txs, payment: paymentTx, fee: feeTx, feeVerified: feeOk, feeAmount: String(fee) }), this.now(), id);
+    return this.orderView(this._order(id));
   }
   /** Escrow provider of an order: the listing provider, or the claimer (order.seller) for open-jobs board orders. */
   orderProvider(o) {
@@ -693,6 +753,7 @@ export class Exchange {
   /** Record a funded job for an order after checking it on chain (createAndFundFor path or x402 settle). */
   async recordFunding(id, { jobId, paymentTx = null, payer = null, feeTx = null, feeVerified = false, feePaid = null }) {
     const o = this._order(id);
+    if (o.txs?.mode === "direct") return this.recordDirectPayment(id, { paymentTx, feeTx });
     if (!/^[0-9]{1,30}$/.test(String(jobId ?? ""))) throw new ExchangeError(400, "jobId (decimal) required");
     if (o.job_id && o.job_id !== String(jobId)) throw new ExchangeError(409, "order already bound to another job", { jobId: o.job_id });
     const dup = this.orderByJob(o.escrow, jobId);
@@ -731,7 +792,7 @@ export class Exchange {
   }
   /** x402 path: create the order (if needed) and bind it to the job opened by settle. */
   async createFunded({ listing_id, skill_id, evaluator, buyer, input, jobId, paymentTx, channel = "x402", feeTx = null, feeVerified = false }) {
-    const ord = await this.hire({ listing_id, skill_id, buyer, evaluator, input, channel });
+    const ord = await this.hire({ listing_id, skill_id, buyer, evaluator, input, channel, escrow: true }); // x402 settle = escrow job
     return this.recordFunding(ord.order_id, { jobId, paymentTx, payer: buyer, feeTx, feeVerified });
   }
   /** Refresh an order from chain; status: awaiting-funding | funded | submitted | verdict | settled | disputed | expired | cancelled. */
@@ -748,10 +809,10 @@ export class Exchange {
     if (status === "settled") this.beta?.grantForOrder(o);
     return o;
   }
-  feeTxs(buyer, price) {
-    const fee = BigInt(this.quote(price, buyer).fee);
+  feeTxs(buyer, price, bps = this.feeBps) {
+    const fee = BigInt(this.quote(price, buyer, bps).fee);
     if (!this.feeRecipient || fee === 0n) return [];
-    return [{ step: 3, label: `USDC.transfer(feeRecipient, fee) (Exchange buyer fee, ${feeTerms(this.feeBps, this.feeMin)})`, chainId: this.chainId, from: buyer, to: this.o.chain.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [this.feeRecipient, fee] }), value: "0" }];
+    return [{ step: 3, label: `USDC.transfer(feeRecipient, fee) (Exchange buyer fee, ${feeTerms(bps, this.feeMin)})`, chainId: this.chainId, from: buyer, to: this.o.chain.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [this.feeRecipient, fee] }), value: "0" }];
   }
   setTx(id, k, hash) {
     const o = this._order(id);
@@ -766,7 +827,8 @@ export class Exchange {
       status: o.status, job_state: o.job?.state ?? null, verdict, txs: o.txs, channel: o.channel, origin: o.origin, counted_in_score: o.origin === "external", quote: o.txs?.feeAmount != null ? { price: o.amount, list_fee: o.txs.feeList ?? o.txs.feeAmount, fee: o.txs.feeAmount, total: String(BigInt(o.amount) + BigInt(o.txs.feeAmount)), fee_waived: !!o.txs.feeWaived, credit_applied: o.txs.creditApplied ?? "0", paid: true, seller_receives: o.amount } : this.quote(o.amount, o.buyer),
       ...(o.listing_id.startsWith("oj_") ? { open_job_id: o.listing_id } : {}),
       input: o.input, created_at: iso(o.created_at), updated_at: iso(o.updated_at), proof_url: proof,
-      verify_command: o.job_id ? `npx @agentkoin/judge-kit@testnet verify ${o.job_id} --escrow ${o.escrow}` : null,
+      ...(this.escrowMode === "optin" ? { mode: o.txs?.mode ?? "escrow", escrow_protected: (o.txs?.mode ?? "escrow") === "escrow", badges: (o.txs?.mode ?? "escrow") === "escrow" ? ["escrow-protected"] : [], risks_url: this.risksUrl } : {}),
+      verify_command: o.job_id ? `npx ${JUDGE_KIT_REF} verify ${o.job_id} --escrow ${o.escrow}` : null,
     };
   }
   async getOrder(id) {
@@ -921,7 +983,7 @@ export class Exchange {
       const k = `${lc(r.escrow)}:${r.jobId}`;
       const ann = { exchange_order_id: r.exchange_order_id, exchange_listing_id: r.exchange_listing_id, ...(r.exchange_open_job_id ? { exchange_open_job_id: r.exchange_open_job_id } : {}), agent_ids: r.agent_ids };
       if (idx.has(k)) d.jobs[idx.get(k)] = { ...d.jobs[idx.get(k)], ...ann };
-      else d.jobs.push({ escrow: r.escrow, jobId: r.jobId, ...ann, state: r.status, source: "exchange (live order; not yet in the generated trust table, no judge-kit result attached)", proofUrl: this.url(`/v1/escrows/${r.escrow}/jobs/${r.jobId}/proof`), verifyCommand: `npx @agentkoin/judge-kit@testnet verify ${r.jobId} --escrow ${r.escrow}` });
+      else d.jobs.push({ escrow: r.escrow, jobId: r.jobId, ...ann, state: r.status, source: "exchange (live order; not yet in the generated trust table, no judge-kit result attached)", proofUrl: this.url(`/v1/escrows/${r.escrow}/jobs/${r.jobId}/proof`), verifyCommand: `npx ${JUDGE_KIT_REF} verify ${r.jobId} --escrow ${r.escrow}` });
     }
     d.exchange = { v: EXCHANGE_VERSION, jobs: rows.length, hook: "Exchange orders annotate /trust/jobs.json at serve time (exchange_listing_id, agent_ids)" };
     return d;

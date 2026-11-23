@@ -20,7 +20,7 @@ import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_T
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
-import { wantsHtml, landingHtml, privacyHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
+import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
@@ -48,7 +48,8 @@ import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
-import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide } from "../lib/network.mjs";
+import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, EXPLORER, ESCROW_DEFAULT, ESCROW_FEE_BPS } from "../lib/network.mjs";
+import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
@@ -466,6 +467,9 @@ export function createApp(opts = {}) {
       // Exchange buyer fee terms (defaults 80 bps / 50000 = 0.8%, min 0.05 USDC): AGENTCOIN_EXCHANGE_FEE_BPS, AGENTCOIN_EXCHANGE_FEE_MIN
       feeBps: opts.exchangeFeeBps ?? (/^[0-9]{1,4}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_BPS ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_BPS : undefined),
       feeMin: opts.exchangeFeeMin ?? (/^[0-9]{1,12}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_MIN ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_MIN : undefined),
+      // Escrow default (lib/network.mjs ESCROW_DEFAULT): "always" on testnets, "optin" on base; AGENTCOIN_ESCROW_DEFAULT overrides.
+      escrowDefault: opts.escrowDefault ?? ESCROW_DEFAULT,
+      escrowFeeBps: opts.escrowFeeBps ?? ESCROW_FEE_BPS,
       // Exchange buyer fee recipient (off-chain fee leg): AGENTCOIN_EXCHANGE_FEE_RECIPIENT, else the operator signer address
       feeRecipient: NETWORK === "base" ? baseFeeRecipient : opts.exchangeFeeRecipient ?? (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT ?? "")) ? env.AGENTCOIN_EXCHANGE_FEE_RECIPIENT : wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null),
       chain: {
@@ -993,7 +997,7 @@ export function createApp(opts = {}) {
   const proofLinks = (jobId, escrowAddr = null) => {
     const isDefault = !escrowAddr || getAddress(escrowAddr) === contracts().escrow.address;
     const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
-    return { proofUrl: proof, verifyCommand: `npx @agentkoin/judge-kit@testnet verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
+    return { proofUrl: proof, verifyCommand: `npx ${JUDGE_KIT_REF} verify ${jobId}${isDefault ? "" : ` --escrow ${getAddress(escrowAddr)}`}` };
   };
   // Badges live OUTSIDE the anchored core (like `anchors`): proofCore() drops `badges`, so adding one never changes a frozen core or its hash.
   const badgesFor = (addr) => { const b = addr && (evaluatorBadges[addr] ?? evaluatorBadges[String(addr).toLowerCase()] ?? Object.entries(evaluatorBadges).find(([k]) => k.toLowerCase() === String(addr).toLowerCase())?.[1]); return b ? { badges: { concordium: { [addr]: b } } } : {}; };
@@ -1317,6 +1321,8 @@ export function createApp(opts = {}) {
     const now = (await publicClient.getBlock()).timestamp;
     const r = await checkExactAuthorization(paymentPayload, requirements, now);
     if (!r.ok) return { isValid: false, invalidReason: r.reason, payer: r.msg?.from };
+    // OFAC SDN screen before any job is created from this payment (payer and payTo)
+    if (sdnMatch([r.msg.from, r.msg.to])) return { isValid: false, invalidReason: "sanctioned_address", errorCode: "OFAC_SDN_MATCH", payer: r.msg.from };
     if (await read(c.usdc, "authorizationState", [r.msg.from, r.msg.nonce])) return { isValid: false, invalidReason: "authorization nonce already used", payer: r.msg.from };
     if ((await read(c.usdc, "balanceOf", [r.msg.from])) < r.msg.value) return { isValid: false, invalidReason: "insufficient_funds", payer: r.msg.from };
     return { isValid: true, payer: r.msg.from };
@@ -1556,8 +1562,32 @@ export function createApp(opts = {}) {
   }
 
   // ---- static docs ----
-  const artifact = (f) => JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, f), "utf8"));
+  const artifact = (f) => {
+    const file = path.join(ARTIFACTS_DIR, f);
+    // unsigned network (e.g. base before scripts/sign-base-artifacts.mjs): clean 503 with a machine-readable reason
+    if (!existsSync(file)) throw Object.assign(new Error("artifacts_not_signed"), { status: 503, reason: { code: "ARTIFACTS_NOT_SIGNED", network: NETWORK, file: f, retry: "after the operator signs this network's artifacts" } });
+    return JSON.parse(readFileSync(file, "utf8"));
+  };
   const fileText = (p) => readFileSync(path.join(ROOT, p), "utf8");
+  // Base mainnet docs: docs/base/<name> with {{PLACEHOLDER}}s filled from the deployment record; testnets: docs/<name>.
+  const docText = (name) => {
+    const v = path.join(ROOT, "docs", "base", name);
+    if (TESTNET || !existsSync(v)) return fileText(`docs/${name}`);
+    const c = contracts();
+    const d = c.d ?? {};
+    const u6 = (x) => (x == null ? null : String(Number(x) / 1e6));
+    const vals = { CHAIN_ID: CHAIN_ID, BASE: URL_("").replace(/\/$/, ""), RPC: "https://mainnet.base.org", EXPLORER, USDC: c.usdc?.address, ESCROW: c.escrow?.address, REGISTRY: c.registry?.address, ROUTE_FACTORY: c.routeFactory?.address, RECOVERY_VAULT: d.recoveryVault, DEPLOY_BLOCK: d.deployBlock, MAX_PER_JOB: d.maxPerJob, MAX_TOTAL_LOCKED: d.maxTotalLocked, MAX_PER_JOB_USDC: u6(d.maxPerJob), MAX_TOTAL_LOCKED_USDC: u6(d.maxTotalLocked), MIN_STAKE: d.minStake, MIN_STAKE_USDC: u6(d.minStake), JUDGE_KIT: JUDGE_KIT_REF, ESCROW_FEE_BPS: ESCROW_FEE_BPS, LIST_FEE_BPS: exchange.fees().exchangeFeeBps };
+    return readFileSync(v, "utf8").replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) => (vals[k] == null || vals[k] === "" ? `<unset: ${k}>` : String(vals[k])));
+  };
+  const PRIVACY_DRAFT = process.env.AGENTCOIN_PRIVACY_DRAFT ?? path.join(ROOT, "legal", "privacy-policy-mainnet-draft.md");
+  const privacyPage = () => (!TESTNET && existsSync(PRIVACY_DRAFT) ? privacyDraftHtml({ md: readFileSync(PRIVACY_DRAFT, "utf8"), version: VERSION, alt: BRAND_ALT }) : privacyHtml({ version: VERSION, alt: BRAND_ALT }));
+  const RISK_DRAFT = process.env.AGENTCOIN_RISK_DRAFT ?? path.join(ROOT, "legal", "risk-disclosure-draft.md");
+  const risksPage = () => risksHtml({ md: existsSync(RISK_DRAFT) ? readFileSync(RISK_DRAFT, "utf8") : null, version: VERSION, alt: BRAND_ALT, ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) });
+  const securityTxt = () => {
+    const exp = new Date(Date.now() + 180 * 86400e3);
+    exp.setUTCHours(0, 0, 0, 0);
+    return `Contact: mailto:${SITE.contact}\nExpires: ${exp.toISOString()}\nPolicy: https://agentcoinhq.com/security\nCanonical: ${URL_("/.well-known/security.txt")}\nPreferred-Languages: en\n`;
+  };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
 > Formerly AgentCoin. Ticker AGK. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: ${TESTNET}. No real value.
@@ -1566,7 +1596,7 @@ export function createApp(opts = {}) {
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
-- Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx @agentkoin/judge-kit@testnet verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
+- Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
@@ -1855,13 +1885,13 @@ export function createApp(opts = {}) {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
     if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
       // informational human site (static HTML; fee numbers come from exchange.fees())
-      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot() };
+      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot(), ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) };
       const kind = negotiate(req.headers.accept, u.searchParams.get("format"));
       const hdr = { "cache-control": p === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
-      if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); return send_(res, 200, m.body, m.type, hdr); }
+      if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); if (!TESTNET) res.__copy = true; return send_(res, 200, m.body, m.type, hdr); }
       return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
     }
-    if ((req.method === "GET" || req.method === "HEAD") && p === "/privacy") return send_(res, 200, privacyHtml({ version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/privacy") return send_(res, 200, privacyPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && FONT_FILES[p]) {
       // self-hosted site fonts (static whitelist; hashed names are immutable)
       const b = readFont(AGENT_DIR, p);
@@ -1888,6 +1918,8 @@ export function createApp(opts = {}) {
       res.writeHead(200, { "content-type": isDigest ? "text/plain; charset=utf-8" : "application/json", "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*", "content-length": String(out.length) });
       return res.end(req.method === "HEAD" ? undefined : out);
     }
+    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && p === "/risks") return send_(res, 200, risksPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=600" });
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/.well-known/security.txt" || p === "/security.txt")) return send_(res, 200, securityTxt(), "text/plain; charset=utf-8", { "cache-control": "public, max-age=86400" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
       // factual index of discovery URLs; optional state-dir files are listed only when they exist
@@ -1987,8 +2019,8 @@ export function createApp(opts = {}) {
           return json(res, 200, { evaluator: a, escrow: contracts().escrow.address, registry: contracts().registry.address, snapshot, counts: repCache.get(a) ?? null, source: "JobEscrow.getJob(1..jobCount) read in the background every 10 min (null until indexed or no jobs); event-level evidence: MCP tool get_evaluator_reputation" });
         }
         if (p === "/llms.txt") return send_(res, 200, llms(), "text/plain; charset=utf-8");
-        if (p === "/EVALUATORS.md") return send_(res, 200, fileText("docs/EVALUATORS.md"), "text/markdown; charset=utf-8");
-        if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, fileText("docs/QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
+        if (p === "/EVALUATORS.md") return send_(res, 200, docText("EVALUATORS.md"), "text/markdown; charset=utf-8");
+        if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, docText("QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
         if (p === "/openapi.json") return json(res, 200, await openapi());
         if (p === "/.well-known/agent-card.json" || p === "/.well-known/agent.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
@@ -2126,6 +2158,7 @@ export function createApp(opts = {}) {
           if (p === "/v1/orders") {
             stats.inc("orders");
             stats.ref(ref, "orders");
+            assertNotSanctioned([b?.buyer]); // OFAC SDN screen at order intake (403 OFAC_SDN_MATCH)
             return json(res, 201, await router.placeOrder(b));
           }
           const [, , kind, id, ...rest] = p.split("/");
@@ -2382,7 +2415,7 @@ export function createApp(opts = {}) {
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
       if (e instanceof RouterError || e instanceof ExchangeError) return json(res, e.status, { error: e.message, ...e.extra });
-      return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200) });
+      return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200), ...(e.reason ? { reason: e.reason } : {}) });
     }
   }
 

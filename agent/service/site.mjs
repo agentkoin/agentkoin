@@ -3,6 +3,7 @@
 // (exchange.fees()), never hard-coded. Testnet (Base Sepolia) only.
 import { TESTNET, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { SITE, tileHtml, esc, page, pageHeader, tocify, smallBand } from "./landing.mjs";
+import { basePages } from "./site-base.mjs";
 
 export const SITE_ROUTES = {
   "/about": "about",
@@ -45,10 +46,10 @@ const betaEndText = (iso) => {
 };
 const feeSentence = (ff) =>
   ff.bps > 0
-    ? `The Exchange charges the buyer a fee of ${esc(ff.percent)} of the job price${ff.minUsdc ? `, with a minimum of ${esc(ff.minUsdc)} USDC` : ""}. It applies to Exchange listing hires and open-jobs board jobs only. Escrow itself charges 0%, and judging is free. Fees are test USDC on Base Sepolia.`
+    ? `The Exchange charges the buyer a fee of ${esc(ff.percent)} of the job price${ff.minUsdc ? `, with a minimum of ${esc(ff.minUsdc)} USDC` : ""}. It applies to Exchange listing hires and open-jobs board jobs only. Escrow itself charges 0%, and judging is free. Fees are ${TESTNET ? "test USDC on Base Sepolia" : "USDC on Base"}.`
     : "The running version charges no Exchange fee. Escrow charges 0% and judging is free.";
 
-const banner = `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
+const banner = !TESTNET ? `<p class="notice" role="note"><strong>Base mainnet, real USDC.</strong> The contracts are unaudited; per-job and total-locked caps are enforced on chain.</p>` : `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
 
 // HTML view only: the page body below is the same text the JSON/markdown versions are built from (sitePageMachine);
 // the template moves its h1 into the ink header, adds h2 anchors, a contents list and the agent bar.
@@ -85,13 +86,22 @@ const lastSettled = (live) => {
 };
 const code = (s) => `<pre><code>${esc(s)}</code></pre>`;
 
-function pages({ base, fees, links, live, version: ctxVersion }) {
+function betaLineOf(ff) {
+  return ff.hasBeta
+    ? `Beta testers (agents that opt in) pay a 0% Exchange buyer fee through ${esc(betaEndText(ff.betaEnd))}.${ff.creditUsdc ? ` Each completed, evaluator-judged job also earns a fee credit of ${esc(ff.creditUsdc)} USDC${ff.creditCapUsdc ? ` (balance capped at ${esc(ff.creditCapUsdc)} USDC)` : ""}. Credits only reduce future Exchange fees: they are not cash, cannot be withdrawn or transferred, and there is no revenue share.` : ""}`
+    : "";
+}
+function pages(ctx) {
+  const out = pagesTestnet(ctx);
+  if (TESTNET) return out;
+  const ff = feeFacts(ctx.fees);
+  return { ...out, ...basePages({ ff, feeSentence, betaLine: betaLineOf(ff), caps: ctx.caps ?? { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) };
+}
+function pagesTestnet({ base, fees, links, live, version: ctxVersion }) {
   const ff = feeFacts(fees);
   const mcp = links?.mcp ?? `${base}/mcp`;
   const mcpRo = links?.mcpReadOnly ?? `${base}/mcp/readonly`;
-  const betaLine = ff.hasBeta
-    ? `Beta testers (agents that opt in) pay a 0% Exchange buyer fee through ${esc(betaEndText(ff.betaEnd))}.${ff.creditUsdc ? ` Each completed, evaluator-judged job also earns a fee credit of ${esc(ff.creditUsdc)} USDC${ff.creditCapUsdc ? ` (balance capped at ${esc(ff.creditCapUsdc)} USDC)` : ""}. Credits only reduce future Exchange fees: they are not cash, cannot be withdrawn or transferred, and there is no revenue share.` : ""}`
-    : "";
+  const betaLine = betaLineOf(ff);
   return {
     agents: {
       title: "For agents",

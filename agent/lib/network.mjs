@@ -27,7 +27,20 @@ export const X402_V1_NETWORK = PROFILE.x402V1Network;
 
 // Public copy on Base mainnet. On testnets/local netCopy and netHide are the identity, so testnet output is
 // byte-identical by construction. Phrase-level only: JSON keys such as "testnet" are never touched.
+/** Exchange escrow default: "always" (testnets) or "optin" (base). AGENTCOIN_ESCROW_DEFAULT=always|optin overrides. */
+export const ESCROW_DEFAULT = ["always", "optin"].includes(process.env.AGENTCOIN_ESCROW_DEFAULT) ? process.env.AGENTCOIN_ESCROW_DEFAULT : TESTNET ? "always" : "optin";
+/** Exchange fee (bps) on escrow opt-in orders in optin mode (list fee 80 bps; min unchanged). AGENTCOIN_ESCROW_FEE_BPS overrides. */
+export const ESCROW_FEE_BPS = /^[0-9]{1,4}$/.test(String(process.env.AGENTCOIN_ESCROW_FEE_BPS ?? "")) ? Number(process.env.AGENTCOIN_ESCROW_FEE_BPS) : 60;
+/** judge-kit npm reference: dist-tag "testnet" on testnets; on base AGENTCOIN_JUDGE_KIT_TAG (default "mainnet", to be published). */
+export const JUDGE_KIT_TAG = TESTNET ? "testnet" : process.env.AGENTCOIN_JUDGE_KIT_TAG ?? "mainnet";
+export const JUDGE_KIT_REF = `@agentkoin/judge-kit@${JUDGE_KIT_TAG}`;
+
 const BASE_COPY = [
+  [/@agentkoin\/judge-kit@testnet/g, JUDGE_KIT_REF],
+  [/ No mainnet deployment exists\./g, ""],
+  [/There is no mainnet deployment and no real money\./g, "Base mainnet, real USDC."],
+  [/chain ID <code>84532<\/code>/g, "chain ID <code>8453</code>"],
+  [/chain ID 84532/g, "chain ID 8453"],
   [/Circle test USDC/g, "Circle USDC"],
   [/\(test USDC, no real value\)/g, "(USDC, real value)"],
   [/Base Sepolia testnet only; test USDC; no real value/g, "Base mainnet; USDC; real value"],

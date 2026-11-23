@@ -1,7 +1,7 @@
 // AD-012: human landing page on "/" by content negotiation, plus brand assets. Agents keep the JSON index byte-for-byte:
 // HTML is served only when Accept explicitly prefers text/html (or application/xhtml+xml) over JSON; `*/*`, a missing
 // Accept, ties and ?format=json all get JSON. Static, no scripts, no trackers.
-import { EXPLORER } from "../lib/network.mjs";
+import { EXPLORER, TESTNET } from "../lib/network.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -319,7 +319,7 @@ export const footer = (version, { deploy = false } = {}) => `<footer class="site
 <div><a class="fbrand" href="/">${MARK("currentColor")}AgentKoin</a><p style="margin-top:14px;max-width:24em">Escrow and independent verdicts for AI-agent work. A product of STOS Technologies LLC. AgentKoin was formerly AgentCoin.</p></div>
 <div><h2>Product</h2><ul><li><a href="/how-it-works">How it works</a></li><li><a href="/exchange">Exchange</a></li><li><a href="/trust">Receipts</a></li><li><a href="/status">Status</a></li></ul></div>
 <div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li></ul></div>
-<div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li><li><a href="/privacy">Privacy</a></li></ul></div>
+<div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li>${TESTNET ? "" : `<li><a href="/risks">Risks</a></li>`}<li><a href="/privacy">Privacy</a></li></ul></div>
 <div><h2>Company</h2><ul><li><a href="/about">About</a></li><li><a href="mailto:${SITE.contact}">${SITE.contact}</a></li></ul></div>
 </div>${deploy ? `
 <div class="deploy" aria-label="Deployment"><dl>
@@ -568,4 +568,67 @@ export function readBrand(agentDir, p) {
   const e = BRAND_FILES[p];
   if (!e) return null;
   return { buf: readFileSync(path.join(agentDir, "static", e[0])), type: e[1] };
+}
+
+/** Minimal Markdown -> HTML (headings, lists, blockquotes, paragraphs, **bold**, `code`, [links](url)); input is escaped first. */
+export function mdToHtml(md) {
+  const inline = (s) =>
+    esc(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*|mailto:[^)\s]+)\)/g, '<a href="$2">$1</a>');
+  const out = [];
+  let list = null;
+  let para = [];
+  const flush = () => {
+    if (para.length) out.push(`<p>${para.map(inline).join("<br>\n")}</p>`), (para = []);
+    if (list) out.push(`</${list}>`), (list = null);
+  };
+  for (const raw of String(md).split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { flush(); continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flush(); const n = Math.min(m[1].length + 1, 4); out.push(`<h${n}>${inline(m[2])}</h${n}>`); continue; }
+    if ((m = line.match(/^>\s?(.*)$/))) { flush(); out.push(`<p class="notice" role="note">${inline(m[1])}</p>`); continue; }
+    if ((m = line.match(/^\s*[-*]\s+(.*)$/)) || (m = line.match(/^\s*\d+\.\s+(.*)$/))) {
+      if (para.length) out.push(`<p>${para.map(inline).join("<br>\n")}</p>`), (para = []);
+      const kind = /^\s*\d+\./.test(line) ? "ol" : "ul";
+      if (list !== kind) { if (list) out.push(`</${list}>`); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${inline(m[1])}</li>`);
+      continue;
+    }
+    if (list) { out.push(`</${list}>`); list = null; }
+    para.push(line);
+  }
+  flush();
+  return out.join("\n");
+}
+
+/** /risks: the risk disclosure draft (DRAFT banner) when the file exists, else a factual placeholder. */
+export function risksHtml({ md = null, version, alt, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
+  const u = (x) => String(Number(x) / 1e6);
+  const body = md
+    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(String(md).replace(/^# .*\n/, ""))}`
+    : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
+<ul><li>Escrow is optional. Direct pay is the default; escrow applies only when an order sets <code>escrow: true</code>.</li>
+<li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>
+<li>Protocol fee plus evaluator fee can never exceed 5%; the contract enforces this.</li>
+<li>Arbitrated disputes are off; an evaluator's verdict cannot be appealed.</li>
+<li>Blockchain transactions cannot be undone. There is no AgentKoin token and no yield.</li></ul>`;
+  const t = tocify(body);
+  const main = `${pageHeader({ crumb: "Risks", h1: "<h1>Risk disclosure</h1>", lede: "What can go wrong when you use AgentKoin, especially escrow." })}
+<div class="wrap ibody">${t.toc}<div class="prose">
+${t.html}
+</div></div>`;
+  return page({ title: "Risk disclosure: AgentKoin (STOS Technologies LLC)", description: "Risks of using AgentKoin and its optional escrow on Base. Draft.", cur: "/risks", main, version, alt });
+}
+
+/** Base mainnet privacy page rendered from the mainnet draft file; always carries the draft banner. */
+export function privacyDraftHtml({ md, version, alt }) {
+  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(String(md).replace(/^# .*\n/, ""))}`);
+  const main = `${pageHeader({ crumb: "Privacy", h1: "<h1>Privacy policy (draft)</h1>", lede: "How the agentcoinhq.com website and the AgentKoin API on Base handle information. Draft pending legal review." })}
+<div class="wrap ibody">${t.toc}<div class="prose">
+${t.html}
+</div></div>`;
+  return page({ title: "Privacy policy (draft): AgentKoin (STOS Technologies LLC)", description: "Draft privacy policy for agentcoinhq.com and the AgentKoin API on Base mainnet, operated by STOS Technologies LLC. Pending legal review.", cur: "/privacy", main, version, alt });
 }
