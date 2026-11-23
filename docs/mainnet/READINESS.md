@@ -40,3 +40,6 @@ Security-scan hardening (item 4) is already applied to UMA/Kleros adapters and t
 
 ## Status after Nov 23 (second session)
 Done: 1 pause, 2 caps, 4 scan, 5 script + fork rehearsal, 7 runbook. Open, all Carter's: 3 Safe signers/addresses; 6 fee % (script defaults 1% protocol + 0.5% evaluator, override FEE_BPS/EVALUATOR_FEE_BPS); Sepolia rehearsal with real Safes; MIN_STAKE (default 100 USDC); UMA bond is 500 USDC on Base (challenges are expensive to resolve); paid scan/audit per proposal; the mainnet "deploy" itself.
+
+## Carter's decisions (Nov 23, 8:43 AM ET) applied
+Item 6 decided: escrow fees 0% (FEE_BPS 0, EVALUATOR_FEE_BPS 0); evaluator minimum stake 10 USDC; UMA disputes off at launch (escrow.arbitrator = 0, adapter deployed but not enabled; no contract change); Exchange fees to the fee Safe (`deploy/mainnet.env.example`). New open item: the service has no `base` mainnet network entry (config refuses mainnets). Remaining Carter items: Safe signers/addresses (3), Sepolia rehearsal with real Safes, audit/paid scan, the deploy.

@@ -9,7 +9,8 @@ UMAArbitratorAdapter (owner = OWNER_SAFE, oracle = UMA OOv3 `0x2aBf1Bd76655de80e
 1. Three Safes on Base (can be the same Safe; script requires each to have contract code, refuses EOAs and EIP-7702-delegated EOAs unless `ALLOW_EOA=1`, rehearsal only): `OWNER_SAFE`, `FEE_RECIPIENT_SAFE`, `PAUSER_SAFE`. Signers chosen by Carter (READINESS item 3).
 2. `KEEPERS`: ≥ 2 keeper hot keys (comma-separated), threshold `KEEPER_THRESHOLD` (default 2; the factory refuses k < 2 on 8453). The deployer must not be a keeper (script refuses).
 3. Fresh deployer key in a file (`DEPLOYER_KEY_FILE`, under `./.secrets/` because of `fs_permissions`), funded with **0.002 ETH** on Base (fork cost ≈ 0.000075 ETH; 0.002 covers a >20× gas spike).
-4. Decisions recorded: `FEE_BPS` / `EVALUATOR_FEE_BPS` (default 100 / 50, item 6), `MIN_STAKE` (default 100e6 = 100 USDC), `UMA_LIVENESS` (default 7200 s), `UMA_TOKEN_FEE` (0).
+4. Carter's launch decisions (Nov 23, 8:43 AM ET), now the script defaults: `FEE_BPS=0`, `EVALUATOR_FEE_BPS=0` ("Escrow fees 0%, like testnet"), `MIN_STAKE=10e6` (10 USDC), `DISPUTES_ENABLED=false` ("Launch with UMA disputes off"). Still overridable by env. Other defaults: `UMA_LIVENESS` 7200 s, `UMA_TOKEN_FEE` 0.
+5. Service env for mainnet: `deploy/mainnet.env.example` sets `AGENTCOIN_EXCHANGE_FEE_RECIPIENT=<FEE_RECIPIENT_SAFE>` ("Exchange fees go to the new fee Safe"). **Gap:** the service's `AGENTCOIN_NETWORK` switch only knows `local` and `base-sepolia` and refuses mainnets; adding a `base` network entry is a service code change still to do. If the fee-recipient env is unset the service falls back to the operator signer, so it must be set.
 
 ## Commands
 ```bash
@@ -24,11 +25,14 @@ Output: `deployments/8453.json` (addresses, Safes, caps, fees, keepers, deploy b
 
 ## Verify
 1. Source verification (Basescan or Sourcify) for each address in `deployments/8453.json`, e.g. `forge verify-contract <addr> src/JobEscrow.sol:JobEscrow --chain 8453 --verifier sourcify` (constructor args from `broadcast/DeployMainnet.s.sol/8453/run-latest.json`).
-2. Read back (`R=https://mainnet.base.org`, `E=<escrow>`): `cast call $E 'owner()(address)'`, `'pendingOwner()(address)'` (= 0), `'pauser()(address)'`, `'treasury()(address)'`, `'maxPerJob()(uint256)'` (50000000), `'maxTotalLocked()(uint256)'` (500000000), `'paused()(bool)'` (false); `owner()` on registry, factory, UMA adapter = OWNER_SAFE; `registry.isSlasher(escrow)` = true; `factory.threshold()` ≥ 2.
+2. Read back (`R=https://mainnet.base.org`, `E=<escrow>`): `cast call $E 'owner()(address)'`, `'pendingOwner()(address)'` (= 0), `'pauser()(address)'`, `'treasury()(address)'`, `'maxPerJob()(uint256)'` (50000000), `'maxTotalLocked()(uint256)'` (500000000), `'paused()(bool)'` (false), `'arbitrator()(address)'` (0x0 = disputes off), `'currentConfig()'` feeBps/evaluatorFeeBps 0; registry `minStake()` = 10000000; `owner()` on registry, factory, UMA adapter = OWNER_SAFE; `registry.isSlasher(escrow)` = true; `factory.threshold()` ≥ 2.
+
+## Disputes (off at launch)
+JobEscrow is deployed with `arbitrator = address(0)`. `challenge()` then reverts `NoArbitrator` before any state change or token transfer, so no job can be frozen in `Disputed`; verdict → finalize after the challenge window and all refunds (cancel, claimRefund) work as normal. No contract change was needed. The UMA adapter is still deployed (owner = OWNER_SAFE) but does not list the escrow; the script asserts both at the end. **To enable later (owner Safe, two txs, in order):** `UMAArbitratorAdapter.setArbitrable(<escrow>, true)`, then `JobEscrow.setArbitrator(<uma>)`. Note: with disputes off, a client's only protection against a wrong verdict is the evaluator's choice; instant-release jobs (≤ 1 USDC with provider bond) have no recourse either.
 
 ## Post-deploy Safe transactions
 - **No acceptOwnership step is needed**: every owner is set to OWNER_SAFE in the constructor (no transfer, `pendingOwner` = 0). If ownership is ever transferred later, the new Safe must call `acceptOwnership()` (Ownable2Step) on JobEscrow, EvaluatorRegistry and the factory. The UMA adapter owner is immutable.
-- OWNER_SAFE: `UMAArbitratorAdapter.setArbitrable(<escrow>, true)` (45,711 gas on the fork). Until then `challenge()` reverts; jobs still settle via finalize.
+- None required at launch (disputes off). Enabling disputes later is the two-tx sequence above (`setArbitrable` was 45,711 gas on the fork).
 - Real UMA OOv3 minimum bond for Base USDC is **500 USDC** (read on the fork). Whoever proposes a ruling must post it; budget accordingly before enabling challenges for real.
 
 ## Pause procedure
@@ -48,3 +52,6 @@ Contracts are not upgradeable. Emergency: (1) pause; (2) optionally owner lowers
 | Safe `setArbitrable` | 45,711 |
 
 At Base gas price 0.006 gwei (`cast gas-price`, mainnet.base.org) the L2 cost is 0.0000742 ETH; L1 data fee (GasPriceOracle `getL1Fee` on the four init codes) 0.00000065 ETH; **total ≈ 0.000075 ETH ≈ $0.13** at ETH $1,721.87 (CoinGecko). 10× gas: ≈ $1.29. Fork job flow gas: stake 96,916; createAndFund 351,657 (first) / 334,545; cancel-refund 74,258; pause 29,819; unpause 29,774.
+
+## Fork re-run with launch defaults (Nov 23, 8:45 AM ET)
+Deploy 12,372,248 gas (≈ 0.000075 ETH ≈ $0.13 at 0.006 gwei). escrow.arbitrator = 0, uma.isArbitrable(escrow) = false, feeBps 0 / evaluatorFeeBps 0, minStake 10 USDC. Evaluator staked 10 USDC (active); 10 USDC job funded (351,645 gas), submitted (68,151), verdict Complete (65,649); client `challenge()` reverted `NoArbitrator`; finalize after 48 h (82,961): provider +10.000000 USDC (100%), fee Safe +0, totalLocked 0, escrow balance 0; second job funded and cancelled: client refunded 5 USDC (74,258).

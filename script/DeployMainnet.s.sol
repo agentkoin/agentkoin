@@ -21,8 +21,13 @@ import {Defaults} from "./Defaults.sol";
 ///         Required env: OWNER_SAFE, FEE_RECIPIENT_SAFE, PAUSER_SAFE (non-zero, must have code; ALLOW_EOA=1 for
 ///         rehearsals only), KEEPERS (comma-separated, >= 2 on 8453), DEPLOYER_KEY_FILE (key never logged).
 ///         Optional: KEEPER_THRESHOLD (2), UMA_OOV3 (default Base mainnet OOv3; required on 84532),
-///         UMA_LIVENESS (7200), UMA_TOKEN_FEE (0), MIN_STAKE (Defaults 100e6), FEE_BPS / EVALUATOR_FEE_BPS
-///         (Defaults 100 / 50; item 6 is Carter's decision), DEPLOY_OUT (default deployments/<chainid>.json).
+///         UMA_LIVENESS (7200), UMA_TOKEN_FEE (0), MIN_STAKE (10e6 = 10 USDC, Carter Nov 23), FEE_BPS /
+///         EVALUATOR_FEE_BPS (0 / 0, Carter Nov 23: "Escrow fees 0%, like testnet"), DISPUTES_ENABLED (false,
+///         Carter Nov 23: "Launch with UMA disputes off"), DEPLOY_OUT (default deployments/<chainid>.json).
+///         Disputes off = JobEscrow.arbitrator is address(0): challenge() reverts NoArbitrator before any state
+///         change or transfer, so nothing can be frozen; verdict -> finalize and all refunds are unaffected.
+///         The UMA adapter is still deployed (owner = OWNER_SAFE) but not allow-listed. To enable later, the
+///         owner Safe sends uma.setArbitrable(escrow, true) THEN escrow.setArbitrator(uma).
 ///         Every owner role is set to OWNER_SAFE in the constructors (no transfer, so no pending accept);
 ///         the deployer ends with no role, asserted in _assertNoDeployerRoles.
 contract DeployMainnet is Script {
@@ -34,6 +39,7 @@ contract DeployMainnet is Script {
     error MainnetNotConfirmed();
     error WrongUsdc(address token);
     error NoOracle();
+    error DisputesState(string what);
 
     address internal constant BASE_USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913; // Circle USDC on Base
     address internal constant BASE_SEPOLIA_USDC = 0x036CbD53842c5426634e7929541eC2318f3dCF7e;
@@ -84,19 +90,20 @@ contract DeployMainnet is Script {
         address[] memory slashers = new address[](1);
         slashers[0] = vm.computeCreateAddress(p.deployer, vm.getNonce(p.deployer) + 1); // escrow
         EvaluatorRegistry.Config memory rc = Defaults.registryConfig(p.feeSafe);
-        rc.minStake = vm.envOr("MIN_STAKE", rc.minStake);
+        rc.minStake = vm.envOr("MIN_STAKE", uint256(10e6));
         o.registry = address(
             new EvaluatorRegistry(IERC20(p.usdc), rc, p.ownerSafe, slashers, Defaults.SLASHER_TIMELOCK)
         );
         JobEscrow.Config memory ec = Defaults.escrowConfig();
-        ec.feeBps = uint16(vm.envOr("FEE_BPS", uint256(ec.feeBps)));
-        ec.evaluatorFeeBps = uint16(vm.envOr("EVALUATOR_FEE_BPS", uint256(ec.evaluatorFeeBps)));
+        ec.feeBps = uint16(vm.envOr("FEE_BPS", uint256(0)));
+        ec.evaluatorFeeBps = uint16(vm.envOr("EVALUATOR_FEE_BPS", uint256(0)));
+        bool disputes = vm.envOr("DISPUTES_ENABLED", false);
         o.escrow = address(
             new JobEscrow(
                 IERC20(p.usdc),
                 IEvaluatorRegistry(o.registry),
                 p.feeSafe,
-                IArbitrator(o.uma),
+                IArbitrator(disputes ? o.uma : address(0)), // disputes off: challenge() reverts NoArbitrator
                 ec,
                 p.ownerSafe,
                 p.pauserSafe,
@@ -124,6 +131,7 @@ contract DeployMainnet is Script {
         o.vault = address(EscrowDepositRouteFactory(o.factory).vault());
 
         _assertNoDeployerRoles(o, p);
+        _assertDisputes(o, disputes);
         _write(o, p);
     }
 
@@ -180,6 +188,15 @@ contract DeployMainnet is Script {
         if (d == p.ownerSafe || d == p.feeSafe || d == p.pauserSafe) revert DeployerHoldsRole("safe==deployer");
     }
 
+    /// @dev Disputes off: escrow has no arbitrator (challenge() reverts NoArbitrator) and the UMA adapter does not
+    ///      list the escrow. Disputes on: escrow points at the adapter; the owner Safe must still allow-list it
+    ///      (until then challenge() reverts NotArbitrable atomically, so nothing freezes either).
+    function _assertDisputes(Out memory o, bool disputes) internal view {
+        address arb = address(JobEscrow(o.escrow).arbitrator());
+        if (UMAArbitratorAdapter(o.uma).isArbitrable(o.escrow)) revert DisputesState("uma lists escrow");
+        if (disputes ? arb != o.uma : arb != address(0)) revert DisputesState("escrow.arbitrator");
+    }
+
     function _write(Out memory o, P memory p) internal {
         string memory j = "deploy";
         vm.serializeUint(j, "chainId", block.chainid);
@@ -204,8 +221,9 @@ contract DeployMainnet is Script {
         vm.serializeString(
             j,
             "pendingSafeActions",
-            "OWNER_SAFE: uma.setArbitrable(escrow,true) (challenges revert until then). No acceptOwnership needed: owners set in constructors."
+            "None required. Disputes are off at launch (escrow.arbitrator = 0). To enable later: OWNER_SAFE uma.setArbitrable(escrow,true) then escrow.setArbitrator(uma). No acceptOwnership needed: owners set in constructors."
         );
+        vm.serializeAddress(j, "escrowArbitrator", address(JobEscrow(o.escrow).arbitrator()));
         string memory json = vm.serializeUint(j, "deployBlock", block.number);
         string memory out = vm.envOr("DEPLOY_OUT", string.concat("./deployments/", vm.toString(block.chainid), ".json"));
         vm.writeJson(json, out);
