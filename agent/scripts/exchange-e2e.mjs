@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // AgentKoin Exchange end-to-end on a LOCAL service instance (Base Sepolia testnet contracts):
-//   list (seed listing) -> hire (ONE x402 request: EIP-3009 to the offer-bound EscrowDepositRoute; relayer settles,
+//   list (seed listing) -> hire (ONE x402 request: EIP-3009 to the offer-bound EscrowDepositRoute plus, when quoted, a second
+//   EIP-3009 for the Exchange buyer fee as payload.feeAuthorization; relayer settles,
 //   job funded) -> deliver (seed worker submits) -> reference evaluator verdict -> finalize (payout) -> poll until Settled.
 // Usage: AGENTCOIN_PAYER_KEY_FILE=<file> node scripts/exchange-e2e.mjs http://127.0.0.1:<port> [skillId]
 // Loopback only. The key is read from the file and never printed. Prints order + tx hashes as JSON lines.
@@ -34,14 +35,20 @@ const req = pr.accepts.find((a) => a.scheme === "exact" && a.network === `eip155
 log("402", { payTo: req.payTo, amount: req.amount, evaluator: req.extra.agentcoin.offer.evaluator, specHash: req.extra.agentcoin.offer.specHash });
 
 const now = (await publicClient.getBlock()).timestamp;
-const authorization = { from: payer.address, to: getAddress(req.payTo), value: req.amount, validAfter: String(now - 60n), validBefore: String(now + 300n), nonce: toHex(randomBytes(32)) };
-const signature = await payer.signTypedData({
-  domain: { name: req.extra.name, version: req.extra.version, chainId: CHAIN_ID, verifyingContract: getAddress(req.asset) },
-  types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] },
-  primaryType: "TransferWithAuthorization",
-  message: { ...authorization, value: BigInt(authorization.value), validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore) },
-});
-const pp = { x402Version: 2, resource: pr.resource, accepted: req, payload: { signature, authorization } };
+// signs one EIP-3009 TransferWithAuthorization for a requirement (price -> route, or Exchange fee -> fee recipient)
+async function auth3009(rq) {
+  const authorization = { from: payer.address, to: getAddress(rq.payTo), value: rq.amount, validAfter: String(now - 60n), validBefore: String(now + 300n), nonce: toHex(randomBytes(32)) };
+  const signature = await payer.signTypedData({
+    domain: { name: rq.extra.name, version: rq.extra.version, chainId: CHAIN_ID, verifyingContract: getAddress(rq.asset) },
+    types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] },
+    primaryType: "TransferWithAuthorization",
+    message: { ...authorization, value: BigInt(authorization.value), validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore) },
+  });
+  return { signature, authorization };
+}
+const feeReq = req.extra.agentcoin?.exchangeFee?.requirement ?? null;
+if (feeReq) log("fee", { amount: feeReq.amount, payTo: feeReq.payTo, quote: req.extra.agentcoin.exchangeFee.quote });
+const pp = { x402Version: 2, resource: pr.resource, accepted: req, payload: { ...(await auth3009(req)), ...(feeReq ? { feeAuthorization: await auth3009(feeReq) } : {}) } };
 const r2 = await j(await fetch(hireUrl, { method: "POST", headers: { "content-type": "application/json", "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(pp)).toString("base64") }, body: JSON.stringify({ skill_id: skillId, input }) }));
 if (r2.status !== 200 && r2.status !== 201) throw new Error(`hire failed ${r2.status} ${JSON.stringify(r2.body)}`);
 const order = r2.body.order ?? r2.body;
