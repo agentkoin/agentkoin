@@ -19,6 +19,7 @@ import { contracts, wallet, send, sendIdempotent, read, publicClient, assertChai
 import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_TTL_MS } from "../lib/stake-scan-cache.mjs";
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
+import { SITE_ROUTES, sitePageHtml } from "./site.mjs";
 import { wantsHtml, landingHtml, privacyHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -1701,6 +1702,11 @@ export function createApp(opts = {}) {
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
+    if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
+      // informational human site (static HTML; fee numbers come from exchange.fees())
+      const html = sitePageHtml(p, { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT });
+      return send_(res, 200, html, "text/html; charset=utf-8", { "cache-control": "public, max-age=300" });
+    }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/privacy") return send_(res, 200, privacyHtml({ version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && BRAND_FILES[p]) {
       // AD-012 brand assets (static whitelist)

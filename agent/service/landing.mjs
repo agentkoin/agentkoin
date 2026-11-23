@@ -64,7 +64,7 @@ export function readJob(agentDir, p) {
 }
 
 
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 // Public, factual deployment facts shown on the landing page (Base Sepolia testnet only).
 export const SITE = {
@@ -81,7 +81,7 @@ export const SITE = {
 };
 
 // Shared page chrome: static, self-contained (no external fonts, CDNs, scripts, cookies or trackers).
-const STYLE = `<style>
+export const STYLE = `<style>
 :root{--ink:#0E0F11;--paper:#F4F2EC;--accent:#FF5A1F;--fg:var(--ink);--bg:var(--paper);--muted:#3d4046;--rule:rgba(14,15,17,.14)}
 @media (prefers-color-scheme:dark){:root{--fg:var(--paper);--bg:var(--ink);--muted:#c4c1b8;--rule:rgba(244,242,236,.18)}}
 *{box-sizing:border-box}
@@ -107,7 +107,7 @@ a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 footer{color:var(--muted);font-size:.875rem;margin-top:2rem;padding-top:1rem;border-top:1px solid var(--rule)}
 </style>`;
 
-const head = ({ title, description }) => `<meta charset="utf-8">
+export const head = ({ title, description }) => `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta property="og:title" content="${esc(title)}">
@@ -121,7 +121,7 @@ const head = ({ title, description }) => `<meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
 ${STYLE}`;
 
-const logo = (alt) => `<div class="logo">
+export const logo = (alt) => `<div class="logo">
 <a href="/" aria-label="AgentKoin home"><img class="light" src="/brand/lockup/agentkoin-lockup-horizontal-light.svg" width="214" height="58" alt="${esc(alt)}"><img class="dark" src="/brand/lockup/agentkoin-lockup-horizontal-dark.svg" width="214" height="58" alt="${esc(alt)}"></a>
 </div>`;
 
