@@ -45,4 +45,11 @@ Done: 1 pause, 2 caps, 4 scan, 5 script + fork rehearsal, 7 runbook. Open, all C
 Item 6 decided: escrow fees 0% (FEE_BPS 0, EVALUATOR_FEE_BPS 0); evaluator minimum stake 10 USDC; UMA disputes off at launch (escrow.arbitrator = 0, adapter deployed but not enabled; no contract change); Exchange fees to the fee Safe (`deploy/mainnet.env.example`). New open item: the service has no `base` mainnet network entry (config refuses mainnets). Remaining Carter items: Safe signers/addresses (3), Sepolia rehearsal with real Safes, audit/paid scan, the deploy.
 
 ## Service mainnet entry (Nov 23)
-Branch `mainnet-service` @ `9eb5a4b` adds `AGENTCOIN_NETWORK=base` with a fee-recipient start guard; agent suite identical to baseline on local/testnet. Remaining before a public mainnet service: copy pass (testnet wording), static x402 well-known file, router payment-option filter, Dexter network name; merge of `mainnet-service` and `mainnet-prep`.
+Branch `mainnet-service` @ `9eb5a4b` adds `AGENTCOIN_NETWORK=base` with a fee-recipient start guard; agent suite identical to baseline on local/testnet. Follow-up `41efae4` (Nov 23): copy pass via `netCopy`/`netHide` in `lib/network.mjs` (identity on testnet; 19 public outputs byte-identical on base-sepolia), generated x402 well-known on base, router filter / Dexter v1 name / Exchange EIP-712 chainId from network config, faucets hidden on base. Both branches merged to master.
+
+Still open before a public mainnet service:
+- Signed artifacts for base (`artifacts/base/agent-card.json` etc.) do not exist; they need a mainnet signing run (re-signs are on hold).
+- Static docs (`QUICKSTART-AGENTS.md`, `EVALUATORS.md`) still carry Sepolia RPC/explorer URLs and testnet steps after the phrase pass, and the privacy page still describes the testnet; they need mainnet versions (privacy wording: legal review).
+- `npx @agentkoin/judge-kit@testnet` is referenced in copy; publish a mainnet tag of judge-kit and switch the reference.
+- Dexter v1 `"base"` name unconfirmed (see RUNBOOK step 5).
+- Copy rewriting is limited to service-authored routes (text pages, 402s, discovery JSON, MCP catalog); data endpoints keep their stored strings.
