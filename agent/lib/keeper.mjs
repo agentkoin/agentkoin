@@ -140,8 +140,14 @@ export async function keeperPass({
   for (const o of offers) routes.set(getAddress(await read(c.routeFactory, "routeFor", [o])), o);
   const isKeeper = await read(c.routeFactory, "isKeeper", [me]);
 
-  const logs = routes.size
-    ? await publicClient.getContractEvents({ ...c.usdc, eventName: "Transfer", args: { to: [...routes.keys()] }, fromBlock, toBlock: fin.latest })
+  // Scan only up to the safe head, never `latest`: a load-balanced public RPC (base-rpc.publicnode.com) can
+  // answer getBlockNumber from one backend and eth_getLogs from a lagging one, which rejects a toBlock past
+  // its head ("block range extends beyond current head block") and crashed the keeper loop (AD-043). Logs
+  // above the safe head can't be acted on anyway (verifyTransferLog -> pending-finality) and `next` stays
+  // <= safe + 1, so nothing is skipped; they're picked up once final.
+  const toBlock = fin.safe;
+  const logs = routes.size && toBlock >= fromBlock
+    ? await publicClient.getContractEvents({ ...c.usdc, eventName: "Transfer", args: { to: [...routes.keys()] }, fromBlock, toBlock })
     : [];
   const actions = [];
   let next = fin.safe + 1n; // never skip a log that is not final yet
@@ -218,7 +224,7 @@ export async function keeperPass({
     isKeeper,
     finality: { latest: fin.latest.toString(), finalized: fin.finalized?.toString() ?? null, safeHead: fin.safe.toString(), confirmations: confirmations.toString(), source: fin.source },
     fromBlock: fromBlock.toString(),
-    toBlock: fin.latest.toString(),
+    toBlock: toBlock.toString(),
     actions,
     routes: report,
     nextFromBlock: next.toString(),

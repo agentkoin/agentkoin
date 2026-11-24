@@ -64,8 +64,13 @@ const confirmations = BigInt(opt("--confirmations", DEFAULT_CONFIRMATIONS));
 const intervalMs = Number(opt("--interval-ms", 2000));
 const ser = (x) => JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString() : v));
 
+// Transient RPC errors (head skew between load-balanced backends, rate limits, timeouts) must not crash the
+// loop: log, keep fromBlock unchanged, sleep and retry. --once still fails loudly.
+const TRANSIENT = /block range extends beyond current head|header not found|unknown block|rate limit|429|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed|HTTP request failed|RPC Request failed/i;
 do {
-  const out = await keeperPass({
+  let out;
+  try {
+    out = await keeperPass({
     c,
     offers,
     signer,
@@ -75,7 +80,14 @@ do {
     startSweep: flag("--start-sweep"),
     sweep: flag("--sweep"),
     refund: flag("--refund"),
-  });
+    });
+  } catch (e) {
+    const msg = `${e?.shortMessage ?? ""} ${e?.details ?? ""} ${e?.message ?? e}`;
+    if (flag("--once") || !TRANSIENT.test(msg)) throw e;
+    console.error(JSON.stringify({ keeper: keeperAddress, transientError: (e?.details || e?.shortMessage || String(e?.message ?? e)).slice(0, 300), fromBlock: fromBlock.toString(), retryInMs: intervalMs, at: new Date().toISOString() }));
+    await new Promise((r) => setTimeout(r, intervalMs));
+    continue;
+  }
   console.log(ser(out));
   fromBlock = BigInt(out.nextFromBlock);
   if (stateFile) writeFileSync(stateFile + ".tmp", JSON.stringify({ nextFromBlock: String(out.nextFromBlock), at: new Date().toISOString() }) + "\n"), renameSync(stateFile + ".tmp", stateFile);
