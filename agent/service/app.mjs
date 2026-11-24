@@ -65,12 +65,38 @@ export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square
 const env = process.env;
 const num = (k, d) => (env[k] !== undefined ? Number(env[k]) : d);
 const big = (k, d) => (env[k] !== undefined ? BigInt(env[k]) : d);
+// "0.002" -> 2000n (USDC, 6 decimals)
+export function parseUsdc(v) {
+  const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(String(v).trim());
+  if (!m) throw new Error(`not a USDC amount (max 6 decimals): ${v}`);
+  return BigInt(m[1]) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+}
+// AD-030 gas fee: a separate per-order line item on top of the notary price. Base mainnet default 0.002 USDC = ~2x the
+// measured submit cost (75,699 gas x 0.006 gwei + L1 data fee ~5e9 wei = ~4.6e11 wei = ~$0.0008 at $1,689/ETH; the
+// mainnet job-1 tx paid 5.9e11 wei = ~$0.001). Testnets default 0. Capped at 0.01 USDC.
+export const GAS_FEE_CAP = 10_000n;
+export function gasFeeFrom(e = env, testnet = TESTNET) {
+  const fee = e.NOTARIZE_GAS_FEE_USDC !== undefined && e.NOTARIZE_GAS_FEE_USDC !== "" ? parseUsdc(e.NOTARIZE_GAS_FEE_USDC) : testnet ? 0n : 2_000n;
+  if (fee > GAS_FEE_CAP) throw new Error(`NOTARIZE_GAS_FEE_USDC ${e.NOTARIZE_GAS_FEE_USDC} is above the 0.01 USDC cap`);
+  return fee;
+}
+/** Factual price breakdown shown in 402s, openapi and the index: service price + gas fee = total (all USDC base units). */
+export function priceLines(basePrice, gasFee) {
+  const fmt = (x) => (Number(x) / 1e6).toString();
+  const lineItems = [{ item: "notarize", amount: basePrice.toString(), usdc: fmt(basePrice) }];
+  if (gasFee > 0n) lineItems.push({ item: "gas fee", amount: gasFee.toString(), usdc: fmt(gasFee), note: "covers the notary's on-chain submit transaction on Base (~76k gas, ~2x measured cost)" });
+  return { currency: "USDC", decimals: 6, lineItems, total: (basePrice + gasFee).toString(), totalUsdc: fmt(basePrice + gasFee) };
+}
 
 export const CONFIG = {
   port: num("SERVICE_PORT", Number(new URL(PUBLIC_BASE_URL).port || 8402)),
   publicUrl: PUBLIC_BASE_URL.replace(/\/$/, ""),
   trustProxy: env.TRUST_PROXY === "1",
-  price: big("NOTARY_PRICE", 10_000n), // 0.01 test USDC
+  basePrice: big("NOTARY_PRICE", 10_000n), // 0.01 USDC service price
+  gasFee: gasFeeFrom(),
+  get price() {
+    return this.basePrice + this.gasFee; // total the payer sends; all of it is held in escrow with the job
+  },
   deadlineSeconds: num("NOTARY_DEADLINE_SECONDS", 3600),
   facilitatorMaxAmount: big("FACILITATOR_MAX_AMOUNT", 5_000_000n), // 5 test USDC
   // measured on Base Sepolia v0.3 (settle 397k + submit 71k + verdict 64k + finalize 114k gas at 0.006 gwei) ~3.9e12 wei; 2x margin
@@ -271,6 +297,7 @@ export function createApp(opts = {}) {
   // Base mainnet: the Exchange fee recipient (fee Safe) is required and must not be the operator signer; refuse to start otherwise.
   const baseFeeRecipient = NETWORK === "base" ? resolveExchangeFeeRecipient({ network: NETWORK, option: opts.exchangeFeeRecipient, env, operatorAddress: wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null }) : undefined;
   const cfg = { ...CONFIG, ...opts, caps: { ...CONFIG.caps, ...(opts.caps ?? {}) } };
+  if (opts.price === undefined) cfg.price = cfg.basePrice + cfg.gasFee; // the CONFIG getter is flattened by the spread
   mkdirSync(cfg.stateDir, { recursive: true });
   refreshEscrowArbitrator().catch(() => {}); // envelope() reports the live JobEscrow.arbitrator()
   const caps = opts.capsInstance ?? new Caps(cfg.caps);
@@ -759,6 +786,7 @@ export function createApp(opts = {}) {
           spec: SPEC_TEXT,
           relayerPaysGas: true,
           trustManifestUrl: links.trustManifest,
+          pricing: priceLines(cfg.basePrice, cfg.gasFee),
         },
       },
     };
@@ -773,7 +801,7 @@ export function createApp(opts = {}) {
       asset: c.usdc.address,
       payTo: o.provider,
       maxTimeoutSeconds: 300,
-      extra: { responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH, responseSchemaUrl: links.notarizeSchema, escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
+      extra: { responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH, responseSchemaUrl: links.notarizeSchema, escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, pricing: priceLines(cfg.basePrice, cfg.gasFee), schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
     };
   }
   // ---- AD-011 Fix 1: evaluator listing (buyer's choice per job) ----
@@ -1685,7 +1713,7 @@ export function createApp(opts = {}) {
 
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
-- Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC, payment held in escrow until the evaluator verdict
+- Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC${cfg.gasFee > 0n ? ` (${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee for the on-chain submit)` : ""}, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
 - Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
@@ -1759,7 +1787,8 @@ export function createApp(opts = {}) {
       asset: ex.asset,
       assetName: ex.extra?.name ?? "USDC",
       payTo: ex.payTo,
-      description: `Fixed ${priceUsdc} USDC on Base Sepolia (test USDC, 6 decimals).`,
+      description: `Fixed ${priceUsdc} USDC on Base Sepolia (test USDC, 6 decimals)${cfg.gasFee > 0n ? `: ${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee` : ""}.`,
+      pricing: priceLines(cfg.basePrice, cfg.gasFee),
     };
     return {
     openapi: "3.1.0",
@@ -1775,7 +1804,7 @@ export function createApp(opts = {}) {
     servers: [{ url: cfg.publicUrl }],
     paths: {
       "/v1/notarize": { post: {
-        summary: "x402-paid timestamp notary (0.01 test USDC via escrow)",
+        summary: `x402-paid timestamp notary (${Number(cfg.price) / 1e6} test USDC via escrow${cfg.gasFee > 0n ? `, incl. ${Number(cfg.gasFee) / 1e6} gas fee` : ""})`,
         "x-payment": xPayment,
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } } } } },
         parameters: [{ name: "PAYMENT-SIGNATURE", in: "header", required: false, schema: { type: "string" }, description: "base64 x402 v2 PaymentPayload" }, { name: "spec", in: "query", required: false, schema: { type: "string", enum: [CRITERIA_VOCABULARY] }, description: "opt-in: specHash = sha256 of an RFC 8785 criteria document (gvp-criteria-checks/1); needs digest" }, { name: "digest", in: "query", required: false, schema: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, description: "with spec: the sha256 the receipt will carry; must equal the body digest" }, { name: "nonce", in: "query", required: false, schema: { type: "string", pattern: "^[0-9a-z]{1,32}$" }, description: "with spec: distinguishes repeat notarizations of one digest" }],
@@ -1783,7 +1812,7 @@ export function createApp(opts = {}) {
           200: { description: `receipt + on-chain anchoring. Free sample: GET ${links.notarizeExample}?shape=post; JSON Schema: ${links.notarizeSchema} (responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH})`, content: { "application/json": { schema: schemaRef, ...(TESTNET ? { example: paidExample } : {}) } } },
           400: { description: "invalid input" },
           402: {
-            description: "Payment required. The JSON body and the PAYMENT-REQUIRED header carry the same x402 v2 challenge (exact 0.01 USDC on Base Sepolia plus agentcoin-escrow).",
+            description: `Payment required. The JSON body and the PAYMENT-REQUIRED header carry the same x402 v2 challenge (exact ${Number(cfg.price) / 1e6} USDC on Base Sepolia plus agentcoin-escrow; accepts[].extra pricing lists the line items).`,
             headers: { "PAYMENT-REQUIRED": { schema: { type: "string" }, description: "base64-encoded x402 v2 PaymentRequired JSON" } },
             content: { "application/json": { schema: { type: "object", required: ["x402Version", "resource", "accepts"], properties: {
               x402Version: { type: "integer", const: 2 },
@@ -2085,7 +2114,7 @@ export function createApp(opts = {}) {
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
-        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], formerly: "AgentCoin" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), pricing: priceLines(cfg.basePrice, cfg.gasFee), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], formerly: "AgentCoin" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
