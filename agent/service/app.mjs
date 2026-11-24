@@ -76,6 +76,10 @@ export const CONFIG = {
   // measured on Base Sepolia v0.3 (settle 397k + submit 71k + verdict 64k + finalize 114k gas at 0.006 gwei) ~3.9e12 wei; 2x margin
   estLifecycleWei: big("EST_LIFECYCLE_WEI", 8_000_000_000_000n),
   estSettleWei: big("EST_SETTLE_WEI", 5_000_000_000_000n),
+  // AD-030: the notary refuses new paid calls while the provider wallet cannot pay the submit gas (job 1 on Base
+  // mainnet was paid, then submit failed because the provider held 0 ETH). Base submit ~75k gas.
+  providerMinGasWei: big("PROVIDER_MIN_GAS_WEI", 3_000_000_000_000n),
+  sweepMs: num("SWEEP_MS", 60_000),
   caps: {
     perIpPerDay: num("CAP_PER_IP_PER_DAY", 10),
     perAddressPerDay: num("CAP_PER_ADDRESS_PER_DAY", 5),
@@ -1437,6 +1441,85 @@ export function createApp(opts = {}) {
     return { receipt, receiptSignature: sig, deliverableHash, jobId: s.jobId.toString(), settleTx: s.transaction, submitTx: sub.hash, verify: crit ? VERIFY_TEXT_CRITERIA : VERIFY_TEXT, status: links.notarize + "/" + key, ...proofLinks(s.jobId.toString()), ...(crit ? { criteria: criteriaRefs(crit) } : {}) };
   }
 
+  // ---- AD-030: provider gas preflight + expired-job sweeper ----
+  let provGas = { at: 0, ok: true, wei: null };
+  async function providerGas(maxAgeMs = 30_000) {
+    if (Date.now() - provGas.at < maxAgeMs) return provGas;
+    const wei = await publicClient.getBalance({ address: wallets().provider.account.address }).catch(() => null);
+    provGas = { at: Date.now(), wei, ok: wei == null ? provGas.ok : wei >= cfg.providerMinGasWei };
+    if (!provGas.ok) console.log(JSON.stringify({ t: new Date().toISOString(), evt: "provider-gas-low", provider: wallets().provider.account.address, wei: String(wei), min: String(cfg.providerMinGasWei) }));
+    return provGas;
+  }
+  // Scans the escrow for Funded jobs whose provider is this notary. Before the deadline a failed submit is retried
+  // (when the provider can pay gas); at or after the deadline the relayer calls claimRefund (anyone may; the USDC
+  // always goes back to the client by contract rule). The cursor skips the leading run of terminal jobs.
+  let sweepAt = 0;
+  let sweepFrom = 1n;
+  const sweepLog = (ev) => console.log(JSON.stringify({ t: new Date().toISOString(), ...ev }));
+  async function sweepJobs(now) {
+    if (Date.now() - sweepAt < cfg.sweepMs) return;
+    sweepAt = Date.now();
+    const c = contracts();
+    const me = getAddress(wallets().provider.account.address);
+    const count = BigInt(await read(c.escrow, "jobCount"));
+    let firstOpen = null;
+    for (let id = sweepFrom; id <= count; id++) {
+      const onchain = await read(c.escrow, "getJob", [id]).catch(() => null);
+      if (!onchain) {
+        firstOpen ??= id;
+        break;
+      }
+      const st = STATES[onchain.state];
+      if (!["Settled", "Expired", "Cancelled"].includes(st)) firstOpen ??= id;
+      if (st !== "Funded" || getAddress(onchain.provider) !== me) continue;
+      const key = jobKey(c.escrow.address, id);
+      const local = jobs.get(key);
+      if (now < Number(onchain.deadline)) {
+        // retry a failed submit while there is time and the provider can pay gas
+        if (!local || local.status !== "failed" || !local.deliverableHash || local.submitTxInFlight) continue;
+        if (now >= Number(onchain.deadline) - 60 || !(await providerGas()).ok) continue;
+        try {
+          const sub = await serial("provider", () =>
+            txWrite(wallets().provider, c.escrow, "submit", [id, local.deliverableHash], {
+              label: `retry submit job ${id}`,
+              deadline: Number(onchain.deadline),
+              isDone: async () => {
+                const j = await read(c.escrow, "getJob", [id]);
+                const s2 = STATES[j.state];
+                return { done: s2 !== "Funded", state: s2, ours: s2 !== "Funded" && j.deliverableHash === local.deliverableHash };
+              },
+            }),
+          );
+          if (sub.skipped && !sub.ours) continue;
+          caps.spend(sub.costWei, reservations.get(key));
+          stats.inc("jobsSubmitted");
+          jobs.put(key, { status: "submitted", submitTx: sub.hash, error: null });
+          sweepLog({ evt: "submit-retried", jobId: String(id), submitTx: sub.hash });
+        } catch (e) {
+          if (e?.hash) jobs.put(key, { submitTxInFlight: e.hash });
+          sweepLog({ evt: "submit-retry-failed", jobId: String(id), error: String(e.shortMessage ?? e.message).slice(0, 200) });
+        }
+        continue;
+      }
+      if (!caps.canSpendBackground(cfg.estSettleWei)) {
+        lastTickError = "background gas budget exhausted; expired-job refund deferred";
+        continue;
+      }
+      try {
+        const r = await serial("relayer", () => send(wallets().relayer, c.escrow, "claimRefund", [id]));
+        caps.spend(r.costWei, reservations.get(key));
+        caps.finish(reservations.get(key));
+        reservations.delete(key);
+        if (local) jobs.put(key, { status: "settled", terminal: "Expired", refundTx: r.hash, submitTxInFlight: null });
+        stats.inc("jobsRefunded");
+        sweepLog({ evt: "auto-refund", jobId: String(id), client: onchain.client, amount: String(onchain.amount), refundTx: r.hash });
+      } catch (e) {
+        sweepLog({ evt: "auto-refund-failed", jobId: String(id), error: String(e.shortMessage ?? e.message).slice(0, 200) });
+      }
+    }
+    sweepFrom = firstOpen ?? count + 1n;
+  }
+
   // ---- background evaluator + finalizer ----
   let loopBusy = false;
   let lastTickError = null;
@@ -1559,6 +1642,7 @@ export function createApp(opts = {}) {
           jobs.put(id, { status: "settled", terminal: st });
         }
       }
+      await sweepJobs(now);
     } catch (e) {
       // RPC hiccup or a failed write: recorded, retried next tick
       lastTickError = String(e.shortMessage ?? e.message).slice(0, 300);
@@ -2196,6 +2280,11 @@ export function createApp(opts = {}) {
           }
           const input = parseNotarizeInput(body);
           if (input.error) return json(res, 400, { error: input.error });
+          // AD-030: never take a payment the notary cannot deliver (provider wallet must be able to pay the submit gas)
+          if (!(await providerGas(0)).ok) {
+            stats.inc("providerGasRefusals");
+            return json(res, 503, { error: "notary temporarily unavailable: the provider wallet cannot pay gas to submit; no payment was taken", code: "PROVIDER_GAS_LOW", retryAfterSeconds: 300 }, { "Retry-After": "300" });
+          }
           let pp;
           try {
             pp = unb64(String(hdr));
