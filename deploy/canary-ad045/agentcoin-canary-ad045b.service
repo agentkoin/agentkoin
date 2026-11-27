@@ -1,0 +1,9 @@
+[Unit]
+Description=AgentKoin AD-045b babyblueviper1 second canary attempt (Base Sepolia testnet only)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/root/agentcoin-ad045b/agentcoin-canary-ad045b.sh live
+TimeoutStartSec=900

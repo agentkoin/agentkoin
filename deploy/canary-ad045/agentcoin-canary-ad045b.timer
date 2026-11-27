@@ -1,0 +1,10 @@
+[Unit]
+Description=AD-045b babyblueviper1 canary 2: check isActive every 10 min until 2026-11-30 23:59 UTC (self-disables)
+
+[Timer]
+OnCalendar=*:0/10
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
