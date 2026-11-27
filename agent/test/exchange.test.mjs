@@ -47,7 +47,7 @@ async function signedCreate(ex, who, l, nowMs) {
   const signature = await who.signTypedData({ ...td, message: { ...td.message, expiresAt: BigInt(expiresAt) } });
   return ex.createListing({ listing: l, seller: who.address, expiresAt, signature }, { ip: "1.1.1.1" });
 }
-const fundedJob = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.provider ?? o.seller, evaluator: o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
+const fundedJob = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.provider ?? o.seller, evaluator: o.evaluator_address ?? o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
 
 test("criteria: default document is machine-checkable; checkDeliverable binds hash, jobId and output schema", () => {
   const c = buildCriteria({ listingId: "lst_0", skill: { skill_id: "s", deliverable_schema: { type: "object", required: ["x"] } }, seller: sellerA.address, escrow: ESCROW });
@@ -123,11 +123,11 @@ test("search: q, skill, maxPrice, evaluator, protocol, badge filters; default or
 test("hire: evaluator selection, unsigned approve + createAndFundFor, x402 accepts; funding check; deliverable gate; evaluate", async () => {
   const { ex, jobs, now } = mk();
   const { listing: l } = await signedCreate(ex, sellerA, listing(), now());
-  await assert.rejects(ex.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { nope: 1 } }), /input_schema/);
-  await assert.rejects(ex.hire({ listing_id: l.listing_id, buyer: buyer1.address, evaluator: EV2.address, input: { text: "hi" } }), /available exposure/); // EV2 exposure 100 < 20000
-  await assert.rejects(ex.hire({ listing_id: l.listing_id, buyer: sellerA.address }), /provider/);
-  const o = await ex.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" } });
-  assert.equal(o.evaluator, REF.address);
+  await assert.rejects(ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { nope: 1 } }), /input_schema/);
+  await assert.rejects(ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, evaluator: EV2.address, input: { text: "hi" } }), /available exposure/); // EV2 exposure 100 < 20000
+  await assert.rejects(ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: sellerA.address }), /provider/);
+  const o = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" } });
+  assert.equal(o.evaluator.address, REF.address);
   assert.equal(o.status, "awaiting-funding");
   assert.equal(o.fees.protocolFeeBps, 0);
   assert.equal(o.fees.judging.freeThrough, "2026-12-31");
@@ -139,7 +139,7 @@ test("hire: evaluator selection, unsigned approve + createAndFundFor, x402 accep
   assert.equal(cf.args[5], o.spec_hash);
   assert.equal(o.payment.x402.accepts[0].amount, "20000");
   // funding: mismatched job rejected, matching job accepted
-  jobs.set("41", fundedJob({ ...o, evaluator: EV2.address }));
+  jobs.set("41", fundedJob({ ...o, evaluator_address: EV2.address }));
   await assert.rejects(ex.recordFunding(o.order_id, { jobId: "41" }), /evaluator/);
   jobs.set("42", fundedJob(o));
   const f = await ex.recordFunding(o.order_id, { jobId: "42", paymentTx: "0x" + "ab".repeat(32) });
@@ -162,7 +162,7 @@ test("hire: evaluator selection, unsigned approve + createAndFundFor, x402 accep
   assert.deepEqual(ex.localBytes(h.deliverableUrls[0]), bytes);
   assert.equal(sha256Hex(ex.localBytes(h.criteriaUrls[0])), o.spec_hash);
   // second order cannot reuse job 42
-  const o2 = await ex.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "x" } });
+  const o2 = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "x" } });
   await assert.rejects(ex.recordFunding(o2.order_id, { jobId: "42" }), /another order/);
 });
 
@@ -172,7 +172,7 @@ test("track record: score only after 3 outside jobs, AgentKoin/self jobs exclude
   const { listing: l } = await signedCreate(ex, sellerA, listing(), now());
   let n = 100;
   const settle = async (b, outcome = "Complete") => {
-    const o = await ex.hire({ listing_id: l.listing_id, buyer: b.address, input: { text: "t" } });
+    const o = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: b.address, input: { text: "t" } });
     const id = String(n++);
     jobs.set(id, fundedJob(o));
     await ex.recordFunding(o.order_id, { jobId: id });
@@ -220,7 +220,7 @@ test("status: seller-signed pause/remove; opt-out removes; seeds cannot be edite
   const sig = await sellerA.signTypedData({ ...td, message: { ...td.message, expiresAt: BigInt(exp) } });
   assert.equal((await ex.setStatus(l.listing_id, { status: "paused", expiresAt: exp, signature: sig })).status, "paused");
   assert.equal(ex.search({}).total, 0);
-  await assert.rejects(ex.hire({ listing_id: l.listing_id, buyer: buyer1.address }), /paused/);
+  await assert.rejects(ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address }), /paused/);
   assert.equal(ex.optOut("seller.example"), 1);
   assert.equal(ex._row(l.listing_id).status, "removed");
   for (const s of seedListings("https://ex.test")) await ex.createListing({ listing: s, seller: internal.address }, { skipAuth: true });
@@ -254,6 +254,7 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     activeEvaluators: async () => [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true }],
     exchangeChain: { readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async () => "0x000000000000000000000000000000000000dEaD", verifyFeeTransfer: async (h) => h === "0x" + "fe".repeat(32) },
     exchangeProbe: async () => ({ status: 200, latencyMs: 1 }),
+    exchangeFirstJobFree: false,
   });
   // the app's reference evaluator is its own evaluator key; make the injected list match it
   const refAddr = app.exchange.o.referenceEvaluator;
@@ -295,14 +296,14 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     const crit = await fetch(base + `/exchange/v1/criteria/${one.skills[0].criteria_hash.slice(2)}`);
     assert.equal(sha256Hex(Buffer.from(await crit.arrayBuffer())), one.skills[0].criteria_hash);
     // x402: unpaid hire is a 402 with PAYMENT-REQUIRED
-    const h402 = await post(`/exchange/v1/listings/${id}/hire?skill=notarize`, { input: { digest: "0x" + "22".repeat(32) } });
+    const h402 = await post(`/exchange/v1/listings/${id}/hire?skill=notarize&mode=escrow`, { input: { digest: "0x" + "22".repeat(32) } });
     assert.equal(h402.status, 402);
     const prh = JSON.parse(Buffer.from(h402.headers.get("payment-required"), "base64").toString());
     assert.equal(prh.accepts[0].scheme, "exact");
     assert.equal(prh.accepts[0].amount, "10000");
     // HTTP hire returns unsigned txs
     const b = buyer1.address;
-    const ord = await (await post("/exchange/v1/orders", { listing_id: id, skill_id: "notarize", buyer: b, input: { digest: "0x" + "22".repeat(32) } })).json();
+    const ord = await (await post("/exchange/v1/orders", { listing_id: id, skill_id: "notarize", mode: "escrow", buyer: b, input: { digest: "0x" + "22".repeat(32) } })).json();
     // approve + createAndFundFor + Exchange buyer fee transfer (0.8%, min 0.05 USDC) to the fee recipient
     assert.equal(ord.payment.transactions.length, 3);
     assert.deepEqual([ord.quote.price, ord.quote.fee, ord.quote.total], ["10000", "50000", "60000"]);
@@ -326,7 +327,7 @@ test("HTTP: /exchange page, well-known, llms/openapi/A2A card/server.json/x402 d
     assert.equal((await call("find_service", { exchange: true, q: "translate" })).structuredContent.results[0].seller, sellerA.address);
     // chain-writing tools assert the RPC chain id first (no RPC here): call their handlers directly
     const tool = (n) => app.tools.find((t) => t.name === n);
-    const po = await tool("place_order").handler({ listingId: id, skillId: "notarize", buyer: b, input: { digest: "0x" + "33".repeat(32) } });
+    const po = await tool("place_order").handler({ listingId: id, skillId: "notarize", mode: "escrow", buyer: b, input: { digest: "0x" + "33".repeat(32) } });
     assert.equal(po.payment.transactions[1].to, po.escrow);
     assert.equal(po.channel ?? "mcp", "mcp");
     const cl = await tool("create_listing").handler({ listing: listing({ title: "Via MCP" }), seller: sellerB.address });

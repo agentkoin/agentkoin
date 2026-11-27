@@ -69,6 +69,7 @@ export class OrderIntents {
     const ex = this.ex;
     const r = ex._row(h.listing_id);
     const skill = ex._skill(r, h.skill_id);
+    ex.resolveMode?.({ mode: h.mode, escrow: h.escrow }); // 400 MODE_REQUIRED / MODE_UNSUPPORTED before any nonce is reserved
     if (!h.buyer || !isAddress(h.buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that funds the escrow) required");
     const buyer = getAddress(h.buyer);
     const base = { buyer, listingId: r.id, skillId: skill.skill_id, input: h.input ?? null, evaluator: h.evaluator ?? null };

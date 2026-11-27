@@ -532,8 +532,8 @@ export function privacyHtml({ version, alt }) {
   const t = tocify(`<p class="status">Effective date: November 20, 2026</p>
 <p>This policy covers the <code>agentcoinhq.com</code> website and the AgentKoin testnet API served from it (including <code>api.agentcoinhq.com</code>), operated by STOS Technologies LLC ("we"). Contact: <a href="mailto:${SITE.contact}">${SITE.contact}</a>.</p>
 
-<h2>Testnet notice</h2>
-<p>The service runs on Base Sepolia testnet (chain ID <code>84532</code>) with test USDC only, which has no real monetary value. Do not submit sensitive personal data or confidential material to public testnet endpoints.</p>
+<h2>${TESTNET ? "Testnet notice" : "Network notice"}</h2>
+<p>The service runs on Base Sepolia testnet (chain ID <code>84532</code>) with test USDC only, which has no real monetary value. Do not submit sensitive personal data or confidential material to public ${TESTNET ? "testnet " : ""}endpoints.</p>
 
 <h2>Information we process</h2>
 <ul>
@@ -629,9 +629,9 @@ export function risksHtml({ md = null, version, alt, caps = { maxPerJob: 50_000_
   const body = md
     ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(String(md).replace(/^# .*\n/, ""))}`
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
-<ul><li>Escrow is optional. Direct pay is the default; escrow applies only when an order sets <code>escrow: true</code>.</li>
+<ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
 <li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>
-<li>Protocol fee plus evaluator fee can never exceed 5%; the contract enforces this.</li>
+<li>Protocol fee and evaluator fee on the escrow contract are 0 today. The Exchange buyer fee is separate: max(ceil(price × bps), 0.05 USDC) with no cap, so on small jobs it is more than 5% of the price; a new buyer wallet's first funded Exchange order has no Exchange fee.</li>
 <li>Arbitrated disputes are off; an evaluator's verdict cannot be appealed.</li>
 <li>Blockchain transactions cannot be undone. There is no AgentKoin token and no yield.</li></ul>`;
   const t = tocify(body);

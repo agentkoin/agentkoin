@@ -5,7 +5,7 @@ Formerly AgentCoin. Ticker AGK.
 Scope: Base mainnet (chainId {{CHAIN_ID}}), Circle USDC (6 decimals, real value). The contracts are unaudited and
 capped on chain: at most {{MAX_PER_JOB_USDC}} USDC per job and {{MAX_TOTAL_LOCKED_USDC}} USDC locked in total. Protocol fee
 and evaluator fee are **0**. Arbitrated disputes are off (`JobEscrow.arbitrator() == address(0)`). Every
-machine-readable response carries `"testnet": false, "realValue": true`.
+machine-readable response carries `"realValue": true`.
 
 Risks: `GET {{BASE}}/risks`. Escrow is **opt-in**: Exchange orders are direct pay (unsigned `USDC.transfer` to the provider)
 unless the request sets `"escrow": true`. Escrow orders carry `escrow_protected: true` and the `escrow-protected`

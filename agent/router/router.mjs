@@ -18,6 +18,15 @@ import { normalizeMatch, matchesService, loadOptOutMatches } from "./optout.mjs"
 
 export const ROUTER_VERSION = "agentcoin-router/0.1";
 export const CHAIN_ID = 84532;
+// Base mainnet: the index was built from Base Sepolia sources; entries that are test-network-only (payment networks only
+// eip155:84532, an erc8004-base-sepolia source, or a testnet host/name) are not served there, since relabelling them would misstate their network.
+export function testnetOnlyRow(r) {
+  if (!r) return false;
+  const nets = String(r.networks ?? "").split(",");
+  const src = typeof r.source === "string" ? r.source : JSON.stringify(r.source ?? "");
+  return (nets.includes("eip155:84532") && !nets.includes("eip155:8453")) || /testnet/i.test(String(r.host ?? "")) || /testnet|sepolia/i.test(String(r.name ?? "")) || /sepolia|84532/i.test(src);
+}
+export const TESTNET_ONLY_SQL = `((instr(',' || coalesce(s.networks, '') || ',', ',eip155:84532,') > 0 AND instr(',' || coalesce(s.networks, '') || ',', ',eip155:8453,') = 0) OR lower(coalesce(s.host, '')) LIKE '%testnet%' OR lower(coalesce(s.name, '')) LIKE '%testnet%' OR lower(coalesce(s.name, '')) LIKE '%sepolia%' OR lower(coalesce(s.source, '')) LIKE '%sepolia%' OR lower(coalesce(s.source, '')) LIKE '%84532%')`;
 export const NETWORK_ID = X402_NETWORK;
 // Known USDC contracts (6 decimals); budgets and maxPrice are compared only against these assets.
 export const USDC_ASSETS = new Set(
@@ -281,6 +290,7 @@ export class Router {
     if (claimed != null) where.push("s.claimed = ?"), args.push(claimed === true || claimed === "true" || claimed === "1" ? 1 : 0);
     if (network) where.push("(',' || s.networks || ',') LIKE ?"), args.push(`%,${network},%`);
     if (minScore != null) where.push("sc.delivered_after_pay_rate >= ?"), args.push(Number(minScore));
+    if (!TESTNET) where.push(`NOT ${TESTNET_ONLY_SQL}`);
     const fq = q ? ftsQuery(q) : null;
     let rows, total;
     if (fq) {
@@ -307,7 +317,7 @@ export class Router {
   /** GET /v1/services/{id} */
   get(id, { skillsOffset = 0, skillsLimit = 100 } = {}) {
     const r = this._row(id);
-    if (!r) throw new RouterError(404, "unknown service id (or delisted by opt-out)");
+    if (!r || (!TESTNET && testnetOnlyRow(r))) throw new RouterError(404, "unknown service id (or delisted by opt-out)");
     const so = Math.max(0, Number(skillsOffset) | 0), sl = Math.max(1, Math.min(200, Number(skillsLimit) || 100));
     const skills = r.skills.slice(so, so + sl).map((s) => ({ ...s, priceUnit: s.price != null ? (isUsdc(s.asset) ? "USDC base units (6 decimals)" : "asset base units") : null, request: this.requestFor(r, s) }));
     const probes = this.db.prepare("SELECT ts, kind, status, latency_ms, evidence_hash FROM probes WHERE service_id = ? ORDER BY ts DESC LIMIT 5").all(id);
@@ -370,7 +380,7 @@ export class Router {
     if (c.network) where.push("(',' || f.network || ',') LIKE ?"), args.push(`%,${c.network},%`);
     const rows = this.db.prepare(`SELECT f.service_id, f.skill_idx, f.price, bm25(skills_fts) r FROM skills_fts f WHERE skills_fts MATCH ? ${where.length ? "AND " + where.join(" AND ") : ""} ORDER BY r LIMIT 400`).all(...args);
     const best = new Map();
-    for (const x of rows) if (!best.has(x.service_id)) best.set(x.service_id, x);
+    for (const x of rows) if (!best.has(x.service_id) && (TESTNET || !testnetOnlyRow(this.q.getSvc.get(x.service_id)))) best.set(x.service_id, x);
     const seed = sha256hex(task + Math.floor(this.now() / 3600000));
     const top = rows.length ? rows[0].r : -1;
     let cands = [...best.values()].map((x) => {
@@ -745,12 +755,14 @@ export class Router {
   dump({ cursor = null, limit = 500 } = {}) {
     limit = Math.max(1, Math.min(1000, Number(limit) || 500));
     const after = cursor ? String(cursor) : "";
-    const rows = this.db.prepare("SELECT * FROM services WHERE id > ? ORDER BY id LIMIT ?").all(after, limit);
+    const hide = TESTNET ? "" : ` AND NOT ${TESTNET_ONLY_SQL}`;
+    const rows = this.db.prepare(`SELECT * FROM services s WHERE id > ?${hide} ORDER BY id LIMIT ?`).all(after, limit);
     const st = this.stats();
+    if (!TESTNET) st.services = this.db.prepare(`SELECT COUNT(*) n FROM services s WHERE 1${hide}`).get().n;
     return {
       v: "agentcoin-index/0.1", generatedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET, total: st.services, count: rows.length,
       nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
-      listingPolicy: { unclaimed: "mirrors only metadata the operator publishes (A2A card, x402 catalog entry, MCP registry entry, ERC-8004 registration); unverified unless evidence is attached", optOut: { method: "POST", url: `${this.publicUrl}/v1/optout`, body: { match: "<host | URL | service id | erc8004:84532:<agentId> | payTo address>" }, effect: "matching listings are removed immediately and excluded from future imports" }, untrustedFields: UNTRUSTED_FIELDS },
+      listingPolicy: { unclaimed: "mirrors only metadata the operator publishes (A2A card, x402 catalog entry, MCP registry entry, ERC-8004 registration); unverified unless evidence is attached", optOut: { method: "POST", url: `${this.publicUrl}/v1/optout`, body: { match: `<host | URL | service id | erc8004:${TESTNET ? "84532" : "<chainId>"}:<agentId> | payTo address>` }, effect: "matching listings are removed immediately and excluded from future imports" }, untrustedFields: UNTRUSTED_FIELDS },
       sources: st.seed?.inputs ?? null,
       services: rows.map((r) => ({ ...this._compact(r), operatorId: r.operator_id, payTo: r.pay_to, erc8004AgentId: r.erc8004_agent_id, source: P(r.source), metadataHash: r.metadata_hash, lastChecked: iso(r.last_checked) })),
     };

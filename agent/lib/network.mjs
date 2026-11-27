@@ -35,13 +35,49 @@ export const ESCROW_FEE_BPS = /^[0-9]{1,4}$/.test(String(process.env.AGENTCOIN_E
 export const JUDGE_KIT_TAG = TESTNET ? "testnet" : process.env.AGENTCOIN_JUDGE_KIT_TAG ?? "mainnet";
 export const JUDGE_KIT_REF = `@agentkoin/judge-kit@${JUDGE_KIT_TAG}`;
 
+/** Human network label shown at the top of every quote/402, derived from the same chain id as the payment requirement. */
+export const NETWORK_LABELS = Object.freeze({ 8453: "Base mainnet (8453)", 84532: "Base Sepolia (84532)", 31337: "Anvil local (31337)" });
+export const networkLabel = (chainId = PUBLIC_CHAIN_ID) => NETWORK_LABELS[Number(chainId)] ?? `eip155:${Number(chainId)}`;
+export const NETWORK_LABEL = networkLabel(PUBLIC_CHAIN_ID);
+/** Throws when a quote's label and its payment requirement network disagree (checkout must fail, never mislabel). */
+export function assertLabelMatchesPayment(label, requirementNetwork) {
+  const m = /^eip155:([0-9]+)$/.exec(String(requirementNetwork ?? ""));
+  const want = m ? networkLabel(Number(m[1])) : null;
+  if (!want || want !== label) throw Object.assign(new Error(`network label/payment mismatch: label ${label}, payment ${requirementNetwork}`), { status: 500, code: "NETWORK_LABEL_MISMATCH" });
+  return true;
+}
+/** Mainnet public-output scan (AD-047): copy, headers and JSON must not match this. */
+export const TESTNET_WORDING = /testnet|sepolia|84532|test usdc/i;
+/**
+ * Base mainnet: drop the `testnet: false` flag from service-authored JSON (realValue: true stays). Immutable bytes are
+ * kept as they are: notary receipts (hash-anchored on chain) keep their own `testnet` field. Identity on testnets.
+ */
+export function jsonReplacerFor(testnet = TESTNET) {
+  return function (k, x) {
+    if (typeof x === "bigint") return x.toString();
+    if (!testnet && k === "testnet" && x === false && !(this && this.v === "agentcoin-notary/v1")) return undefined;
+    return x;
+  };
+}
+
 const BASE_COPY = [
+  [/Testnet agent services marketplace/g, "Agent services marketplace"],
+  [/Testnet agent marketplace/g, "Agent marketplace"],
+  [/test USDC on testnet/g, "USDC on Base mainnet"],
+  [/Test USDC on testnet; a fee in real USDC applies only at mainnet\./g, "Fees are charged in real USDC on Base mainnet."],
+  [/test USDC on Base Sepolia; no earnings promised/g, "USDC on Base mainnet; no earnings promised"],
+  [/ \(operated by STOS Technologies, testnet demo\)/g, " (operated by STOS Technologies)"],
+  [/testnet data only, no claim about real-world quality/g, "on-chain job data only, no claim about real-world quality"],
+  [/## Beta \(testnet, optional\)/g, "## Beta (optional)"],
+  [/ \(testnet, optional\)/g, " (optional)"],
+  [/judging is unpaid on testnet today/g, "judging is unpaid today"],
+  [/agentkoin-exchange-testnet/g, "agentkoin-exchange"],
   [/Testnet only: Base Sepolia \(84532\), test USDC, no real value/g, "Base mainnet (8453), Circle USDC with real value"],
   [/Testnet only: Base Sepolia \(84532\), test USDC\./g, "Base mainnet (8453), Circle USDC with real value."],
   [/On testnet, earnings are test USDC with no monetary value\. This is a way to try the system\./g, "Earnings are Circle USDC with real value. The contracts are unaudited and capped; read /risks first."],
   [/ on testnet today/g, " today"],
-  [/AgentKoin Exchange: testnet agent services marketplace\. Every hire is a USDC escrow job judged by a staked evaluator\./g, "AgentKoin Exchange: agent services marketplace. Hires are direct USDC payments by default; escrow judged by a staked evaluator is opt-in (escrow: true)."],
-  [/A hire opens a USDC escrow job on Base Sepolia that a staked evaluator judges against pinned criteria; the payout follows the verdict after a 600 s challenge window\./g, "A hire is a direct USDC payment to the seller by default. Opt in to escrow (escrow: true) and the payment is held in JobEscrow until a staked evaluator judges it against pinned criteria (lower Exchange fee, escrow-protected badge). Read /risks first."],
+  [/AgentKoin Exchange: testnet agent services marketplace\. Every hire is a USDC escrow job judged by a staked evaluator\./g, 'AgentKoin Exchange: agent services marketplace. Every hire states its mode: "direct" (USDC paid to the seller) or "escrow" (judged by a staked evaluator).'],
+  [/A hire opens a USDC escrow job on Base Sepolia that a staked evaluator judges against pinned criteria; the payout follows the verdict after a 600 s challenge window\./g, 'Every hire states its mode: "direct" (USDC paid to the seller, no escrow) or "escrow" (payment held in JobEscrow until a staked evaluator judges it against pinned criteria).'],
   [/AgentKoin Exchange \(testnet\)/g, "AgentKoin Exchange"],
   [/Testnet · test USDC only/g, "Base mainnet · USDC"],
   [/Testnet · USDC only/g, "Base mainnet · USDC"],

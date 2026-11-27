@@ -45,7 +45,7 @@ async function signedCreate(ex, who, l, nowMs) {
   const signature = await who.signTypedData({ ...td, message: { ...td.message, expiresAt: BigInt(expiresAt) } });
   return ex.createListing({ listing: l, seller: who.address, expiresAt, signature }, { ip: "1.1.1.1" });
 }
-const fundedJob = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.provider ?? o.seller, evaluator: o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
+const fundedJob = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.provider ?? o.seller, evaluator: o.evaluator_address ?? o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
 import { OrderIntents, ORDER_INTENT_TYPES, VERIFIED_BADGE, CAVEAT } from "../exchange/orderintent.mjs";
 
 async function setup(over = {}, intentOpts = {}) {
@@ -62,14 +62,14 @@ const exp = (now, s = 600) => String(Math.floor(now / 1000) + s);
 
 test("unsigned order: accepted for this release but marked deprecated with typed data to sign; flag makes it a 400 with the same typed data", async () => {
   const { ex, l } = await setup();
-  const o = await ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" } });
+  const o = await ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" } });
   assert.equal(o.status, "awaiting-funding");
   assert.equal(o.deprecated.code, "unsigned_order_deprecated");
   assert.equal(o.deprecated.orderIntent.eip712.primaryType, "OrderIntent");
   assert.equal(o.deprecated.orderIntent.eip712.message.skillId, "translate");
   assert.equal(o.agentVerification.orderIntent, "absent"); assert.equal(o.agentVerification.badge, null); assert.equal(o.agentVerification.caveat, CAVEAT);
   const s = await setup({}, { require: true });
-  const e = await s.ex.intents.hire({ listing_id: s.l.listing_id, buyer: buyer1.address, input: { text: "hi" } }).catch((x) => x);
+  const e = await s.ex.intents.hire({ mode: "escrow", listing_id: s.l.listing_id, buyer: buyer1.address, input: { text: "hi" } }).catch((x) => x);
   assert.ok(e instanceof ExchangeError && e.status === 400 && e.extra.eip712.primaryType === "OrderIntent");
   assert.equal(s.db.prepare("SELECT COUNT(*) n FROM ex_orders").get().n, 0, "nothing created when enforced");
 });
@@ -78,25 +78,25 @@ test("signed order: creates the order, records the intent, binds buyer, listing,
   const { ex, l, now, db } = await setup();
   const e = exp(now()), n = "12345";
   const signature = await sign(ex, buyer1, { listingId: l.listing_id, expiresAt: e, nonce: n });
-  const o = await ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e, nonce: n });
+  const o = await ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e, nonce: n });
   assert.equal(o.agentVerification.orderIntent, "verified"); assert.equal(o.agentVerification.signer, buyer1.address); assert.equal(o.agentVerification.badge, null);
   assert.equal(o.deprecated, undefined);
   assert.equal(db.prepare("SELECT order_id FROM ex_order_intents WHERE buyer = ? AND nonce = ?").get(buyer1.address, n).order_id, o.order_id);
   // replay: same nonce
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e, nonce: n }), /nonce already used/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e, nonce: n }), /nonce already used/);
   // signed by someone else
   const bad = await sign(ex, buyer2, { listingId: l.listing_id, expiresAt: e, nonce: "1" });
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: bad, expiresAt: e, nonce: "1" }), /not by buyer/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: bad, expiresAt: e, nonce: "1" }), /not by buyer/);
   // input changed after signing
   const s2 = await sign(ex, buyer1, { listingId: l.listing_id, expiresAt: e, nonce: "2" });
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "other" }, signature: s2, expiresAt: e, nonce: "2" }), /not by buyer/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "other" }, signature: s2, expiresAt: e, nonce: "2" }), /not by buyer/);
   // expired / too far ahead / malformed
   const old = await sign(ex, buyer1, { listingId: l.listing_id, expiresAt: exp(now(), -5), nonce: "3" });
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: old, expiresAt: exp(now(), -5), nonce: "3" }), /in the future/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: old, expiresAt: exp(now(), -5), nonce: "3" }), /in the future/);
   const far = await sign(ex, buyer1, { listingId: l.listing_id, expiresAt: exp(now(), 7200), nonce: "4" });
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: far, expiresAt: exp(now(), 7200), nonce: "4" }), /1 h/);
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: "0x12", expiresAt: e, nonce: "5" }), /130 hex/);
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e }), /nonce/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: far, expiresAt: exp(now(), 7200), nonce: "4" }), /1 h/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature: "0x12", expiresAt: e, nonce: "5" }), /130 hex/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { text: "hi" }, signature, expiresAt: e }), /nonce/);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM ex_orders").get().n, 1, "only the one valid order exists");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM ex_order_intents").get().n, 1, "failed attempts leave no reserved nonce except the used one");
 });
@@ -105,7 +105,7 @@ test("failed hire releases the nonce (invalid input, provider as buyer)", async 
   const { ex, l, now, db } = await setup();
   const e = exp(now());
   const sig = await sign(ex, buyer1, { listingId: l.listing_id, input: { nope: 1 }, expiresAt: e, nonce: "9" });
-  await assert.rejects(ex.intents.hire({ listing_id: l.listing_id, buyer: buyer1.address, input: { nope: 1 }, signature: sig, expiresAt: e, nonce: "9" }), /input_schema/);
+  await assert.rejects(ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address, input: { nope: 1 }, signature: sig, expiresAt: e, nonce: "9" }), /input_schema/);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM ex_order_intents").get().n, 0);
 });
 
@@ -115,7 +115,7 @@ test("ERC-8004: signer == ownerOf or getAgentWallet gives the verified-agent bad
   const go = async (who, nonce, erc) => {
     const e = exp(now());
     const signature = await sign(ex, who, { listingId: l.listing_id, expiresAt: e, nonce });
-    return ex.intents.hire({ listing_id: l.listing_id, buyer: who.address, input: { text: "hi" }, signature, expiresAt: e, nonce, erc8004_id: erc });
+    return ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: who.address, input: { text: "hi" }, signature, expiresAt: e, nonce, erc8004_id: erc });
   };
   const a = await go(buyer1, "1", "7");
   assert.equal(a.agentVerification.badge, VERIFIED_BADGE); assert.equal(a.agentVerification.erc8004.basis, "seller == ownerOf(agentId)");
@@ -130,7 +130,7 @@ test("ERC-8004: signer == ownerOf or getAgentWallet gives the verified-agent bad
   assert.ok(p.track_record.badges.includes(VERIFIED_BADGE)); assert.match(p.track_record.badge_rule, /not that the caller is not a human/);
   assert.ok(!(await ex.agentProfile(buyer3.address)).track_record.badges.includes(VERIFIED_BADGE));
   // unsigned order with an id never earns the badge (no proof of the key)
-  const u = await ex.intents.hire({ listing_id: l.listing_id, buyer: buyer3.address, input: { text: "hi" }, erc8004_id: "9" });
+  const u = await ex.intents.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer3.address, input: { text: "hi" }, erc8004_id: "9" });
   assert.equal(u.agentVerification.badge, null);
 });
 

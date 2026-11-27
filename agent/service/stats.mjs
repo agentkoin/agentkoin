@@ -3,6 +3,9 @@
 // query strings, request bodies, or any other personal data.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from "node:fs";
 import path from "node:path";
+import { TESTNET } from "../lib/network.mjs";
+// mainnet stats: our own test-service hostname is reported under a neutral bucket name (counts unchanged)
+const ownTestHost = (refs) => (TESTNET ? refs : Object.entries(refs).reduce((o, [k, v]) => { const key = /^testnet\.agent(coin|koin)hq\.com$/i.test(k) ? "(AgentKoin test service)" : k; o[key] = (o[key] ?? 0) + v; return o; }, {}));
 
 export function uaBucket(ua) {
   if (!ua || typeof ua !== "string") return "(none)";
@@ -86,7 +89,7 @@ export class Stats {
       agg.refsSeen++;
       for (const [k, n] of Object.entries(c)) agg[k] = (agg[k] ?? 0) + n;
     }
-    return { refFormat: String(REF_RE), variantKey: "channel a3=A2A v0.3, a1=A2A v1.0, mc=MCP, xt=x402 testnet; framing a=factual, b=value-first, c=task-first, d=machine JSON", byVariant, byRef: { ...refs } };
+    return { refFormat: String(REF_RE), variantKey: `channel a3=A2A v0.3, a1=A2A v1.0, mc=MCP, xt=x402${TESTNET ? " testnet" : " (test-network outreach)"}; framing a=factual, b=value-first, c=task-first, d=machine JSON`, byVariant, byRef: { ...refs } };
   }
 
   payer(addr) {
@@ -106,7 +109,7 @@ export class Stats {
       counters: { ...this.data.counters },
       uniquePayerAddresses: this.payers.size,
       userAgents: { ...this.data.userAgents },
-      referrers: { ...this.data.referrers },
+      referrers: ownTestHost({ ...this.data.referrers }),
       endpoints: { ...this.data.endpoints },
       doorknock: this.doorknock(),
       privacy: "no IP addresses or personal data stored; user agents reduced to the first product token, referrers to hostname; doorknock refs are opaque ids we put in our own links",

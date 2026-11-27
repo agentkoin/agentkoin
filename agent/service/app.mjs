@@ -40,7 +40,7 @@ import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
-import { Exchange, ExchangeError, exchangeFee } from "../exchange/exchange.mjs";
+import { Exchange, ExchangeError, exchangeFee, usdc as usdcStr } from "../exchange/exchange.mjs";
 import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Beta } from "../exchange/beta.mjs";
 import { OrderIntents } from "../exchange/orderintent.mjs";
@@ -48,7 +48,7 @@ import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
-import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, EXPLORER, ESCROW_DEFAULT, ESCROW_FEE_BPS } from "../lib/network.mjs";
+import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, EXPLORER, ESCROW_DEFAULT, ESCROW_FEE_BPS, X402_NETWORK, jsonReplacerFor } from "../lib/network.mjs";
 import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
@@ -165,7 +165,7 @@ function serial(name, fn) {
 // EvaluatorRegistry evaluator per job (?evaluator=<address>); the choice is bound into the exact payTo route address
 // (CREATE2 over the offer) and the escrow job, so the service cannot rewrite it. With no choice the default is
 // AGENTCOIN_DEFAULT_EVALUATOR if set, else the reference evaluator (keeps the v0.5.15 USDC entries byte-identical).
-export const REFERENCE_EVALUATOR_LABEL = "reference evaluator (operated by STOS Technologies, testnet demo)";
+export const REFERENCE_EVALUATOR_LABEL = TESTNET ? "reference evaluator (operated by STOS Technologies, testnet demo)" : "reference evaluator (operated by STOS Technologies)";
 export const referenceEvaluator = () => wallets().evaluator.account.address;
 export const defaultEvaluator = () => (/^0x[0-9a-fA-F]{40}$/.test(String(env.AGENTCOIN_DEFAULT_EVALUATOR ?? "").trim()) ? getAddress(env.AGENTCOIN_DEFAULT_EVALUATOR.trim()) : referenceEvaluator());
 export const notaryOffer = (evaluator = null, specHash = SPEC_HASH) => ({ provider: wallets().provider.account.address, evaluator: evaluator ? getAddress(evaluator) : defaultEvaluator(), amount: CONFIG.price, deadlineSeconds: BigInt(CONFIG.deadlineSeconds), specHash });
@@ -199,22 +199,40 @@ class JobStore {
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const unb64 = (s) => JSON.parse(Buffer.from(s, "base64").toString("utf8"));
 const label = (o) => (o && typeof o === "object" && !Array.isArray(o) ? { ...o, ...VALUE_LABEL } : o);
-const ser = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
-const LABEL_HEADER = { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": String(VALUE_LABEL.realValue) };
+// service JSON: on mainnet the redundant `testnet: false` key is dropped (realValue stays); notary receipts keep theirs (hash-anchored)
+const ser = (v) => JSON.stringify(v, jsonReplacerFor(), 2);
+const serRaw = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
+const LABEL_HEADER = TESTNET
+  ? { "X-AgentCoin-Testnet": String(VALUE_LABEL.testnet), "X-AgentCoin-Real-Value": String(VALUE_LABEL.realValue) }
+  : { "X-AgentCoin-Network": X402_NETWORK, "X-AgentCoin-Real-Value": String(VALUE_LABEL.realValue) };
+const EXPOSE = `PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, ${Object.keys(LABEL_HEADER)[0]}`;
+/** Mainnet: the base64 PAYMENT-REQUIRED / PAYMENT-RESPONSE headers get the same copy pass as 402 bodies (payment fields are untouched by netCopy). */
+function cleanPaymentHeaders(headers) {
+  if (TESTNET || !headers) return headers;
+  const out = { ...headers };
+  for (const k of Object.keys(out)) {
+    if (!/^payment-(required|response)$/i.test(k) || typeof out[k] !== "string") continue;
+    try {
+      const o = JSON.parse(Buffer.from(out[k], "base64").toString("utf8"));
+      out[k] = Buffer.from(netCopy(JSON.stringify(o, jsonReplacerFor()))).toString("base64");
+    } catch {}
+  }
+  return out;
+}
 
 function send_(res, status, body, type, headers = {}) {
-  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...cleanPaymentHeaders(headers) });
   // Base mainnet wording for service-authored copy only (text pages, 402s, allowlisted discovery JSON);
   // data endpoints and signed artifacts pass through untouched. Identity on testnets (TESTNET short-circuits).
   res.end(!TESTNET && (String(type).startsWith("text/") || status === 402 || res.__copy) ? netCopy(body) : body);
 }
-const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json|agentkoin-exchange\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json|v1\/earn|v1\/stats)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
+const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json|agent(?:coin|koin)-exchange\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json|v1\/earn|v1\/stats)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
 function sendRaw_(res, status, body, type, headers = {}) {
-  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, ...headers });
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...headers });
   res.end(body);
 }
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
-const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, ser(body), "application/json", headers); // signed artifacts: never mutate
+const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, serRaw(body), "application/json", headers); // signed artifacts: never mutate
 
 function recordOptOut(dir, match) {
   mkdirSync(dir, { recursive: true });
@@ -558,6 +576,9 @@ export function createApp(opts = {}) {
         }
       },
       limits: { maxJobAmount: cfg.facilitatorMaxAmount, ...(opts.exchangeLimits ?? {}) },
+      // appeal path shown on every quote, from JobEscrow.arbitrator() (read once at start; address(0) = disputes off)
+      appeal: () => exchangeAppeal,
+      firstJobFree: opts.exchangeFirstJobFree ?? env.AGENTCOIN_EXCHANGE_FIRST_JOB_FREE !== "0",
     });
   const openJobs = (exchange.jobs ??= new OpenJobs(exchange, { evaluatorOnboarding: () => onboarding(), limits: opts.openJobLimits }));
   // beta window/credit config: AGENTCOIN_EXCHANGE_BETA_START / _END (ISO), AGENTCOIN_EXCHANGE_BETA_CREDIT (base units)
@@ -569,12 +590,28 @@ export function createApp(opts = {}) {
     });
   // EIP-712 OrderIntent for POST /exchange/v1/orders + MCP place_order (0.5.39). Unsigned orders stay accepted (deprecated) unless AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT=1.
   if (!exchange.intents) new OrderIntents(exchange, { require: opts.requireOrderIntent ?? env.AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT === "1" });
+  let exchangeAppeal = null;
+  (async () => {
+    try {
+      const a = await read(contracts().escrow, "arbitrator");
+      exchangeAppeal = BigInt(a) === 0n ? "none (disputes off at launch)" : `challenge within the escrow challenge window; ruled by the escrow arbitrator ${getAddress(a)}${TESTNET ? " (owner-controlled test stand-in)" : ""}`;
+    } catch {}
+  })();
+  /** This network's ERC-8004 agent id, from the signed registration artifact (registrations[0].agentId). */
+  const erc8004AgentId = () => {
+    try {
+      const r = JSON.parse(readFileSync(path.join(ARTIFACTS_DIR, "agent-registration.json"), "utf8"));
+      if (r.registrations?.[0]?.agentId != null) return String(r.registrations[0].agentId);
+    } catch {}
+    return TESTNET ? "10494" : null;
+  };
+  exchange.agentId = erc8004AgentId;
   let exchangeSeeded = false;
   async function registerExchangeSeeds() {
     if (exchangeSeeded) return;
     exchangeSeeded = true;
     const seller = wallets().provider.account.address;
-    for (const l of seedListings(cfg.publicUrl)) {
+    for (const l of seedListings(cfg.publicUrl, { chainId: CHAIN_ID === 31337 ? 84532 : CHAIN_ID, agentId: erc8004AgentId(), notaryPrice: cfg.price.toString() })) {
       try {
         await exchange.createListing({ listing: l, seller }, { skipAuth: true });
       } catch (e) {
@@ -598,7 +635,7 @@ export function createApp(opts = {}) {
       const bytes = prev
         ? Buffer.from(prev)
         : deliverableBytesOf(
-            await runSeed(o.skill_id, o.input, { jobId: o.job_id, client: o.buyer, blockTimestamp: blk.timestamp, escrow: c.escrow.address, verifyJob: async (escrow, jobId) => {
+            await runSeed(o.skill_id, o.input, { jobId: o.job_id, client: o.buyer, blockTimestamp: blk.timestamp, escrow: c.escrow.address, chainId: CHAIN_ID === 31337 ? 84532 : CHAIN_ID, verifyJob: async (escrow, jobId) => {
               // same evidence collection + checks as the judge-kit verifier (lib/job-proof.mjs is byte-identical to judge-kit/src/verify/job-proof.mjs)
               const { evaluateChecks } = await import("../lib/job-proof.mjs");
               const ev = await collectProof({ client: publicClient, escrow: getAddress(escrow), jobId: String(jobId), hints: {}, window: NET.maxLogRange || 50000, maxCalls: 40, sourcify: false });
@@ -644,22 +681,27 @@ export function createApp(opts = {}) {
     } catch {}
   }
   /** x402 hire: no PAYMENT-SIGNATURE -> 402; valid EIP-3009 for the listing route -> relayer settle -> funded order. */
-  async function exchangeHireX402({ listingId = null, skillId = null, evaluator = null, input = null, paymentSignature = null, orderId = null, ip = null, buyer = null }) {
+  async function exchangeHireX402({ listingId = null, skillId = null, evaluator = null, input = null, paymentSignature = null, orderId = null, ip = null, buyer = null, mode = undefined, escrow = undefined }) {
     const buyerHint = buyer && /^0x[0-9a-fA-F]{40}$/.test(String(buyer)) ? getAddress(buyer) : null;
     let order = null;
     if (orderId) {
       order = exchange._order(orderId);
       if (order.job_id) throw new ExchangeError(409, "order already funded", { jobId: order.job_id });
+      if (order.txs?.mode === "direct") throw new ExchangeError(400, "direct_order_not_x402", { code: "DIRECT_ORDER", detail: "direct orders are paid with USDC.transfer to the provider, then POST /receipt {paymentTx, feeTx}", receipt: URL_(`/exchange/v1/orders/${order.id}/receipt`) });
       ({ listing_id: listingId, skill_id: skillId, evaluator, input } = order);
+    } else {
+      // listing hire: mode is required; the x402 hire settles into an escrow route, so direct goes through POST /exchange/v1/orders
+      const m = exchange.resolveMode({ mode, escrow });
+      if (m === "direct") throw new ExchangeError(400, "direct_not_via_x402_hire", { code: "DIRECT_USE_ORDERS", detail: "x402 hire opens an escrow job; for direct pay POST /exchange/v1/orders with mode \"direct\"", orders: { method: "POST", url: URL_("/exchange/v1/orders"), body: { listing_id: listingId, skill_id: skillId ?? "<skill_id>", mode: "direct", buyer: "<address>" } }, options: exchange.modeOptions() });
     }
-    let offer, reqs, resource, provider, evAddr;
+    let offer, reqs, resource, provider, evAddr, sellerSide = { seller: order?.seller ?? null };
     if (order && listingId.startsWith("oj_")) {
       // open-jobs board order: provider = claimer, evaluator/amount/spec fixed at claim time
       const jr = openJobs._sync(openJobs._row(listingId));
       if (jr.status !== "claimed" || jr.order_id !== order.id) throw new ExchangeError(409, `claim for this order is no longer active (open job ${jr.status})`);
       offer = exchange.orderOffer(order);
       reqs = await exchange.requirementsFor(offer, { openJobId: listingId, orderId: order.id, skillId: "task", buyer: order.buyer });
-      resource = { url: URL_(`/exchange/v1/orders/${order.id}/pay`), description: `AgentKoin Exchange open job ${listingId}: USDC escrow job judged by ${offer.evaluator} (testnet)`, mimeType: "application/json" };
+      resource = { url: URL_(`/exchange/v1/orders/${order.id}/pay`), description: `AgentKoin Exchange open job ${listingId}: USDC escrow job on ${exchange.networkLabel} judged by ${offer.evaluator}`, mimeType: "application/json" };
     } else {
       const r = exchange._row(listingId);
       if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
@@ -669,13 +711,18 @@ export function createApp(opts = {}) {
       const ev = await exchange.selectEvaluator(r, skill, { evaluator });
       offer = exchange.offer(r, skill, ev.address);
       reqs = await exchange.exactRequirements(r, skill, ev.address, order?.buyer ?? buyerHint);
-      resource = { url: URL_(`/exchange/v1/listings/${r.id}/hire?skill=${encodeURIComponent(skill.skill_id)}`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job judged by ${ev.address} (testnet)`, mimeType: "application/json" };
+      resource = { url: URL_(`/exchange/v1/listings/${r.id}/hire?skill=${encodeURIComponent(skill.skill_id)}&mode=escrow`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job on ${exchange.networkLabel} judged by ${ev.address}`, mimeType: "application/json" };
+      sellerSide = { seller: r.seller, provider: exchange.provider(r) };
     }
     provider = getAddress(offer.provider);
     evAddr = getAddress(offer.evaluator);
     // 402 shows the fee for the known buyer (order buyer or ?buyer=), else the list fee; re-quoted for the actual payer below
-    const feeReq = order?.buyer || buyerHint ? exchange.feeRequirement(offer.amount, order?.buyer ?? buyerHint) : exchange.feeRequirement(offer.amount);
-    const pr = (reason) => ({ x402Version: 2, error: reason, resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
+    const knownBuyer = order?.buyer ?? buyerHint;
+    const feeReq = knownBuyer ? exchange.feeRequirement(offer.amount, knownBuyer, { ref: order?.id ?? null }) : exchange.feeRequirement(offer.amount);
+    const shownFee = feeReq ? BigInt(feeReq.amount) : 0n;
+    // network, mode, total_usdc, evaluator, appeal first (label checked against reqs.network: a mismatch fails the checkout)
+    const head = exchange.checkoutHead({ mode: "escrow", total: BigInt(offer.amount) + shownFee, evaluator: exchange.evaluatorFacts(evAddr, sellerSide), requirementNetwork: reqs.network });
+    const pr = (reason) => ({ ...head, fee_usdc: usdcStr(shownFee), first_job_free: knownBuyer ? shownFee === 0n && exchange.firstJobFree(knownBuyer, order?.id ?? null) : "new buyer wallets pay no Exchange fee on their first funded order (pass ?buyer= to check)", x402Version: 2, error: reason, resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
     if (!paymentSignature) {
       stats.inc("exchange402");
       return { status: 402, body: pr("PAYMENT-SIGNATURE header is required") };
@@ -692,7 +739,10 @@ export function createApp(opts = {}) {
     // fee leg: a second EIP-3009 authorization from the same payer to the fee recipient (checked before anything is submitted)
     // The fee is re-quoted for the actual payer: the beta waiver (opted-in, window active) and fee credits can lower it or make it 0.
     let feePP = null;
-    const payerFeeReq = exchange.feeRequirement(offer.amount, getAddress(v.payer));
+    // first job free: checked for the actual payer, claimed atomically below (on funding), released if the settle does not happen
+    const freeRef = `x402:${String(pp?.payload?.authorization?.nonce ?? "")}`;
+    const free = exchange.firstJobFree(getAddress(v.payer), order?.id ?? null) && exchange.firstJobFree(getAddress(v.payer), freeRef);
+    const payerFeeReq = free ? null : exchange.feeRequirement(offer.amount, getAddress(v.payer), { firstFree: false });
     if (payerFeeReq) {
       const feeReq = payerFeeReq;
       const fa = pp?.payload?.feeAuthorization;
@@ -708,8 +758,14 @@ export function createApp(opts = {}) {
     if (getAddress(v.payer) === provider) throw new ExchangeError(422, "buyer cannot be the provider");
     if (getAddress(v.payer) === evAddr) throw new ExchangeError(422, "buyer cannot be the evaluator");
     if (order && listingId.startsWith("oj_") && getAddress(v.payer) !== getAddress(order.buyer)) throw new ExchangeError(422, "open jobs are funded by the posting buyer");
+    let firstFreeRef = null;
+    if (free) {
+      if (!exchange.claimFirstFree(getAddress(v.payer), freeRef)) return { status: 402, body: pr("first_job_free already claimed by another order for this wallet: sign the fee authorization (payload.feeAuthorization)") };
+      firstFreeRef = freeRef;
+    }
     const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
     if (!adm.ok) {
+      if (firstFreeRef) exchange.releaseFirstFree(getAddress(v.payer), firstFreeRef);
       stats.inc("capRejections");
       return { status: 429, body: { error: adm.reason, caps: caps.snapshot() } };
     }
@@ -718,6 +774,7 @@ export function createApp(opts = {}) {
       st = await relayedSettle(offer, pp, adm.reservation);
     } catch (e) {
       caps.release(adm.reservation, { ip, payer: v.payer });
+      if (firstFreeRef) exchange.releaseFirstFree(getAddress(v.payer), firstFreeRef);
       return { status: 502, body: { error: "settle failed (authorization not consumed if the tx reverted)", detail: String(e.shortMessage ?? e.message).slice(0, 300) } };
     }
     // escrow first (the job value), then the fee leg; a failed fee leg is recorded (txs.fee null) and logged, not retried silently
@@ -739,7 +796,7 @@ export function createApp(opts = {}) {
     stats.inc("exchangeHires");
     reservations.set(String(st.jobId), adm.reservation);
     const fund = { jobId: st.jobId.toString(), paymentTx: st.transaction, feeTx, feeVerified: true, feePaid: feePP ? feePP.payload.authorization.value : "0" };
-    const view = order ? await exchange.recordFunding(order.id, { ...fund, payer: st.payer }) : await exchange.createFunded({ listing_id: listingId, skill_id: skillId, evaluator: evAddr, buyer: st.payer, input, ...fund, channel: "x402" });
+    const view = order ? await exchange.recordFunding(order.id, { ...fund, payer: st.payer, firstFreeRef }) : await exchange.createFunded({ listing_id: listingId, skill_id: skillId, evaluator: evAddr, buyer: st.payer, input, ...fund, channel: "x402", firstFreeRef });
     if (feePP && !feeTx) exchange.setTx(view.order_id, "feeLegFailed", true);
     if (order && listingId.startsWith("oj_")) openJobs._sync(openJobs._row(listingId));
     afterFunding(view.order_id);
@@ -1172,13 +1229,21 @@ export function createApp(opts = {}) {
   // Bazaar resource metadata (CDP rules: description <= 500 chars and describes the endpoint only; iconUrl PNG/JPG/WebP/GIF, not SVG;
   // serviceName <= 32 printable ASCII; <= 5 tags). Text from plans/partner-listings-drafts.md 2C.
   const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. Free example response: GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`);
-  const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: NOTARY_DESCRIPTION, mimeType: "application/json", serviceName: "AgentKoin", tags: ["escrow", "notary", "timestamp", "usdc", "testnet"], iconUrl: URL_("/brand/symbol-1024.png") });
+  const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: NOTARY_DESCRIPTION, mimeType: "application/json", serviceName: "AgentKoin", tags: ["escrow", "notary", "timestamp", "usdc", TESTNET ? "testnet" : "base"], iconUrl: URL_("/brand/symbol-1024.png") });
   // ---- free example of the paid response (GET /v1/notarize/example) ----
   // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
   const EXAMPLE_JOB_ID = String(opts.exampleJobId ?? process.env.NOTARIZE_EXAMPLE_JOB_ID ?? "19");
+  // mainnet: the bundled snapshot is a Base Sepolia job, so prefer this network's own lowest settled job with a receipt
+  const ownSettledExample = () => {
+    if (TESTNET) return null;
+    const ids = Object.keys(jobs.jobs).filter((k) => /^[0-9]+$/.test(k) && jobs.get(k)?.status === "settled" && jobs.get(k)?.receipt && Number(jobs.get(k).receipt.chainId) === Number(CHAIN_ID)).sort((a, b) => Number(a) - Number(b));
+    return ids.length ? ids[0] : null;
+  };
   function exampleRecord() {
     const live = jobs.get(EXAMPLE_JOB_ID);
-    if (live?.receipt) return { jobId: EXAMPLE_JOB_ID, ...live, source: "job store" };
+    if (live?.receipt && (TESTNET || Number(live.receipt.chainId) === Number(CHAIN_ID))) return { jobId: EXAMPLE_JOB_ID, ...live, source: "job store" };
+    const own = ownSettledExample();
+    if (own) return { jobId: own, ...jobs.get(own), source: "job store" };
     const snap = JSON.parse(readFileSync(path.join(AGENT_DIR, "static", "notarize-example-job.json"), "utf8"));
     return { ...snap, source: "bundled snapshot of GET /v1/notarize/" + snap.jobId, ...(TESTNET ? {} : { illustrative: "Base Sepolia testnet job shown for its shape only; not a Base mainnet job" }) };
   }
@@ -1326,12 +1391,12 @@ export function createApp(opts = {}) {
   async function sendWellKnownX402(res) {
     // Byte-for-byte: do not run the body through json()/label().
     const buf = await wellKnownX402Buf();
-    res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
+    res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, "content-length": String(buf.length) });
     res.end(buf);
   }
   function sendIcon(res) {
     const buf = readFileSync(path.join(AGENT_DIR, "static", "icon.png"));
-    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, EXTENSION-RESPONSES, X-AgentCoin-Testnet", ...LABEL_HEADER, "content-length": String(buf.length) });
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, "content-length": String(buf.length) });
     res.end(buf);
   }
   // Receipt footer for notary receipts: verified = keccak256(RFC8785(receipt)) equals JobEscrow.getJob(jobId).deliverableHash
@@ -1709,7 +1774,7 @@ export function createApp(opts = {}) {
   };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
-> Formerly AgentCoin. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC. testnet: ${TESTNET}. No real value.
+> Formerly AgentCoin. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC.${TESTNET ? ` testnet: ${TESTNET}.` : ""} No real value.
 
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
@@ -2491,7 +2556,7 @@ export function createApp(opts = {}) {
           try {
             b = JSON.parse(body);
           } catch {
-            return json(res, 400, { error: 'body must be JSON {"match": "<A2A endpoint URL, host, or erc8004:84532:<agentId>>"}' });
+            return json(res, 400, { error: `body must be JSON {"match": "<A2A endpoint URL, host, or erc8004:${TESTNET ? "84532" : "<chainId>"}:<agentId>>"}` });
           }
           const match = typeof b?.match === "string" ? b.match.trim() : "";
           if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });

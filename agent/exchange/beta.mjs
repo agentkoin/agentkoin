@@ -8,6 +8,7 @@
 
 import { getAddress, isAddress, recoverTypedDataAddress } from "viem";
 import { ExchangeError } from "./exchange.mjs";
+import { TESTNET } from "../lib/network.mjs";
 
 export const BETA_TYPES = { BetaOptIn: [{ name: "agent", type: "address" }, { name: "optIn", type: "bool" }, { name: "issuedAt", type: "uint256" }] };
 export const BETA_DEFAULTS = {
@@ -19,7 +20,7 @@ export const BETA_DEFAULTS = {
 export const BETA_TERMS = {
   waiver: "opted-in buyers pay 0% Exchange buyer fee (instead of the listed fee) while the beta window is active",
   credits: "a fixed fee credit per completed, evaluator-judged Exchange job, to each opted-in buyer and seller of that job; credits only reduce future Exchange buyer fees",
-  restrictions: ["not cash", "not withdrawable", "not transferable", "no revenue share", "no payout of fee revenue", "test USDC on testnet"],
+  restrictions: ["not cash", "not withdrawable", "not transferable", "no revenue share", "no payout of fee revenue", TESTNET ? "test USDC on testnet" : "fees and credits in USDC on Base mainnet"],
 };
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS ex_beta (

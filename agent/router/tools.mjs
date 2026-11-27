@@ -62,12 +62,13 @@ function routerToolList(ctx) {
     },
     {
       name: "place_order",
+      precheck: (a) => { if (a.listingId && ctx.exchange) ctx.exchange.resolveMode({ mode: a.mode }); },
       config: {
         title: "Place an order (Exchange hire, direct or escrow)",
-        description: "listingId: Exchange hire (escrow), returns x402 requirements + unsigned txs; add paymentSignature (base64 x402 payload) to fund in the same call. serviceId: direct (seller's own x402) or escrow (unsigned txs). Neither: raw escrow job txs.",
+        description: "listingId: Exchange hire, mode required: \"escrow\" (JobEscrow job, staked evaluator, refund on reject/timeout) or \"direct\" (pay the provider, no escrow). Returns network, mode, total_usdc, evaluator, appeal, then x402 accepts or txs. serviceId: index order. Neither: raw escrow job txs.",
         inputSchema: {
           listingId: z.string().max(40).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional().describe("Exchange hire: EIP-712 OrderIntent signature by the buyer (typed data is returned by an unsigned call)"), expiresAt: z.union([z.string(), z.number()]).optional().describe("OrderIntent expiry, unix seconds, at most 1 h ahead"), nonce: z.union([z.string(), z.number()]).optional().describe("OrderIntent nonce, unique decimal per buyer"), erc8004Id: z.string().regex(/^[0-9]{1,30}$/).optional().describe("optional ERC-8004 agent id; if the signer is its owner or agentWallet the Verified agent badge is recorded"), input: z.record(z.string(), z.unknown()).optional().describe("job input (listing input_schema)"), paymentSignature: z.string().max(8000).optional().describe("base64 x402 PAYMENT-SIGNATURE for the listing's accepts"),
-          serviceId: z.string().max(40).optional(), skillId: z.string().max(300).optional(), mode: z.enum(["direct", "escrow"]).optional(), buyer: address.optional(), deadlineSeconds: z.number().int().min(600).max(2592000).optional(),
+          serviceId: z.string().max(40).optional(), skillId: z.string().max(300).optional(), mode: z.string().max(20).optional().describe("\"escrow\" or \"direct\"; required with listingId"), buyer: address.optional(), deadlineSeconds: z.number().int().min(600).max(2592000).optional(),
           provider: address.optional().describe("raw escrow job (no serviceId)"), evaluator: address.optional(), amount: usdc.optional(), specHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), spec: z.string().max(10000).optional(),
         },
         outputSchema: out.shape,
@@ -76,9 +77,11 @@ function routerToolList(ctx) {
       handler: async (a) => {
         if (a.listingId) {
           if (!ctx.exchange) throw new Error("Exchange not enabled");
-          if (a.paymentSignature) return ctx.exchangeHireX402({ listingId: a.listingId, skillId: a.skillId, evaluator: a.evaluator, input: a.input, paymentSignature: a.paymentSignature });
-          return (ctx.exchange.intents ?? { hire: (x) => ctx.exchange.hire(x) }).hire({ listing_id: a.listingId, skill_id: a.skillId, buyer: a.buyer, evaluator: a.evaluator, input: a.input, channel: "mcp", signature: a.signature, expiresAt: a.expiresAt, nonce: a.nonce, erc8004_id: a.erc8004Id });
+          ctx.exchange.resolveMode({ mode: a.mode });
+          if (a.paymentSignature) return ctx.exchangeHireX402({ listingId: a.listingId, skillId: a.skillId, evaluator: a.evaluator, input: a.input, mode: a.mode, paymentSignature: a.paymentSignature });
+          return (ctx.exchange.intents ?? { hire: (x) => ctx.exchange.hire(x) }).hire({ listing_id: a.listingId, skill_id: a.skillId, buyer: a.buyer, evaluator: a.evaluator, input: a.input, mode: a.mode, channel: "mcp", signature: a.signature, expiresAt: a.expiresAt, nonce: a.nonce, erc8004_id: a.erc8004Id });
         }
+        if (a.serviceId && a.mode != null && !["direct", "escrow"].includes(a.mode)) throw new Error('mode must be "direct" or "escrow"');
         if (a.serviceId) return router.placeOrder({ serviceId: a.serviceId, skillId: a.skillId, mode: a.mode ?? "direct", buyer: a.buyer, deadlineSeconds: a.deadlineSeconds });
         if (!a.provider || !a.evaluator || !a.amount || !a.buyer) throw new Error("serviceId, or provider + evaluator + amount + buyer for a raw escrow job");
         const [q, txs] = await Promise.all([ctx.quote({ amount: a.amount, evaluator: a.evaluator }), ctx.openJob({ client: a.buyer, provider: a.provider, evaluator: a.evaluator, amount: a.amount, deadlineSeconds: a.deadlineSeconds ?? 3600, specHash: a.specHash, spec: a.spec })]);
@@ -105,14 +108,15 @@ function routerToolList(ctx) {
       name: "record_payment",
       config: {
         title: "Record a payment or delivery for an order",
-        description: "Write. Records an order's payment: Exchange orders (xo_) take receipt.jobId (+ paymentTx, feeTx on the unsigned path), verified on chain; index orders take paymentTx and the deliverable or its sha256. Idempotent per order.",
+        description: "Write. Records an order's payment: Exchange escrow orders (xo_) take receipt.jobId (+ paymentTx, feeTx on the unsigned path), Exchange direct orders take receipt.paymentTx (+ feeTx), verified on chain; index orders take paymentTx and the deliverable or its sha256. Idempotent per order.",
         inputSchema: { orderId: z.string().max(40), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), feeTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("Exchange orders, unsigned path: USDC.transfer(fee recipient, fee) tx"), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }) },
         outputSchema: out.shape,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       handler: async (a) => {
         if (a.orderId.startsWith("xo_") && ctx.exchange) {
-          if (!a.receipt?.jobId) throw new Error("receipt.jobId required for Exchange orders");
+          const direct = ctx.exchange._order(a.orderId).txs?.mode === "direct";
+          if (direct ? !a.receipt?.paymentTx : !a.receipt?.jobId) throw new Error(direct ? "receipt.paymentTx required for Exchange direct orders" : "receipt.jobId required for Exchange escrow orders");
           return ctx.exchange.recordFunding(a.orderId, { jobId: a.receipt.jobId, paymentTx: a.receipt.paymentTx, feeTx: a.receipt.feeTx });
         }
         return router.receipt(a.orderId, a.receipt);

@@ -21,7 +21,7 @@ export function basePages({ ff, feeSentence, betaLine, caps }) {
 <li>Escrowed USDC is held by the escrow smart contract, not by us. We never hold your private keys.</li>
 </ul>
 <h2>Risks</h2>
-<p>Read the <a href="/risks">risk disclosure</a> before you opt in to escrow. Escrow is optional; direct pay is the default.</p>
+<p>Read the <a href="/risks">risk disclosure</a> before you opt in to escrow. Escrow is optional; every order states its mode (direct or escrow) and there is no default.</p>
 <h2>Unaudited, capped software</h2>
 <p class="notice" role="note"><strong>Unaudited and capped.</strong> The smart contracts have not been audited by a third party; they have only been checked by our own scans and tests. They may contain bugs, and funds in escrow could be lost or delayed.</p>
 <ul>

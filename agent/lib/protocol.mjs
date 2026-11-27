@@ -90,7 +90,8 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     refreshEscrowArbitrator(c),
   ]);
   const noArb = arb === ZERO;
-  const aq = await read(c.adapter, "quote", [a]);
+  // the ERC-8183 adapter is not deployed on every network (none on Base mainnet): the block is omitted there instead of a 500
+  const aq = c.adapter?.address ? await read(c.adapter, "quote", [a]).catch(() => null) : null;
   const [fee, evaluatorFee, net, challengeBond, arbitrationFee, instantEligible, configVersion] = q;
   const out = {
     ...envelope(c, blockNumber),
@@ -119,7 +120,7 @@ export async function quote({ amount, providerBond = "0", evaluator }) {
     evaluatorMinStake: s(regCfg.minStake),
     exposureMultiplier: Number(regCfg.exposureMultiplier),
     // E-1a: for ERC-8183 kernel jobs evaluated through the adapter (budget = amount)
-    erc8183Adapter: {
+    erc8183Adapter: aq && {
       challengeBond: s(aq[0]),
       arbitrationFee: s(aq[1]),
       requiredExpiryDurationSeconds: s(aq[2]),

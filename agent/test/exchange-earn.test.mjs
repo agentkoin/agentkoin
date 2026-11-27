@@ -26,7 +26,7 @@ function mk({ fee = true, betaEnd = "2027-01-01T04:59:59Z", betaStart = null, cr
   let t = Date.parse("2026-11-23T12:00:00Z");
   const ex = new Exchange({
     db, publicUrl: "https://ex.test", now: () => t, signerKey: generatePrivateKey(), internalAddresses: () => [internal.address, REF.address], referenceEvaluator: REF.address,
-    feeRecipient: fee ? FEE.address : null, feeBps, feeMin, limits: { maxJobAmount: 100_000_000n },
+    feeRecipient: fee ? FEE.address : null, feeBps, feeMin, firstJobFree: false, limits: { maxJobAmount: 100_000_000n },
     chain: { usdc: USDC, escrow: ESCROW, escrowAbi: ABI.escrow, routeFactory: FACTORY, readJob: async (id) => jobs.get(String(id)) ?? null, routeFor: async (o) => getAddress("0x" + keccak256(toBytes(jcs({ ...o, amount: String(o.amount), deadlineSeconds: String(o.deadlineSeconds) }))).slice(26)), verifyFeeTransfer: async (h, a) => feeTxOk(h, a) },
     evaluators: async () => [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true }],
     probe: async () => ({ status: 200, latencyMs: 1 }),
@@ -51,7 +51,7 @@ async function optIn(beta, who, now, optInFlag = true) {
   const signature = await who.signTypedData({ ...td, message: { ...td.message, issuedAt: BigInt(ia) } });
   return beta.optIn({ agent: who.address, optIn: optInFlag, issuedAt: ia, signature });
 }
-const job = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.seller, evaluator: o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
+const job = (o, extra = {}) => ({ state: "Funded", outcome: "None", client: o.buyer, provider: o.seller, evaluator: o.evaluator_address ?? o.evaluator, amount: o.amount, payoutBps: 0, deadline: "9999999999", submittedAt: "0", verdictAt: "0", disputedAt: "0", specHash: o.spec_hash, deliverableHash: "0x" + "00".repeat(32), ...extra });
 
 test("fee math: 0.05 USDC minimum below $6.25, 0.8% above, ceil in atomic units, no cap; configurable", () => {
   assert.equal(EXCHANGE_FEE_MIN, 50_000n);
@@ -77,7 +77,7 @@ test("hire with fee: quote price/fee/total; escrow amount = price (seller gets 1
   assert.deepEqual([l.skills[0].quote.price, l.skills[0].quote.fee, l.skills[0].quote.total], ["10000000", "80000", "10080000"]);
   const s = ex.search({});
   assert.equal(s.results[0].skills[0].fee, "80000");
-  const ord = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
+  const ord = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer.address });
   assert.deepEqual([ord.quote.price, ord.quote.list_fee, ord.quote.fee, ord.quote.total, ord.quote.seller_receives], ["10000000", "80000", "80000", "10080000", "10000000"]);
   assert.equal(ord.amount, "10000000");
   const fund = decodeFunctionData({ abi: ABI.escrow, data: ord.payment.transactions[1].data });
@@ -98,7 +98,7 @@ test("hire with fee: quote price/fee/total; escrow amount = price (seller gets 1
   assert.equal(v.status, "funded");
   assert.deepEqual([v.txs.fee, v.txs.feeAmount, v.quote.total], ["0x" + "ab".repeat(32), "80000", "10080000"]);
   // the same feeTx cannot pay a second order
-  const ord2 = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
+  const ord2 = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer.address });
   jobs.set("6", job({ ...ord2, seller: seller.address }));
   assert.equal((await ex.recordFunding(ord2.order_id, { jobId: "6", feeTx: "0x" + "ab".repeat(32) }).catch((x) => x)).status, 409);
   assert.equal(ex.fees().exchangeFeeBps, 80);
@@ -152,7 +152,7 @@ test("fee credits: grant per completed judged job, idempotent; apply after waive
   await optIn(beta, buyer, now);
   await optIn(beta, seller, now);
   const settle = async (jobId) => {
-    const ord = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
+    const ord = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer.address });
     jobs.set(jobId, job({ ...ord, seller: seller.address }));
     await ex.recordFunding(ord.order_id, { jobId }); // waived: no feeTx needed
     jobs.set(jobId, job({ ...ord, seller: seller.address }, { state: "Settled", outcome: "Complete", payoutBps: 10000 }));
@@ -167,7 +167,7 @@ test("fee credits: grant per completed judged job, idempotent; apply after waive
   assert.deepEqual(beta.grantForOrder(ex._order(o1.order_id)), []);
   assert.equal(beta.balance(buyer.address), 25_000n);
   // rejected job: no grant
-  const ord = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
+  const ord = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer.address });
   jobs.set("12", job({ ...ord, seller: seller.address }));
   await ex.recordFunding(ord.order_id, { jobId: "12" });
   jobs.set("12", job({ ...ord, seller: seller.address }, { state: "Settled", outcome: "Reject" }));
@@ -182,7 +182,7 @@ test("fee credits: grant per completed judged job, idempotent; apply after waive
   setNow(Date.parse("2026-12-05T00:00:00Z"));
   const q = ex.quote("20000", buyer.address);
   assert.deepEqual([q.fee_waived, q.list_fee, q.credit_applied, q.fee], [false, "50000", "50000", "0"]);
-  const ord3 = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address });
+  const ord3 = await ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer.address });
   assert.equal(ord3.payment.transactions.length, 2, "no fee tx when credits cover the fee");
   jobs.set("14", job({ ...ord3, seller: seller.address }));
   const f = await ex.recordFunding(ord3.order_id, { jobId: "14" });
@@ -348,6 +348,7 @@ test("HTTP wiring: beta opt-in + credits, jobs board, earn, earn.md; no withdraw
     stateDir: mkdtempSync(path.join(tmpdir(), "acearn-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 },
     exchangeChain: { readJob: async () => null, routeFor: async () => "0x000000000000000000000000000000000000dEaD" },
     exchangeProbe: async () => ({ status: 200, latencyMs: 1 }),
+    exchangeFirstJobFree: false,
   });
   const refAddr = app.exchange.o.referenceEvaluator;
   app.exchange.o.evaluators = async () => [{ address: refAddr, active: true, stake: "2000000", availableExposure: "20000000", default: true }];
@@ -374,9 +375,9 @@ test("HTTP wiring: beta opt-in + credits, jobs board, earn, earn.md; no withdraw
     // seed listing hire 402: fee leg extension; opted-in buyer (?buyer=) sees it waived
     const ls = await (await fetch(base + "/exchange/v1/listings?origin=agentcoin")).json();
     const l = ls.results[0];
-    const h = await (await post(`/exchange/v1/listings/${l.listing_id}/hire?skill=${l.skills[0].skill_id}`, {})).json();
+    const h = await (await post(`/exchange/v1/listings/${l.listing_id}/hire?skill=${l.skills[0].skill_id}&mode=escrow`, {})).json();
     assert.equal(h.extensions["agentkoin-exchange-fee"].info.requirement.amount, String(exchangeFee(l.skills[0].price)));
-    const hb = await (await post(`/exchange/v1/listings/${l.listing_id}/hire?skill=${l.skills[0].skill_id}&buyer=${buyer.address}`, {})).json();
+    const hb = await (await post(`/exchange/v1/listings/${l.listing_id}/hire?skill=${l.skills[0].skill_id}&mode=escrow&buyer=${buyer.address}`, {})).json();
     assert.equal(hb.extensions, undefined, "waived for the opted-in buyer: no fee leg");
     assert.equal(hb.accepts[0].extra.agentcoin.exchangeFee.fee_waived, true);
   } finally {

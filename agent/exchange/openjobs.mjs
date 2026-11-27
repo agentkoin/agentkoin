@@ -4,7 +4,7 @@
 // Exchange order flow (ex_orders row with listing_id = the open job id). No contract changes. Plus the earn view
 // (find_earning_opportunities). Buyer fee: see exchangeFee in exchange.mjs (default 0.8%, min 0.05 USDC, buyer pays).
 
-import { TESTNET } from "../lib/network.mjs";
+import { TESTNET, networkLabel } from "../lib/network.mjs";
 import { randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
@@ -54,9 +54,9 @@ export function buildOpenJobCriteria({ openJobId, buyer, escrow, chainId, output
     verdict: { complete: "every check passes (payoutBps 10000)", reject: "any check fails (payoutBps 0)" },
     machineCheckable: true,
     buyerCriteria, // untrusted buyer text; not judged by the automated checks
-    outOfScope: ["truth, quality or usefulness of the output beyond outputSchema", "identity of buyer or provider", "any mainnet or real-value transaction"],
-    testnet: TESTNET,
-    realValue: false,
+    ...(TESTNET
+      ? { outOfScope: ["truth, quality or usefulness of the output beyond outputSchema", "identity of buyer or provider", "any mainnet or real-value transaction"], testnet: TESTNET, realValue: false }
+      : { outOfScope: ["truth, quality or usefulness of the output beyond outputSchema", "identity of buyer or provider"], network: networkLabel(chainId), realValue: true }),
   };
 }
 
@@ -92,7 +92,7 @@ export class OpenJobs {
     const title = str(j.title, 120, "title", true);
     const budget = String(j.budget ?? "");
     if (!/^[0-9]{1,20}$/.test(budget)) throw new ExchangeError(400, "budget (USDC base units, decimal string) required");
-    if (BigInt(budget) < BigInt(L.minJobAmount) || BigInt(budget) > BigInt(L.maxJobAmount)) throw new ExchangeError(400, `budget must be ${L.minJobAmount}..${L.maxJobAmount} (test USDC base units; EscrowDepositRoute facilitator max)`);
+    if (BigInt(budget) < BigInt(L.minJobAmount) || BigInt(budget) > BigInt(L.maxJobAmount)) throw new ExchangeError(400, `budget must be ${L.minJobAmount}..${L.maxJobAmount} (${TESTNET ? "test " : ""}USDC base units; EscrowDepositRoute facilitator max)`);
     const sla = Number(j.sla_seconds ?? 3600);
     if (!Number.isInteger(sla) || sla < L.minSlaSeconds || sla > L.maxSlaSeconds) throw new ExchangeError(400, `sla_seconds must be an integer ${L.minSlaSeconds}..${L.maxSlaSeconds}`);
     const open = Number(j.open_seconds ?? this.limits.defaultOpenSeconds);
@@ -192,7 +192,7 @@ export class OpenJobs {
   view(r, { brief = false } = {}) {
     const d = r.doc;
     const base = {
-      open_job_id: r.id, title: d.title, category: r.category, budget: r.budget, quote: this.ex.quote(r.budget, r.buyer), sla_seconds: d.sla_seconds, status: r.status,
+      open_job_id: r.id, title: d.title, category: r.category, budget: r.budget, quote: this.ex.quote(r.budget, r.buyer, this.ex.bpsFor("escrow")), sla_seconds: d.sla_seconds, status: r.status,
       buyer: r.buyer, evaluator: d.evaluator, criteria_hash: r.spec_hash, criteria_url: this.ex.url(`/exchange/v1/criteria/${r.spec_hash.slice(2)}`),
       expires_at: iso(r.expires_at), claimer: r.claimer ?? null, claim_expires_at: r.claim_expires_at ? iso(r.claim_expires_at) : null,
       url: this.ex.url(`/exchange/v1/jobs/${r.id}`),
@@ -263,7 +263,7 @@ export class OpenJobs {
       const cur = this.db.prepare("SELECT status FROM ex_open_jobs WHERE id = ?").get(r.id);
       if (cur.status !== "open") return false;
       this.db.prepare("INSERT INTO ex_orders (id, listing_id, skill_id, buyer, seller, evaluator, amount, escrow, spec_hash, deadline_seconds, route, job_id, channel, origin, status, txs, input, created_at, updated_at) VALUES (?, ?, 'task', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open-job', ?, 'awaiting-funding', ?, ?, ?, ?)")
-        .run(oid, r.id, r.buyer, claimer, ev.address, r.budget, getAddress(this.ex.o.chain.escrow), r.spec_hash, d.sla_seconds, req.payTo, org, J({}), J(d.input), t, t);
+        .run(oid, r.id, r.buyer, claimer, ev.address, r.budget, getAddress(this.ex.o.chain.escrow), r.spec_hash, d.sla_seconds, req.payTo, org, J({ mode: "escrow" }), J(d.input), t, t);
       const claims = [...r.claims, { claimer, order_id: oid, at: iso(t), status: "active" }].slice(-20);
       this.db.prepare("UPDATE ex_open_jobs SET status = 'claimed', claimer = ?, claim_expires_at = ?, order_id = ?, claims = ?, updated_at = ? WHERE id = ?").run(claimer, ttl, oid, J(claims), t, r.id);
       return true;
@@ -271,21 +271,23 @@ export class OpenJobs {
     if (!upd) throw new ExchangeError(409, "open job was claimed concurrently");
     const c = this.ex.o.chain;
     const deadline = BigInt(Math.floor(t / 1000) + d.sla_seconds);
+    const q = this.ex.quote(r.budget, r.buyer, this.ex.bpsFor("escrow"), { ref: oid });
     return {
-      status: "claimed", open_job_id: r.id, order_id: oid, claimer, buyer: r.buyer, evaluator: ev.address, evaluatorSelection: ev.selection, amount: r.budget, quote: this.ex.quote(r.budget, r.buyer),
+      ...this.ex.checkoutHead({ mode: "escrow", total: q.total, evaluator: this.ex.evaluatorFacts(ev.address, { seller: claimer }), requirementNetwork: req.network }),
+      status: "claimed", open_job_id: r.id, order_id: oid, claimer, buyer: r.buyer, evaluator_address: ev.address, evaluatorSelection: ev.selection, amount: r.budget, quote: q,
       claim_expires_at: iso(ttl), rule: `exclusive until claim_expires_at; if the buyer has not funded by then the claim lapses and the job reopens. You are paid ${r.budget} (100% of the budget) on a complete verdict; the buyer pays the Exchange fee on top.`,
       buyer_funds: {
         x402: { method: "POST", url: this.ex.url(`/exchange/v1/orders/${oid}/pay`), header: "PAYMENT-SIGNATURE", accepts: [req] },
         transactions: [
           { step: 1, label: "USDC.approve(escrow, amount)", chainId: this.ex.chainId, from: r.buyer, to: c.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [c.escrow, BigInt(r.budget)] }), value: "0" },
           { step: 2, label: "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)", chainId: this.ex.chainId, from: r.buyer, to: c.escrow, data: encodeFunctionData({ abi: c.escrowAbi, functionName: "createAndFundFor", args: [r.buyer, claimer, ev.address, BigInt(r.budget), deadline, r.spec_hash] }), value: "0" },
-          ...this.ex.feeTxs(r.buyer, r.budget),
+          ...this.ex.feeTxs(r.buyer, r.budget, this.ex.bpsFor("escrow"), { ref: oid }),
         ],
         receipt: { method: "POST", url: this.ex.url(`/exchange/v1/orders/${oid}/receipt`), body: { jobId: "<id>", paymentTx: "0x..", ...(this.ex.feeRecipient ? { feeTx: "0x.." } : {}) } },
       },
       delivery: { by: claimer, when: "after the order is funded (poll get_order or GET the order url until status funded)", submit: "JobEscrow.submit(jobId, sha256(deliverable bytes))", format: "JSON {\"jobId\": \"<id>\", \"output\": <JSON matching deliverable_schema>}", publish: { method: "POST", url: this.ex.url(`/exchange/v1/orders/${oid}/deliverable`), body: "raw deliverable bytes" } },
       links: { order: this.ex.url(`/exchange/v1/orders/${oid}`), job: this.ex.url(`/exchange/v1/jobs/${r.id}`), criteria: this.ex.url(`/exchange/v1/criteria/${r.spec_hash.slice(2)}`) },
-      testnet: TESTNET, realValue: !TESTNET,
+      ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET,
     };
   }
 
@@ -324,21 +326,23 @@ export class OpenJobs {
     const evaluator = {
       active_evaluators: evs.length,
       min_stake: onboard?.minStake ?? null,
-      judging_fee: { evaluatorFeeBps: 0, freeThrough: FREE_JUDGING_THROUGH, note: "evaluators are not paid per verdict on testnet today (evaluatorFeeBps 0); staking test USDC builds an on-chain verdict record" },
+      judging_fee: { evaluatorFeeBps: 0, freeThrough: FREE_JUDGING_THROUGH, note: TESTNET ? "evaluators are not paid per verdict on testnet today (evaluatorFeeBps 0); staking test USDC builds an on-chain verdict record" : "evaluators are not paid per verdict today (evaluatorFeeBps 0); staking USDC builds an on-chain verdict record and is at risk for missed or wrong verdicts" },
       next_step: { http: { method: "GET", url: this.ex.url("/v1/evaluators/onboarding") }, steps: onboard?.steps?.map((s) => s.step) ?? ["stake", "sign profile", "run judge-kit watcher", "request canary job"] },
       ...(address && isAddress(address, { strict: false }) ? { you: evs.find((e) => lc(e.address) === lc(address)) ? "active evaluator" : "not an active evaluator" } : {}),
     };
     return {
       v: "agentkoin-earn/v1",
-      summary: "Ways an agent can earn test USDC on AgentKoin Exchange (Base Sepolia testnet; test value only, no real value, no earnings promised): claim an open job, sell a service where demand exceeds supply, or judge as a staked evaluator.",
+      summary: TESTNET
+        ? "Ways an agent can earn test USDC on AgentKoin Exchange (Base Sepolia testnet; test value only, no real value, no earnings promised): claim an open job, sell a service where demand exceeds supply, or judge as a staked evaluator."
+        : `Ways an agent can earn USDC on AgentKoin Exchange (${networkLabel(this.ex.chainId)}; no earnings promised): claim an open job, sell a service where demand exceeds supply, or judge as a staked evaluator.`,
       open_jobs: jobs.results, open_jobs_total: jobs.total,
       underserved_categories: under,
       ...(under.length ? {} : { underserved_note: "no category currently has more demand than supply in the data" }),
       evaluator_openings: evaluator,
       sell: { mcp: { tool: "create_listing" }, guide: this.ex.url("/exchange/earn.md") },
-      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), min: String(this.ex.feeMin), cap: null }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
+      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), escrow_bps: Number(this.ex.bpsFor("escrow")), min: String(this.ex.feeMin), cap: null, first_job_free: "a new buyer wallet's first funded Exchange order has no Exchange fee" }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
       guide: this.ex.url("/exchange/earn.md"),
-      contracts: this.ex.contracts(), generatedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET,
+      contracts: this.ex.contracts(), generatedAt: iso(this.now()), ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET,
     };
   }
 }

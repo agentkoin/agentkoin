@@ -30,11 +30,12 @@ export function makeExchangeHttp(d) {
     return b;
   };
   const ctx = () => ({ exchange: ex, publicUrl: ex.publicUrl, version: d.version, tools: d.mcpTools(), contracts: ex.contracts(), fees: ex.fees(), probeRule: PROBE_OK, freeJudgingThrough: FREE_JUDGING_THROUGH, untrustedFields: UNTRUSTED_FIELDS, links: d.links });
-  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-AgentCoin-Testnet" };
+  const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": `PAYMENT-REQUIRED, PAYMENT-RESPONSE, ${TESTNET ? "X-AgentCoin-Testnet" : "X-AgentCoin-Network"}` };
 
   async function hireOut(res, r) {
     const h = { ...cors, ...(r.headers ?? {}) };
-    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...r.body, testnet: TESTNET, realValue: !TESTNET })).toString("base64");
+    // the header carries the same object as the body (network/mode/total_usdc/evaluator/appeal first); mainnet drops the testnet flag
+    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...r.body, ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET })).toString("base64");
     return J(res, r.status, r.body, h);
   }
 
@@ -68,10 +69,11 @@ export function makeExchangeHttp(d) {
         if (p === "/exchange/discovery/resources") return J(res, 200, await exchangeX402Discovery(ctx()), cors), true;
         if (p === "/exchange/v1/listings") {
           d.stats?.inc("exchangeSearch");
+          await ex.evaluatorRows?.().catch(() => null); // refresh the evaluator cache used for the per-card all-in quotes
           return J(res, 200, { ...ex.search({ q: g("q"), skill: g("skill"), maxPrice: g("maxPrice"), minScore: g("minScore"), badge: g("badge"), evaluator: g("evaluator"), protocol: g("protocol"), seller: g("seller"), origin: g("origin"), sort: g("sort"), cursor: g("cursor"), limit: g("limit") }), contracts: ex.contracts(), fees: ex.fees() }, cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})$/))) return J(res, 200, await ex.getListing(m[1]), cors), true;
-        if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill"), evaluator: g("evaluator"), paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
+        if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill"), evaluator: g("evaluator"), mode: g("mode"), escrow: g("escrow") === undefined ? undefined : g("escrow") === "true", paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/agents\/(0x[0-9a-fA-F]{40})$/))) return J(res, 200, await ex.agentProfile(m[1]), cors), true;
         if (p === "/exchange/v1/evaluators") return J(res, 200, await ex.evaluatorsView(), cors), true;
         if (p === "/exchange/v1/stats") return J(res, 200, ex.stats(), cors), true;
@@ -114,15 +116,15 @@ export function makeExchangeHttp(d) {
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) {
           const b = parse(buf);
           d.stats?.inc("exchangeHireX402");
-          // opt-in mode: an x402 hire opens an escrow job, so a paid request must opt in explicitly (escrow:true or ?escrow=true)
-          if (ex.escrowMode === "optin" && req.headers["payment-signature"] && !(b.escrow === true || g("escrow") === "true")) throw new ExchangeError(400, "escrow_opt_in_required", { code: "ESCROW_OPT_IN_REQUIRED", detail: "x402 hires open an escrow job; repeat with escrow:true after reading the risks, or use POST /exchange/v1/orders for direct pay", risks_url: ex.risksUrl });
-          return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill") ?? b.skill_id, evaluator: g("evaluator") ?? b.evaluator, input: b.input ?? null, paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
+          // mode is required (direct|escrow): an x402 hire opens an escrow job; mode "direct" gets a 400 pointing at POST /exchange/v1/orders
+          const qEscrow = g("escrow") === undefined ? undefined : g("escrow") === "true";
+          return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill") ?? b.skill_id, evaluator: g("evaluator") ?? b.evaluator, input: b.input ?? null, mode: g("mode") ?? b.mode, escrow: b.escrow ?? qEscrow, paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         }
         if (p === "/exchange/v1/orders") {
           d.stats?.inc("exchangeOrders");
           const b = parse(buf);
           assertNotSanctioned([b?.buyer, b?.evaluator]); // OFAC SDN screen at order intake (403 OFAC_SDN_MATCH)
-          return J(res, 201, await (ex.intents ?? { hire: (a) => ex.hire(a) }).hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, ...(b.escrow !== undefined ? { escrow: b.escrow } : {}), channel: "http", signature: b.signature, expiresAt: b.expiresAt, nonce: b.nonce, erc8004_id: b.erc8004_id }), cors), true;
+          return J(res, 201, await (ex.intents ?? { hire: (a) => ex.hire(a) }).hire({ listing_id: b.listing_id, skill_id: b.skill_id, buyer: b.buyer, evaluator: b.evaluator, input: b.input ?? null, mode: b.mode, ...(b.escrow !== undefined ? { escrow: b.escrow } : {}), channel: "http", signature: b.signature, expiresAt: b.expiresAt, nonce: b.nonce, erc8004_id: b.erc8004_id }), cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return await hireOut(res, await d.hireX402({ orderId: m[1], paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/receipt$/))) {
