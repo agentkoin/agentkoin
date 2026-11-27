@@ -69,7 +69,7 @@ export function makeExchangeHttp(d) {
         if (p === "/exchange/discovery/resources") return J(res, 200, await exchangeX402Discovery(ctx()), cors), true;
         if (p === "/exchange/v1/listings") {
           d.stats?.inc("exchangeSearch");
-          await ex.evaluatorRows?.().catch(() => null); // refresh the evaluator cache used for the per-card all-in quotes
+          await Promise.race([ex.evaluatorRows?.().catch(() => null), new Promise((r) => setTimeout(r, 1500).unref?.())]); // refresh the evaluator cache used for the per-card all-in quotes (bounded: a cold evaluator index must not stall search)
           return J(res, 200, { ...ex.search({ q: g("q"), skill: g("skill"), maxPrice: g("maxPrice"), minScore: g("minScore"), badge: g("badge"), evaluator: g("evaluator"), protocol: g("protocol"), seller: g("seller"), origin: g("origin"), sort: g("sort"), cursor: g("cursor"), limit: g("limit") }), contracts: ex.contracts(), fees: ex.fees() }, cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})$/))) return J(res, 200, await ex.getListing(m[1]), cors), true;

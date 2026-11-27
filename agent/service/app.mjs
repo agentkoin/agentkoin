@@ -502,7 +502,7 @@ export function createApp(opts = {}) {
     try { listings = exchange.search({ limit: 5 }).results ?? []; } catch { /* preview hidden */ }
     return { tiles: liveTiles(live), receipt: receiptJob(live.trustJobs), listings };
   };
-  const exchangeProbeFetch = makeFetchDoc({ timeoutMs: 8000, maxBytes: 262_144, userAgent: "agentkoin-exchange/0.1 (listing endpoint probe; testnet)" });
+  const exchangeProbeFetch = makeFetchDoc({ timeoutMs: 8000, maxBytes: 262_144, userAgent: `agentkoin-exchange/0.1 (listing endpoint probe${TESTNET ? "; testnet" : ""})` });
   const exchange =
     opts.exchange ??
     new Exchange({
@@ -1179,7 +1179,7 @@ export function createApp(opts = {}) {
     const svc = buildService({
       protocol: "x402",
       host,
-      name: `AgentCoin notary (${NETWORK} testnet)`,
+      name: `AgentCoin notary (${TESTNET ? `${NETWORK} testnet` : "Base mainnet"})`,
       description: resourceInfo().description,
       endpoints: { x402: links.notarize, mcp: links.mcp, a2a: { url: URL_("/a2a/v1"), binding: "HTTP+JSON", version: "1.0" }, status: URL_("/v1/notarize/{jobId}") },
       skills: [{ id: "POST /v1/notarize", name: "Timestamp notary", description: resourceInfo().description, method: "POST", url: links.notarize, price: ex.amount, asset: ex.asset, network: ex.network, payTo: ex.payTo, scheme: "exact", accepts: [strip(ex), strip(es)], inputSchema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } }, inputExample: { body: { sha256: "0x" + "ab".repeat(32), note: "optional" } }, tags: ["notary", "timestamp", "escrow", "testnet"] }],

@@ -27,7 +27,7 @@ if (!listing) throw new Error(`no seed listing for ${skillId}`);
 log("list", { listingId: listing.listing_id, seller: listing.seller, buyer: payer.address });
 
 const input = skillId === "notarize" ? { digest: "0x" + createHash("sha256").update(`agentkoin-exchange-e2e ${Date.now()}`).digest("hex"), note: "exchange e2e (testnet)" } : JSON.parse(process.env.E2E_INPUT ?? "{}");
-const hireUrl = `${base}/exchange/v1/listings/${listing.listing_id}/hire?skill=${skillId}`;
+const hireUrl = `${base}/exchange/v1/listings/${listing.listing_id}/hire?skill=${skillId}&mode=escrow`; // mode is required (AD-047); x402 hires are escrow
 const r1 = await fetch(hireUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ skill_id: skillId, input }) });
 if (r1.status !== 402) throw new Error(`expected 402, got ${r1.status} ${await r1.text()}`);
 const pr = await r1.json();
