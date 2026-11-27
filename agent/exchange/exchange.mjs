@@ -823,9 +823,10 @@ export class Exchange {
       ...this.checkoutHead({ mode: "direct", total: q.total }),
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, escrow_protected: false, badges: [],
       buyer, seller: r.seller, provider: o.provider, amount: String(o.amount), asset: c.usdc, spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-payment", origin: org, quote: q, fees: this.fees(),
+      status: "awaiting-payment", paid: false, origin: org, quote: q, fees: this.fees(),
       payment: {
         transactions: txs,
+        paid_when: BigInt(q.fee) > 0n ? "both the provider transfer and the Exchange fee transfer are proven on chain (POST receipt with paymentTx and feeTx); without a proven fee the order stays awaiting-fee" : "the provider transfer is proven on chain (POST receipt with paymentTx)",
         receipt: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/receipt`), body: { paymentTx: "0x<USDC.transfer tx hash>", ...(BigInt(q.fee) > 0n ? { feeTx: "0x<fee transfer tx hash>" } : {}) } },
         note: "Direct pay: USDC goes straight to the provider. No escrow, no evaluator verdict, no refund through AgentKoin.",
       },
@@ -851,14 +852,41 @@ export class Exchange {
     const first = this.quote(o.amount, o.buyer, this.feeBps, { ref: id }).first_job_free && this.claimFirstFree(o.buyer, id);
     const q = this.quote(o.amount, o.buyer, this.feeBps, { ref: id, firstFree: first });
     const fee = BigInt(q.fee);
-    let feeOk = fee === 0n;
-    if (!feeOk && feeTx && /^0x[0-9a-fA-F]{64}$/.test(String(feeTx))) {
-      const usedFee = this.db.prepare("SELECT id FROM ex_orders WHERE id != ? AND (json_extract(txs, '$.fee') = ? OR json_extract(txs, '$.payment') = ?)").get(id, String(feeTx), String(feeTx));
-      if (usedFee) throw new ExchangeError(409, "feeTx already used for another order", { order_id: usedFee.id });
-      feeOk = await this.o.chain.verifyFeeTransfer(feeTx, { from: o.buyer, to: this.feeRecipient, min: fee });
+    // the order is paid only when the fee is proven (or not due: first job free / no fee recipient); otherwise it waits
+    let feeOk = fee === 0n || !this.feeRecipient;
+    let reason = null;
+    if (!feeOk) {
+      if (feeTx == null || feeTx === "") reason = "fee_tx_missing";
+      else if (!/^0x[0-9a-fA-F]{64}$/.test(String(feeTx))) reason = "fee_tx_malformed";
+      else {
+        const usedFee = this.db.prepare("SELECT id FROM ex_orders WHERE id != ? AND (json_extract(txs, '$.fee') = ? OR json_extract(txs, '$.payment') = ?)").get(id, String(feeTx), String(feeTx));
+        if (usedFee) throw new ExchangeError(409, "feeTx already used for another order", { code: "FEE_TX_REUSED", order_id: usedFee.id });
+        // one tx may carry both transfers (batched smart-wallet call); it then must hold a separate Transfer to each party
+        if (String(feeTx).toLowerCase() === String(paymentTx).toLowerCase() && lc(this.feeRecipient) === lc(provider)) reason = "fee_tx_is_payment_tx";
+        else {
+          const v = await this.o.chain.verifyFeeTransfer(feeTx, { from: o.buyer, to: this.feeRecipient, min: fee }).then((x) => (x ? "ok" : "no_transfer"), () => "check_failed");
+          feeOk = v === "ok";
+          if (!feeOk) reason = v === "check_failed" ? "fee_check_failed" : "fee_transfer_not_found";
+        }
+      }
     }
-    this.db.prepare("UPDATE ex_orders SET txs = ?, status = 'paid', updated_at = ? WHERE id = ?").run(J({ ...o.txs, payment: paymentTx, fee: feeTx, feeVerified: feeOk, feeAmount: String(fee), feeList: q.list_fee, feeWaived: q.fee_waived, ...(first ? { firstJobFree: true } : {}) }), this.now(), id);
+    const base = { ...o.txs, payment: paymentTx, paymentVerified: true, feeAmount: String(fee), feeList: q.list_fee, feeWaived: q.fee_waived, ...(first ? { firstJobFree: true } : {}) };
+    if (!feeOk) {
+      this.db.prepare("UPDATE ex_orders SET txs = ?, status = 'awaiting-fee', updated_at = ? WHERE id = ?").run(J({ ...base, fee: null, feeVerified: false, feeReason: reason, ...(feeTx ? { feeRejectedTx: String(feeTx).slice(0, 66) } : {}) }), this.now(), id);
+      throw new ExchangeError(402, `exchange fee not proven (${reason}): the payment to the provider is recorded, the order stays unpaid until the fee transfer is proven`, this.feeDue(this._order(id), { reason, paymentTx, quote: q }));
+    }
+    this.db.prepare("UPDATE ex_orders SET txs = ?, status = 'paid', updated_at = ? WHERE id = ?").run(J({ ...base, fee: fee === 0n ? null : feeTx, feeVerified: true }), this.now(), id);
     return this.orderView(this._order(id));
+  }
+  /** Machine-readable fee requirement for a direct order whose fee is not proven yet (status awaiting-fee). */
+  feeDue(o, { reason, paymentTx = o.txs?.payment ?? null, quote = null } = {}) {
+    const fee = String(o.txs?.feeAmount ?? quote?.fee ?? "0");
+    return {
+      code: "FEE_UNPROVEN", reason, order_id: o.id, status: "awaiting-fee", paid: false,
+      fee_requirement: { amount: fee, amount_usdc: usdc(BigInt(fee)), asset: this.o.chain.usdc, recipient: this.feeRecipient, network: this.networkLabel, transaction: { chainId: this.chainId, from: o.buyer, to: this.o.chain.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [this.feeRecipient, BigInt(fee)] }), value: "0" } },
+      retry: { method: "POST", url: this.url(`/exchange/v1/orders/${o.id}/receipt`), body: { paymentTx, feeTx: "0x<USDC.transfer(feeRecipient, fee) tx hash>" } },
+      ...(quote ? { quote } : {}),
+    };
   }
   /** Escrow provider of an order: the listing provider, or the claimer (order.seller) for open-jobs board orders. */
   orderProvider(o) {
@@ -964,7 +992,7 @@ export class Exchange {
       ...(head ?? {}),
       order_id: o.id, listing_id: o.listing_id, skill_id: o.skill_id, buyer: o.buyer, seller: o.seller, evaluator_address: o.evaluator, ...(head ? {} : { evaluator: o.evaluator }), amount: o.amount, escrow: o.escrow, job_id: o.job_id,
       spec_hash: o.spec_hash, criteria_url: this.url(`/exchange/v1/criteria/${o.spec_hash.slice(2)}`), deliverable_hash: o.deliverable_hash, deliverable_url: o.deliverable ? this.url(`/exchange/v1/orders/${o.id}/deliverable`) : null,
-      status: o.status, job_state: o.job?.state ?? null, verdict, txs: o.txs, channel: o.channel, origin: o.origin, counted_in_score: o.origin === "external", quote: qv,
+      status: o.status, ...(mode === "direct" ? { paid: o.status === "paid" } : {}), ...(o.status === "awaiting-fee" ? { fee_due: this.feeDue(o, { reason: o.txs?.feeReason ?? null }) } : {}), job_state: o.job?.state ?? null, verdict, txs: o.txs, channel: o.channel, origin: o.origin, counted_in_score: o.origin === "external", quote: qv,
       ...(o.listing_id.startsWith("oj_") ? { open_job_id: o.listing_id } : {}),
       input: o.input, created_at: iso(o.created_at), updated_at: iso(o.updated_at), proof_url: proof,
       escrow_protected: mode === "escrow", ...(this.escrowMode === "optin" ? { badges: mode === "escrow" ? ["escrow-protected"] : [], risks_url: this.risksUrl } : {}),

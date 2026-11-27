@@ -185,3 +185,61 @@ test("label/payment network mismatch fails checkout", async () => {
   assert.throws(() => ex.checkoutHead({ mode: "escrow", total: 1n, requirementNetwork: "eip155:8453" }), (e) => e.code === "NETWORK_LABEL_MISMATCH" || e.extra?.code === "NETWORK_LABEL_MISMATCH" || /NETWORK_LABEL_MISMATCH|mismatch/i.test(e.message));
   assert.equal(ex.checkoutHead({ mode: "escrow", total: 1n, requirementNetwork: "eip155:84532" }).network, "Base Sepolia (84532)");
 });
+
+test("AD-047b: a direct order is paid only with a proven fee (or first job free); unproven fee -> awaiting-fee 402 with requirement, retryable; reused fee tx 409", async () => {
+  const PAY1 = "0x" + "1".repeat(64), PAY2 = "0x" + "2".repeat(64), PAY3 = "0x" + "3".repeat(64), FEEOK = "0x" + "f".repeat(64), FEEBAD = "0x" + "9".repeat(64);
+  const { ex, now } = mk({ escrowDefault: "optin", escrowFeeBps: 60, firstJobFree: true, feeTxOk: (h) => h !== FEEBAD });
+  const l = await makeListing(ex, now, "20000000");
+  const b = acct();
+  // first-free: no fee due, paid on the provider transfer alone
+  const d0 = await ex.hire({ listing_id: l.listing_id, buyer: b.address, mode: "direct" });
+  assert.equal(d0.paid, false);
+  assert.equal(d0.status, "awaiting-payment");
+  const v0 = await ex.recordFunding(d0.order_id, { paymentTx: PAY1 });
+  assert.equal(v0.status, "paid");
+  assert.equal(v0.paid, true);
+  assert.equal(v0.txs.firstJobFree, true);
+  assert.equal(v0.txs.feeVerified, true);
+  // unproven fee (missing): 402 FEE_UNPROVEN, order awaiting-fee, payment recorded, fee requirement included
+  const d1 = await ex.hire({ listing_id: l.listing_id, buyer: b.address, mode: "direct" });
+  assert.equal(d1.quote.fee, "160000");
+  const e1 = await ex.recordFunding(d1.order_id, { paymentTx: PAY2 }).catch((e) => e);
+  assert.equal(e1.status, 402);
+  assert.equal(e1.extra.code, "FEE_UNPROVEN");
+  assert.equal(e1.extra.reason, "fee_tx_missing");
+  assert.equal(e1.extra.paid, false);
+  assert.equal(e1.extra.fee_requirement.amount, "160000");
+  assert.equal(e1.extra.fee_requirement.recipient, FEE.address);
+  const call = decodeFunctionData({ abi: erc20Abi, data: e1.extra.fee_requirement.transaction.data });
+  assert.deepEqual([call.functionName, getAddress(call.args[0]), call.args[1]], ["transfer", FEE.address, 160000n]);
+  assert.match(e1.extra.retry.url, new RegExp(`/exchange/v1/orders/${d1.order_id}/receipt$`));
+  let g = await ex.getOrder(d1.order_id);
+  assert.equal(g.status, "awaiting-fee");
+  assert.equal(g.paid, false);
+  assert.equal(g.fee_due.reason, "fee_tx_missing");
+  assert.equal(g.txs.feeVerified, false);
+  // unproven fee (tx without the transfer): still awaiting-fee
+  const e2 = await ex.recordFunding(d1.order_id, { paymentTx: PAY2, feeTx: FEEBAD }).catch((e) => e);
+  assert.equal(e2.status, 402);
+  assert.equal(e2.extra.reason, "fee_transfer_not_found");
+  assert.equal((await ex.getOrder(d1.order_id)).status, "awaiting-fee");
+  // a malformed fee tx is not proof either
+  assert.equal((await ex.recordFunding(d1.order_id, { paymentTx: PAY2, feeTx: "0x12" }).catch((e) => e)).extra.reason, "fee_tx_malformed");
+  // the payment tx of an awaiting-fee order cannot be reused by another order
+  const d2 = await ex.hire({ listing_id: l.listing_id, buyer: b.address, mode: "direct" });
+  assert.equal((await ex.recordFunding(d2.order_id, { paymentTx: PAY2, feeTx: FEEOK }).catch((e) => e)).status, 409);
+  // retry with a proven fee: paid
+  g = await ex.recordFunding(d1.order_id, { paymentTx: PAY2, feeTx: FEEOK });
+  assert.equal(g.status, "paid");
+  assert.equal(g.paid, true);
+  assert.equal(g.txs.feeVerified, true);
+  assert.equal(g.txs.fee, FEEOK);
+  assert.equal(g.fee_due, undefined);
+  // idempotent once paid
+  assert.equal((await ex.recordFunding(d1.order_id, { paymentTx: PAY2, feeTx: FEEOK })).status, "paid");
+  // reused fee tx on another order: 409 FEE_TX_REUSED, order unchanged
+  const e3 = await ex.recordFunding(d2.order_id, { paymentTx: PAY3, feeTx: FEEOK }).catch((e) => e);
+  assert.equal(e3.status, 409);
+  assert.equal(e3.extra.code, "FEE_TX_REUSED");
+  assert.equal((await ex.getOrder(d2.order_id)).status, "awaiting-payment");
+});
