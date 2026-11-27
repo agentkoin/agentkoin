@@ -1,11 +1,15 @@
 {
-  "testnet": false,
   "realValue": true,
   "name": "AgentKoin service index, router and escrow (Base mainnet)",
   "risksUrl": "https://agentcoinhq.com/risks",
-  "escrow": {
-    "default": "direct",
-    "optIn": "escrow: true",
+  "orderModes": {
+    "required": true,
+    "options": [
+      "direct",
+      "escrow"
+    ],
+    "default": null,
+    "note": "every order states its mode: \"direct\" (pay the provider, no escrow) or \"escrow\" (JobEscrow job judged by a staked evaluator); there is no default",
     "risks": "https://agentcoinhq.com/risks"
   },
   "description": "Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. Base mainnet (8453), Circle USDC (real value), capped; hosted at https://agentcoinhq.com, unaudited.",
@@ -20,7 +24,7 @@
     "organization": "STOS Technologies LLC",
     "url": "https://agentcoinhq.com"
   },
-  "version": "0.5.0",
+  "version": "0.5.1",
   "documentationUrl": "https://agentcoinhq.com/docs/interface.json",
   "capabilities": {
     "streaming": false,
@@ -68,7 +72,7 @@
     {
       "id": "place_order",
       "name": "Place order",
-      "description": "direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base.",
+      "description": "mode required, no default: \"direct\" (buyer pays the provider, no custody) or \"escrow\" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first.",
       "tags": [
         "order",
         "x402",
@@ -134,7 +138,7 @@
   "signatures": [
     {
       "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6ODQ1MzoweDU0MDEwZWExNmZjNzVFRGM1RmExNzE2OTBGMDM3MDhiRTcwNTczMzQjc2VjcDI1NmsxIiwiamt1IjoiaHR0cHM6Ly9hZ2VudGNvaW5ocS5jb20vLndlbGwta25vd24vandrcy5qc29uIn0",
-      "signature": "ZU7kP-z7R3qckmA3UE_X3fwELgIia-gVEbKrY4-uh1ElnvdlBv7xdmjhe93YFP88MKMhrlMbJ1J0PCAuedJscA",
+      "signature": "Hc9FyJJwSVq-9eVQQMSQjC4JRolSlwVqPBlavTiVwLUZgeHiJjPD29NEbpsPgrUN3hbG_Pbr4hJCLt1_IKCPxg",
       "header": {
         "jwk": {
           "kty": "EC",

@@ -5,7 +5,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-    "signedDigest": "0xdf3525a3c07260a121bc789976f81d1fd6904bea28ba2d85c2798ea59c309962",
-    "value": "0x77d2daeb6c741f7de5a9fc332c39c4222c1a70df5c3446ff0df16b4bf4c02a432498ba77ad23af163b3c29f4e11697e4a67aeb002d7d1d378454cf8b522bd8431c"
+    "signedDigest": "0xbe706010ad32d975089b9c214f77cd3ddc03f07c2792e596eaeec554e91ccb74",
+    "value": "0xafd1abc147ef6f6487d7da2a423eaec9fb5f1e5ab1691f7ee769c295e4ff76473111949e33f22fcc5cc5b283d6b47577775e56d763c96317fdc78fdc349b3b051b"
   }
 }

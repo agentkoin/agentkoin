@@ -36,6 +36,11 @@ export const URLS = {
 
 const LOCAL = NETWORK === "local";
 const MAINNET = NETWORK === "base"; // Base mainnet wording; testnet/local strings below are unchanged
+// Base mainnet (AD-047): the signed artifacts carry realValue only (no redundant testnet:false flag)
+const LABEL = MAINNET ? { realValue: true } : VALUE_LABEL;
+// Base mainnet (AD-047): every Exchange order states its mode; there is no default
+const MODES_TEXT = 'every order states its mode: "direct" (pay the provider, no escrow) or "escrow" (JobEscrow job judged by a staked evaluator); there is no default';
+const EXCHANGE_FEE_TEXT = "AgentKoin Exchange buyer fee (separate from escrow fees, no cap): the first Exchange job of a new buyer wallet is free, then max(ceil(price x 0.6% escrow or 0.8% direct), 0.05 USDC)";
 // AGENTCOIN_HOSTED=1: AGENTCOIN_BASE_URL is a live public URL of agent/service/app.mjs. Otherwise artifacts state
 // that HTTP endpoints are not publicly hosted and list only what an outside agent can reach (contracts, Sourcify ABIs).
 export const HOSTED = process.env.AGENTCOIN_HOSTED === "1" && !LOCAL;
@@ -132,7 +137,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
     disputeRules: [fileHash("specs/SPEC-v0.md"), fileHash("docs/ASSUMPTIONS.md")],
     audits: [],
     attestations: atts,
-    ...VALUE_LABEL,
+    ...LABEL,
     endpoints: HOSTED
       ? { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcpHttp, mcpStdio: URLS.mcp, notarize: URLS.notarize, quickstart: URLS.quickstart, llms: URLS.llms, stats: URLS.stats, evaluators: `${URLS.base}/v1/evaluators`, evaluatorOnboarding: `${URLS.base}/v1/evaluators/onboarding`, evaluatorProfile: `${URLS.base}/v1/evaluators/profile`, evaluatorCanary: `${URLS.base}/v1/evaluators/canary`, repository: "https://github.com/agentkoin/agentkoin" }
       : { agentRegistration: URLS.registration, agentCard: URLS.agentCard, quote: URLS.quote, mcp: URLS.mcp },
@@ -143,6 +148,7 @@ export async function buildTrustManifest({ operator, agentId, evaluators }) {
       noArb ? `escrow arbitrator: ${NO_ARBITRATOR_TEXT}` : "arbitrator is an owner-controlled mock",
       ...(BigInt(treasury) === 0xdeadn ? ["escrow treasury is 0x000000000000000000000000000000000000dEaD (no fee or bond recipient; fees are 0)"] : []),
       ...labeled.filter((e) => e.label).map((e) => `evaluator ${getAddress(e.address)}: ${e.label}; operator ${e.operator ?? "unknown"}${e.default ? "; default evaluator of this service" : ""}`),
+      ...(MAINNET ? [`AgentKoin Exchange: ${MODES_TEXT}`, EXCHANGE_FEE_TEXT] : []),
       MAINNET ? "operator key held in the service secret store" : "throwaway operator key",
     ],
   };
@@ -182,8 +188,8 @@ export async function buildRegistration({ agentId }) {
   return {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
     name: `AgentKoin service index, router and escrow (${label})`,
-    description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. Challengeable within a window; wrong or missed verdicts slash evaluator stake. ${feeText(cfg)}${HOSTED ? ` AgentKoin Exchange: escrowed, evaluator-judged service listings and an open-jobs board; MCP tools to find and hire (find_service, place_order), list services (create_listing) and earn (find_earning_opportunities, list_open_jobs, claim_job, post_job); all tools at ${URLS.mcpHttp}, read-only tools at ${URLS.mcpReadOnly}. Exchange buyer fee and beta terms: fees in ${URLS.exchange}.` : ""} ${where}, unaudited.`,
-    ...VALUE_LABEL,
+    description: `Index and router for agent services (A2A, MCP, x402, ERC-8004); USDC escrow for agent jobs with a staked evaluator. Verdicts: complete, reject, partial. ${MAINNET ? "No appeal at launch (no arbitrator); missed verdicts slash evaluator stake." : "Challengeable within a window; wrong or missed verdicts slash evaluator stake."} ${feeText(cfg)}${HOSTED ? ` AgentKoin Exchange: ${MAINNET ? `service listings (${MODES_TEXT})` : "escrowed, evaluator-judged service listings"} and an open-jobs board; MCP tools to find and hire (find_service, place_order), list services (create_listing) and earn (find_earning_opportunities, list_open_jobs, claim_job, post_job); all tools at ${URLS.mcpHttp}, read-only tools at ${URLS.mcpReadOnly}. Exchange buyer fee and beta terms: fees in ${URLS.exchange}.` : ""} ${where}, unaudited.`,
+    ...LABEL,
     services: [...http, ...onchain],
     x402Support: LOCAL || HOSTED,
     active: true,
@@ -197,13 +203,13 @@ export async function buildAgentCard() {
   const label = MAINNET ? "Base mainnet" : LOCAL ? "local prototype" : `${NETWORK} testnet`;
   const where = MAINNET ? `Base mainnet (${CHAIN_ID}), Circle USDC (real value), capped; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}` : LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
   return {
-    ...VALUE_LABEL,
+    ...LABEL,
     name: `AgentKoin service index, router and escrow (${label})`,
-    ...(MAINNET ? { risksUrl: `${URLS.base}/risks`, escrow: { default: "direct", optIn: "escrow: true", risks: `${URLS.base}/risks` } } : {}),
+    ...(MAINNET ? { risksUrl: `${URLS.base}/risks`, orderModes: { required: true, options: ["direct", "escrow"], default: null, note: MODES_TEXT, risks: `${URLS.base}/risks` } } : {}),
     description: `Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: "STOS Technologies LLC", url: URLS.base },
-    version: "0.5.0",
+    version: MAINNET ? "0.5.1" : "0.5.0",
     documentationUrl: `${URLS.base}/docs/interface.json`,
     capabilities: { streaming: false, pushNotifications: false },
     defaultInputModes: ["application/json"],
@@ -211,7 +217,7 @@ export async function buildAgentCard() {
     skills: [
       skill("find_service", "Find service", "Search the cross-protocol index (A2A, MCP, x402, ERC-8004) by text, protocol, max price (USDC base units), min delivery score, claimed status, network; or read one listing by id.", ["index", "discovery", "search"]),
       skill("route_task", "Route task", "Task + budget -> ranked candidate sellers with quote (indexed or live), the exact request each seller expects, delivery score and order modes. No payment.", ["router", "discovery", "quote"]),
-      skill("place_order", "Place order", `direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on ${MAINNET ? "Base" : "Base Sepolia"}.`, ["order", "x402", "escrow", "usdc"]),
+      skill("place_order", "Place order", MAINNET ? 'mode required, no default: "direct" (buyer pays the provider, no custody) or "escrow" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first.' : `direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base Sepolia.`, ["order", "x402", "escrow", "usdc"]),
       skill("get_order", "Get order", "Order status, payment tx, escrow job state, deliverable hash, verdict, signed delivery record; with receipt it records the payment tx and delivery hash; jobId alone returns on-chain job status.", ["order", "status", "escrow"]),
       skill("claim_listing", "Claim listing", "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed.", ["index", "claim", "eip712"]),
       skill("verify", "Verify", "Signature and on-chain checks of a trust manifest, attestation, card or registration; evaluator reputation counts; service delivery score with signature and evidence root.", ["verification", "reputation", "attestation"]),
