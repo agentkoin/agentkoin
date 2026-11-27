@@ -34,6 +34,27 @@ export const LEGACY_DELIVERABLES = [
   { kind: "text", text: "v0.3 dispute deliverable" },
   { kind: "json-rfc8785", value: { resource: "agentcoin-demo", jobId: "4", payload: { n: 4, servedAt: "2026-10-30T03:12:51.441Z" } } }, // the x402 demo resource served for job 4 (stored in deployments/base-sepolia-v03.json)
 ];
+// Canary jobs (agentkoin-canary/v1, opened by agent/scripts/run-canary.mjs and canary-one.mjs for an evaluator's test job):
+//   specHash        = sha256(RFC 8785 JCS of the canary spec below; evaluator checksummed, amount a decimal string, both from getJob)
+//   deliverableHash = sha256(UTF-8 "agentkoin-canary:<requestId>")
+// The request id is not on chain, so candidates come from hints (--canary, proof bundle) plus the ids already published on
+// x402#2887. A canary only verifies when the recomputed hashes equal the on-chain values; an unknown id still fails.
+export const CANARY_SPEC_VERSION = "agentkoin-canary/v1";
+export const KNOWN_CANARY_REQUESTS = ["cr_001d699e0845d356", "cr_ad045b87b0d6ad3b", "cr_ad045bbv2b87b0d6"];
+export const canarySpec = ({ requestId, evaluator, amount }) => ({ v: CANARY_SPEC_VERSION, requestId: String(requestId), evaluator: getAddress(evaluator), amount: String(amount), deliverable: "sha256 of the UTF-8 string agentkoin-canary:<requestId>", outcome: "Complete if the submitted deliverableHash equals that sha256, else Reject" });
+export const canarySpecHash = (x) => "0x" + createHash("sha256").update(jcs(canarySpec(x))).digest("hex");
+export const canaryDeliverableHash = (requestId) => "0x" + createHash("sha256").update(`agentkoin-canary:${requestId}`, "utf8").digest("hex");
+/** The canary request whose recomputed spec hash equals specHash, or null. */
+export function matchCanary({ specHash, evaluator, amount }, requestIds = []) {
+  if (!specHash || !evaluator || amount == null) return null;
+  for (const requestId of [...new Set(requestIds.filter(Boolean).map(String))]) {
+    const spec = canarySpec({ requestId, evaluator, amount });
+    const canonical = jcs(spec);
+    const h = "0x" + createHash("sha256").update(canonical).digest("hex");
+    if (h === String(specHash).toLowerCase()) return { requestId, spec, canonical, specHash: h, deliverableHash: canaryDeliverableHash(requestId) };
+  }
+  return null;
+}
 export const KNOWN_CRITERIA_STORES = ["https://x402toll.com/v1/evaluator/criteria/"];
 const STATES = ["None", "Open", "Funded", "Submitted", "Completed", "Rejected", "Partial", "Disputed", "Settled", "Expired", "Cancelled"];
 const OUTCOMES = ["None", "Complete", "Reject", "Partial"];
@@ -291,6 +312,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   }
   ev.criteria.defaultSpec = { text: NOTARY_SPEC_TEXT, keccak256: keccak256(toBytes(NOTARY_SPEC_TEXT)) };
   ev.criteria.legacySpec = LEGACY_SPEC_TEXTS.map((t) => ({ text: t, keccak256: keccak256(toBytes(t)) })).find((c) => lc(c.keccak256) === lc(ev.job.specHash)) ?? null;
+  ev.criteria.canary = ev.criteria.sha256 ? null : matchCanary({ specHash: ev.job.specHash, evaluator: ev.job.evaluator, amount: ev.job.amount }, [...(hints.canaryRequestIds ?? []), ...KNOWN_CANARY_REQUESTS]);
   let docUrls = [];
   if (ev.criteria.bytes) {
     try { docUrls = [...new Set(JSON.parse(ev.criteria.bytes.toString("utf8")).criteria.map((c) => c?.check?.url).filter(Boolean))]; } catch { /* not a checks document */ }
@@ -304,6 +326,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       if (s === lc(ev.job.deliverableHash) || k === lc(ev.job.deliverableHash)) { ev.deliverable.url = url; ev.deliverable.length = bytes.length; ev.deliverable.hashAlgorithm = s === lc(ev.job.deliverableHash) ? "sha256" : "keccak256"; ev.deliverable.bytes = bytes; ev.deliverable.raw = bytes; break; }
     } catch (e) { ev.deliverable.candidates.push({ url, error: String(e.message).slice(0, 120) }); }
   }
+  ev.deliverable.canary = ev.criteria.canary && ev.criteria.canary.deliverableHash === lc(ev.job.deliverableHash) ? ev.criteria.canary : null;
   ev.deliverable.legacy = LEGACY_DELIVERABLES.map((d) => ({ d, keccak256: keccak256(toBytes(d.kind === "text" ? d.text : jcs(d.value))) })).find((c) => lc(c.keccak256) === lc(ev.job.deliverableHash)) ?? null;
   // keccak(JCS(receipt)) form used by default-mode notarize jobs: the receipt JSON is canonicalised before hashing
   if (!ev.deliverable.url) {
@@ -341,11 +364,13 @@ export function evaluateChecks(ev) {
   const sha = ev.criteria?.sha256;
   if (sha) add("spec-hash", "sha256(criteria bytes) == job.specHash", "GET the criteria bytes, sha256 them, compare with getJob(jobId).specHash", j.specHash, sha, pass(lc(sha) === lc(j.specHash)));
   else if (lc(j.specHash) === lc(ev.criteria?.defaultSpec?.keccak256)) add("spec-hash", "job.specHash == keccak256(published default notary spec text)", "keccak256(utf8(spec text)) compared with getJob(jobId).specHash", j.specHash, ev.criteria.defaultSpec.keccak256, "pass");
+  else if (ev.criteria?.canary) add("spec-hash", "job.specHash == sha256(RFC8785(agentkoin-canary/v1 spec)) for request " + ev.criteria.canary.requestId, "rebuild the canary spec from the request id, getJob(jobId).evaluator (checksummed) and amount (decimal string), JCS-canonicalize, sha256, compare with getJob(jobId).specHash", j.specHash, ev.criteria.canary.specHash, "pass");
   else if (ev.criteria?.legacySpec) add("spec-hash", "job.specHash == keccak256(published legacy smoke-test spec text)", "keccak256(utf8(text)) of a published legacy spec string compared with getJob(jobId).specHash (jobs opened by STOS smoke scripts, no criteria document)", j.specHash, ev.criteria.legacySpec.keccak256, "pass");
   else add("spec-hash", "criteria bytes hash to job.specHash", "fetch candidate criteria URLs and hash the bytes (sha256 or keccak256 of the default spec text)", j.specHash, (ev.criteria?.candidates ?? []).map((c) => c.sha256).filter(Boolean), "fail", "no candidate criteria bytes hash to specHash");
   // deliverable
   if (j.submittedAt > 0) {
     if (ev.deliverable?.url) add("deliverable-hash", "hash(receipt/deliverable bytes) == job.deliverableHash", "GET the deliverable bytes, hash them (sha256, or keccak256 of the RFC 8785 receipt), compare with getJob(jobId).deliverableHash", j.deliverableHash, ev.deliverable.hashAlgorithm, "pass");
+    else if (ev.deliverable?.canary) add("deliverable-hash", "job.deliverableHash == sha256(utf8 \"agentkoin-canary:" + ev.deliverable.canary.requestId + "\") (canary job)", "sha256 of the UTF-8 string agentkoin-canary:<requestId> compared with getJob(jobId).deliverableHash", j.deliverableHash, ev.deliverable.canary.deliverableHash, "pass");
     else if (ev.deliverable?.legacy) add("deliverable-hash", "keccak256(published legacy smoke-test deliverable) == job.deliverableHash", "keccak256 of a published legacy deliverable (text, or RFC 8785 JSON) compared with getJob(jobId).deliverableHash (jobs opened by STOS smoke scripts, no receipt document)", j.deliverableHash, ev.deliverable.legacy.keccak256, "pass");
     else add("deliverable-hash", "hash(receipt/deliverable bytes) == job.deliverableHash", "GET candidate deliverable URLs and hash the bytes", j.deliverableHash, (ev.deliverable?.candidates ?? []).map((c) => c.sha256).filter(Boolean), "fail", "no candidate deliverable bytes hash to deliverableHash");
   } else add("deliverable-hash", "deliverable hash committed on chain", "job not submitted yet", null, null, "skip", "job has no submission");

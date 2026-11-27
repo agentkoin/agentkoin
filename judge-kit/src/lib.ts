@@ -17,6 +17,7 @@ export const escrowAbi = parseAbi([
   "function getSchedule(uint256) view returns ((bytes32 docHash,uint8 requiredTotal,uint256 bpsTable))",
   "function config(uint32) view returns ((uint256 instantThreshold,uint256 minChallengeBond,uint64 evalWindow,uint64 challengeWindow,uint64 arbitrationTimeout,uint16 challengeBondBps,uint16 missedVerdictSlashBps,uint16 wrongVerdictSlashBps,uint16 materialDiffBps,uint16 feeBps,uint16 failedChallengeEvaluatorShareBps,uint16 instantBondCoverBps,uint16 evaluatorFeeBps))",
   "function verdictScheduled(uint256 jobId,uint16 passMask,uint8 requiredTotal,uint8 requiredPass,bytes32 reasonHash)",
+  "function verdict(uint256 jobId,uint8 outcome,uint16 payoutBps,bytes32 reasonHash)",
 ]);
 export const registryAbi = parseAbi([
   "function isActive(address) view returns (bool)",

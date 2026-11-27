@@ -45,7 +45,7 @@ const rpc = (method: string, params: unknown[] = []) => pc.request({ method, par
 const warp = async (s: number) => { await rpc("evm_increaseTime", [s]); await rpc("evm_mine"); };
 const run = (script: string, args: string[], env: Record<string, string> = {}) =>
   new Promise<{ code: number; lines: any[]; stderr: string }>((res) =>
-    execFile("node", [path.join(ROOT, "src", script), ...args], { env: { ...process.env, ...env } }, (err, so, se) =>
+    execFile("node", [path.join(ROOT, "src", script), ...args], { env: { ...process.env, JUDGE_NETWORK: "base-sepolia", ...env } }, (err, so, se) =>
       res({ code: err ? ((err as any).code ?? 1) : 0, lines: so.split("\n").filter(Boolean).map((l) => JSON.parse(l)), stderr: se })));
 
 let specHash: Hex;
@@ -71,7 +71,7 @@ before(async () => {
   const escrowAddr = getContractAddress({ from: deployer.address, nonce: BigInt(n + 1) });
   registry = await deploy("EvaluatorRegistry", "EvaluatorRegistry", [usdc, { minStake: 100000000n, unbondingPeriod: 604800n, exposureMultiplier: 5, slashHarmedShareBps: 5000, treasury: deployer.address }, deployer.address, [escrowAddr], 172800n]);
   escrow = await deploy("JobEscrow", "JobEscrow", [usdc, registry, deployer.address, "0x0000000000000000000000000000000000000000",
-    { instantThreshold: 1000000n, minChallengeBond: 1000000n, evalWindow: EW, challengeWindow: 172800n, arbitrationTimeout: 2592000n, challengeBondBps: 500, missedVerdictSlashBps: 1000, wrongVerdictSlashBps: 2500, materialDiffBps: 2000, feeBps: 100, failedChallengeEvaluatorShareBps: 5000, instantBondCoverBps: 10000, evaluatorFeeBps: 50 }, deployer.address]);
+    { instantThreshold: 1000000n, minChallengeBond: 1000000n, evalWindow: EW, challengeWindow: 172800n, arbitrationTimeout: 2592000n, challengeBondBps: 500, missedVerdictSlashBps: 1000, wrongVerdictSlashBps: 2500, materialDiffBps: 2000, feeBps: 100, failedChallengeEvaluatorShareBps: 5000, instantBondCoverBps: 10000, evaluatorFeeBps: 50 }, deployer.address, deployer.address, 2n ** 256n - 1n, 2n ** 256n - 1n]); // owner, pauser, maxPerJob/maxTotalLocked uncapped (local only)
   assert.equal(escrow.toLowerCase(), escrowAddr.toLowerCase());
 
   await send(deployer, usdc, erc, "mint", [deployer.address, 10_000_000_000n]);
@@ -135,6 +135,60 @@ test("kit skips jobs whose evalWindow already closed", async () => {
   assert.equal(r.lines.find((l) => l.jobId === String(id) && l.reason)?.reason ?? "unset", "window-closed", JSON.stringify(r.lines));
 });
 
+// AD-046: unscheduled jobs (no payout schedule, as on the v0.5 escrow) get a plain verdict() instead of a skip.
+// (Kept before the watcher/health tests: the health test unstakes the evaluator.)
+const CANARY_RULE = { deliverable: "sha256 of the UTF-8 string agentkoin-canary:<requestId>", outcome: "Complete if the submitted deliverableHash equals that sha256, else Reject" };
+const canarySpecLocal = (rid: string, amount: bigint) => ({ v: "agentkoin-canary/v1", requestId: rid, evaluator: evaluator.address, amount: amount.toString(), ...CANARY_RULE });
+const jcsLocal = (o: Record<string, string>) => "{" + Object.keys(o).sort().map((k) => JSON.stringify(k) + ":" + JSON.stringify(o[k])).join(",") + "}";
+const shaHex = (s: string | Buffer) => ("0x" + createHash("sha256").update(s).digest("hex")) as Hex;
+async function newUnscheduledJob(spec: Hex): Promise<bigint> {
+  const deadline = BigInt((await pc.getBlock()).timestamp) + 86400n;
+  await send(deployer, escrow, art("JobEscrow", "JobEscrow").abi, "createAndFund", [provider.address, evaluator.address, 100000n, deadline, spec]);
+  return (await pc.readContract({ address: escrow, abi: art("JobEscrow", "JobEscrow").abi, functionName: "jobCount" })) as bigint;
+}
+const submitHash = (id: bigint, h: Hex) => send(provider, escrow, art("JobEscrow", "JobEscrow").abi, "submit", [id, h]);
+
+test("unscheduled canary job: --canary <requestId> --send calls verdict(Complete, 10000) when the deliverable matches", async () => {
+  const rid = "cr_e2e_canary_ok";
+  const id = await newUnscheduledJob(shaHex(jcsLocal(canarySpecLocal(rid, 100000n)))); await submitHash(id, shaHex(`agentkoin-canary:${rid}`));
+  const r = await run("judge.ts", ["--rpc", RPC, "--escrow", escrow, "--key-file", keyPath, "--job", String(id), "--canary", rid, "--send"]);
+  const o = r.lines.find((l) => l.event === "job");
+  assert.equal(o?.action, "sent", JSON.stringify(r.lines) + r.stderr); assert.equal(o.status, "success"); assert.equal(o.fn, "verdict");
+  assert.equal(o.outcome, "Complete"); assert.equal(o.payoutBps, 10000); assert.equal(o.canary.deliverableMatches, true);
+  const j = await getJob(id); assert.equal(j.state, 4); assert.equal(j.payoutBps, 10000); assert.equal(j.reasonHash, o.reasonHash);
+});
+
+test("unscheduled canary job with a wrong deliverable: verdict(Reject, 0)", async () => {
+  const rid = "cr_e2e_canary_bad";
+  const id = await newUnscheduledJob(shaHex(jcsLocal(canarySpecLocal(rid, 100000n)))); await submitHash(id, shaHex("something else"));
+  const r = await run("judge.ts", ["--rpc", RPC, "--escrow", escrow, "--key-file", keyPath, "--job", String(id), "--canary", rid, "--send"]);
+  const o = r.lines.find((l) => l.event === "job");
+  assert.equal(o?.action, "sent", JSON.stringify(r.lines)); assert.equal(o.outcome, "Reject"); assert.equal(o.payoutBps, 0);
+  assert.equal((await getJob(id)).state, 5);
+});
+
+test("unscheduled canary job without the matching --canary id is skipped (nothing guessed)", async () => {
+  const rid = "cr_e2e_canary_unknown";
+  const id = await newUnscheduledJob(shaHex(jcsLocal(canarySpecLocal(rid, 100000n)))); await submitHash(id, shaHex(`agentkoin-canary:${rid}`));
+  const r = await run("judge.ts", ["--rpc", RPC, "--escrow", escrow, "--evaluator", evaluator.address, "--job", String(id)]);
+  assert.equal(r.lines.find((l) => l.event === "job")?.reason, "no-criteria-for-specHash");
+});
+
+test("unscheduled criteria job: all required checks pass -> verdict(Complete); one fails -> verdict(Reject)", async () => {
+  let id = await newUnscheduledJob(specHash); await submit(id);
+  let r = await run("judge.ts", kitArgs("--key-file", keyPath, "--job", String(id), "--send"));
+  let o = r.lines.find((l) => l.event === "job");
+  assert.equal(o?.action, "sent", JSON.stringify(r.lines)); assert.equal(o.fn, "verdict"); assert.equal(o.outcome, "Complete"); assert.equal(o.requiredPass, 4);
+  assert.equal((await getJob(id)).state, 4);
+  bodyMode = "wrong";
+  id = await newUnscheduledJob(specHash); await submit(id);
+  r = await run("judge.ts", kitArgs("--key-file", keyPath, "--job", String(id), "--send"));
+  bodyMode = "good";
+  o = r.lines.find((l) => l.event === "job");
+  assert.equal(o?.action, "sent", JSON.stringify(r.lines)); assert.equal(o.outcome, "Reject"); assert.equal(o.payoutBps, 0);
+  assert.equal((await getJob(id)).state, 5);
+});
+
 test("watcher flags an approaching deadline, then a missed one; health check runs", async () => {
   const id = await newJob(); await submit(id);
   const hook: any[] = []; 
@@ -175,3 +229,4 @@ test("health check flags an evaluator that left the registry (unbonding) while h
   assert.equal(h.ok, false); assert.ok(h.problems.includes("not-active-in-registry"), JSON.stringify(h));
   assert.equal(h.severity, "warning");
 });
+

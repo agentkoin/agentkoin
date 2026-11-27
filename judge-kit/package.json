@@ -1,8 +1,8 @@
 {
   "name": "@agentkoin/judge-kit",
-  "version": "0.1.4-mainnet",
+  "version": "0.1.5-mainnet",
   "type": "module",
-  "description": "AgentKoin evaluator starter kit and evalWindow watcher (JobEscrow v0.6, AD-014 verdictScheduled) and trustless job verifier (verify <jobId>). Mainnet build: Base (eip155:8453), real USDC; --network base-sepolia for the testnet.",
+  "description": "AgentKoin evaluator starter kit and evalWindow watcher (JobEscrow v0.6 verdictScheduled; verdict() for unscheduled/v0.5 and canary jobs) and trustless job verifier (verify <jobId>). Mainnet build: Base (eip155:8453), real USDC; --network base-sepolia for the testnet.",
   "license": "MIT",
   "bin": {
     "agentkoin-judge-kit": "dist/cli.js"

@@ -1,4 +1,5 @@
-// agentkoin-judge-kit verify <jobId> [--escrow 0x..] [--rpc URL] [--server URL] [--proof FILE] [--window N] [--no-sourcify] [--json]
+// agentkoin-judge-kit verify <jobId> [--escrow 0x..] [--rpc URL] [--server URL] [--proof FILE] [--window N] [--no-sourcify] [--canary REQUEST_ID[,..]] [--json]
+// Canary jobs (agentkoin-canary/v1) are recognised by recomputing the canary spec hash; pass --canary <requestId> for ids not yet published.
 // Re-runs every proof check against a Base Sepolia RPC. The service's proof is used only for hints (tx hashes, URLs) and
 // its signature is checked against the key the service publishes; every fact is re-read from the chain or re-hashed from raw
 // bytes. Read-only: no private key, no signer, no write calls. Exit 0 when no check failed, 1 otherwise, 2 on usage error.
@@ -24,7 +25,7 @@ export function parseArgs(argv) {
   return o;
 }
 
-export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, server = "https://agentcoinhq.com", proofFile, window, sourcify = true, noServer = false, client = null, fetchBytes, log = () => {}, concordium = true, ccdGrpc, ccdProxy, ccdReader = null, ccdSender = null, badge = null, fetchImpl = fetch }) {
+export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, canary = [], server = "https://agentcoinhq.com", proofFile, window, sourcify = true, noServer = false, client = null, fetchBytes, log = () => {}, concordium = true, ccdGrpc, ccdProxy, ccdReader = null, ccdSender = null, badge = null, fetchImpl = fetch }) {
   const url = rpc ?? DEFAULT_RPCS[0];
   const w = Number(window ?? (/publicnode/.test(url) ? 50000 : 200));
   client ??= createPublicClient({ chain: NET.chainId === 8453 ? base : baseSepolia, transport: http(url) });
@@ -52,6 +53,7 @@ export async function verifyJob({ jobId, escrow = DEFAULT_ESCROW, rpc, server = 
   }
   const hints = {
     fundTx: proof?.txs?.fund?.hash, submitTx: proof?.txs?.submit?.hash, verdictTx: proof?.txs?.verdict?.hash, settleTx: proof?.txs?.settle?.hash,
+    canaryRequestIds: [...(Array.isArray(canary) ? canary : String(canary ?? "").split(",")), proof?.criteria?.canary?.requestId].map((x) => String(x ?? "").trim()).filter(Boolean),
     criteriaUrls: [proof?.criteria?.url, ...(proof?.criteria?.candidateUrls ?? [])].filter(Boolean),
     deliverableUrls: [proof?.deliverable?.url, ...(proof?.deliverable?.candidateUrls ?? []), ...(!noServer && !proofFile && escrow.toLowerCase() === DEFAULT_ESCROW.toLowerCase() ? [`${server}/v1/notarize/${jobId}`] : [])].filter(Boolean),
   };
@@ -111,10 +113,10 @@ const fmt = (r) => `${r.status === "pass" ? "PASS" : r.status === "skip" ? "skip
 export async function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv);
   const jobId = a._[0];
-  if (!jobId || !/^\d+$/.test(jobId)) { console.error("usage: agentkoin-judge-kit verify <jobId> [--escrow 0x..] [--rpc URL] [--server URL] [--proof FILE] [--window N] [--no-sourcify] [--no-server] [--no-concordium] [--ccd-grpc host:port] [--ccd-proxy URL] [--ccd-sender ADDR] [--badge TOKEN] [--json]"); return 2; }
+  if (!jobId || !/^\d+$/.test(jobId)) { console.error("usage: agentkoin-judge-kit verify <jobId> [--escrow 0x..] [--rpc URL] [--server URL] [--proof FILE] [--window N] [--no-sourcify] [--no-server] [--no-concordium] [--ccd-grpc host:port] [--ccd-proxy URL] [--ccd-sender ADDR] [--badge TOKEN] [--canary REQUEST_ID[,..]] [--json]"); return 2; }
   const escrow = a.flags.escrow ?? DEFAULT_ESCROW;
   if (!ESCROWS[escrow.toLowerCase()] && !a.flags.rpc) console.error(`note: ${escrow} is not a known AgentKoin escrow`);
-  const r = await verifyJob({ jobId, escrow, rpc: a.flags.rpc, server: a.flags.server, proofFile: a.flags.proof, window: a.flags.window, sourcify: !a.flags["no-sourcify"], noServer: !!a.flags["no-server"], concordium: !a.flags["no-concordium"], ccdGrpc: a.flags["ccd-grpc"], ccdProxy: a.flags["ccd-proxy"], ccdSender: a.flags["ccd-sender"], badge: a.flags.badge });
+  const r = await verifyJob({ jobId, escrow, rpc: a.flags.rpc, server: a.flags.server, proofFile: a.flags.proof, window: a.flags.window, sourcify: !a.flags["no-sourcify"], noServer: !!a.flags["no-server"], concordium: !a.flags["no-concordium"], ccdGrpc: a.flags["ccd-grpc"], ccdProxy: a.flags["ccd-proxy"], ccdSender: a.flags["ccd-sender"], badge: a.flags.badge, canary: a.flags.canary ? String(a.flags.canary).split(",") : [] });
   if (a.flags.json) console.log(JSON.stringify(r, null, 2));
   else {
     console.log(`job ${r.jobId} on ${r.escrow} (${r.escrowVersion}) via ${r.rpc}`);

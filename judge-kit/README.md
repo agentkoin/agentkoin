@@ -24,6 +24,8 @@ Versions ending in `-mainnet` are published under the npm dist-tag `mainnet`, ve
 
 Re-runs 9 checks (job on-chain, spec hash, deliverable hash, payment flow, submit tx, verdict signer, settlement, evaluator stake, escrow bytecode via Sourcify) against a Base Sepolia RPC. It talks only to the public RPC (publicnode, then sepolia.base.org), `https://agentcoinhq.com` (optional proof hints and the signing key; `--no-server` skips them) and Sourcify. Read-only, no key. Exit 0 = no check failed.
 
+Canary jobs (since 0.1.5): `spec-hash` passes when `sha256(JCS(agentkoin-canary/v1 spec))` equals the job's specHash and `deliverable-hash` when `sha256("agentkoin-canary:<requestId>")` equals its deliverableHash. Request ids already published on x402#2887 are built in; pass `--canary <requestId>[,..]` for others. Example: `verify 42 --network base-sepolia --escrow 0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D`.
+
 Since 0.1.2-testnet it also checks, when the proof carries them: `concordium-anchor` (the proof's hash, minus `signature`, `anchors` and `badges`, is anchored in a finalized Concordium testnet RegisterData tx; reads the public wallet-proxy and CCDScan, or `--ccd-grpc host:port`; `--no-concordium` skips) and `evaluator-badge` (the evaluator is backed by a Concordium Agent Registry badge whose Agent Card lists its address; the badge comes from the proof's `badges.concordium`, `--badge TOKEN` overrides). Both skip rather than fail when their data or a node is unavailable. `@concordium/web-sdk` is an optional dependency, used only for the gRPC path.
 
 ## Setup (from source)
@@ -44,9 +46,15 @@ Default is dry-run: nothing is signed or sent.
     node src/judge.ts --key-file ./my.key --criteria <file|url> --job 3 --send --allow-public # sign and send
     node src/judge.ts --criteria <file|url> --evaluator 0xYOU --loop --interval 30
 
-Key: `--key-file` (hex private key in a file) or env `JUDGE_PRIVATE_KEY`. The key is never printed. `--send` requires a key; on a non-loopback RPC it also requires `--allow-public`. Unscheduled (v0.5) jobs are skipped (they use `verdict()`, not implemented here).
+Key: `--key-file` (hex private key in a file) or env `JUDGE_PRIVATE_KEY`. The key is never printed. `--send` requires a key; on a non-loopback RPC it also requires `--allow-public`.
 
-Output fields per job: `action` = `dry-run | sent | skip | simulation-failed | error`, `remainingSeconds`, `deadline`, `results`, `passMask`, `requiredPass`, `reasonHash`, `receipt`; when sent: `txHash`, `status`, `withinWindow`.
+Since 0.1.5: unscheduled jobs (no payout schedule, which includes every job on the v0.5 Sepolia escrow `0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D`) get a plain `verdict(jobId, outcome, payoutBps, reasonHash)` instead of a skip:
+- canary jobs (`agentkoin-canary/v1`): pass `--canary <requestId>` (repeatable; ids already published on x402#2887 are built in). The kit rebuilds the canary spec from the request id and the job's evaluator and amount, and only acts if `sha256(JCS(spec)) == specHash`. Complete (10000) iff `deliverableHash == sha256("agentkoin-canary:<requestId>")`, else Reject (0);
+- criteria jobs: Complete (10000) iff every required check passes, else Reject (0).
+
+    node src/judge.ts --network base-sepolia --escrow 0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D --evaluator 0xYOU --canary cr_... --job 44   # dry-run
+
+Output fields per job: `action` = `dry-run | sent | skip | simulation-failed | error`, `fn` (`verdictScheduled | verdict`), `scheduled`, `remainingSeconds`, `deadline`, `results`, `passMask`, `requiredPass`, `outcome`/`payoutBps` (verdict), `canary` (canary jobs), `reasonHash`, `receipt`; when sent: `txHash`, `status`, `withinWindow`.
 
 ## Watcher (`src/watch.ts`)
 Read-only. For each `Submitted` job: `deadline = submittedAt + evalWindow` (window from the job's pinned config version); `remainingSeconds = deadline - latest block timestamp`.
@@ -72,7 +80,7 @@ Options: `--key <file>` (or `--key-file`, env `JUDGE_PRIVATE_KEY`), `--name` (re
 
 ## Tests
     npm test
-Needs `anvil` and `forge build` output in `../out`. Starts a local anvil (chain id 84532, 127.0.0.1:8611), deploys MockUSDC + EvaluatorRegistry + JobEscrow, and runs the kit and watcher against it. No public network is contacted.
+Needs `anvil` and `forge build` output in `../out`. Starts a local anvil (chain id 84532, 127.0.0.1:8611), deploys MockUSDC + EvaluatorRegistry + JobEscrow, and runs the kit and watcher against it. No public network is contacted. `JUDGE_KIT_NETWORK_TESTS=1 npm test` also runs read-only checks against Base Sepolia jobs 42 and 43 (verify via the public RPC, and a judge dry-run on a local anvil fork of the v0.5 escrow).
 
 ## Limits
 - Built-in checks cover the job 2 criteria set only; other sets need entries in `CHECKS`.
