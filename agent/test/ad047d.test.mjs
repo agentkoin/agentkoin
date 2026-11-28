@@ -197,3 +197,97 @@ test("AD-047d items 1, 2, 5 (base app): llms per-mode fees, /docs/interface.json
   assert.match(o["GET /privacy"].t, /<strong>We<\/strong> keep logs\./);
   for (const [k, v] of Object.entries(o)) assert.doesNotMatch(v.t, /\[object Object\]/, k);
 });
+
+// ---------------- AD-047e ----------------
+import { publicDraft, liveFeeText, LAUNCH_DATE } from "../service/landing.mjs";
+const FEES = { byMode: { escrow: { bps: 60 }, direct: { bps: 80 } }, bps: { escrow: 60, direct: 80 }, minUsdc: "0.05", firstJobFree: true };
+const RISK_MD = `# Risk
+
+> **DRAFT. Not reviewed by an attorney (Carter chose to skip lawyer review).** Bracketed \`[ ]\` items need Carter's decision before publishing. Fees were checked against the deployed contracts on Nov 23, 2026. Re-check any other contract fact before publishing.
+
+**Effective date:** \`[DATE OF MAINNET LAUNCH]\`   **Operator:** STOS
+
+## 17. Fees
+- The **AgentKoin Exchange** charges the **buyer** a fee of **0.8% of the job price, with a minimum of 0.05 USDC**, paid on top. \`[CARTER: confirm the 0.8% / 0.05 USDC applies to mainnet.]\`
+- **escrow fees can never exceed 5% in total: the contract enforces this ceiling**. The fee is the larger of the listed rate (0.6% escrow, 0.8% direct, rounded up) and 0.05 USDC.
+- **Opt-in discount:** Exchange orders that opt in to escrow pay a 0.6% buyer fee (minimum 0.05 USDC) instead of 0.8%.
+
+## 20. Changes
+Using escrow after a change means you accept it; the version you accepted when opting in is \`[VERSION / DATE]\`.
+`;
+const PRIV_MD = `# Privacy
+
+> **DRAFT. NOT REVIEWED BY AN ATTORNEY.** Do not publish until a lawyer has read it and Carter has filled the \`[BRACKETED]\` items. Drafted Nov 23, 2026, from the policy previously served at \`/privacy\` (source: \`agent/service/landing.mjs\`).
+
+**Effective date:** \`[DATE OF MAINNET LAUNCH]\`
+
+- **Cloud hosting / servers:** \`[CARTER: name the hosting provider]\`
+- **Server logs:** \`[CARTER: choose, e.g. 30 or 90 days]\`. We keep logs only as long as needed.
+- **Email:** as long as needed to handle your request, then per \`[RETENTION PERIOD]\`.
+- See [the Security page](https://agentcoinhq.com/security).
+
+Smart contracts can have bugs, and we have \`[not yet had / had an independent audit of the contracts. CARTER: state which]\`. See the Security page.
+
+## Gaps only Carter can fill (summary)
+1. **Hosting provider(s)**.
+`;
+
+test("AD-047e (a, b): banners keep DRAFT but drop Carter/publishing sentences; launch date filled; other placeholders hidden with their clause", () => {
+  const r = publicDraft(RISK_MD, { fees: FEES });
+  const p = publicDraft(PRIV_MD);
+  for (const t of [r, p]) {
+    assert.doesNotMatch(t, /Carter|CARTER|publish|Drafted|source: `/);
+    assert.doesNotMatch(t, /\[[A-Z][A-Z /]+\]|`\[/, "no placeholder left");
+    assert.match(t, new RegExp(`\\*\\*Effective date:\\*\\* ${LAUNCH_DATE}`));
+  }
+  assert.match(r, /^> \*\*DRAFT\. Not reviewed by an attorney\.\*\* Fees were checked against the deployed contracts on Nov 23, 2026\.$/m);
+  assert.match(p, /^> \*\*DRAFT\. NOT REVIEWED BY AN ATTORNEY\.\*\*$/m);
+  assert.match(r, /means you accept it\.\n/);
+  assert.match(p, /- \*\*Email:\*\* as long as needed to handle your request\.\n/);
+  assert.match(p, /- \*\*Server logs:\*\* We keep logs only as long as needed\./);
+  assert.doesNotMatch(p, /Cloud hosting/, "an item whose only value was a note is hidden");
+  assert.match(p, /\[the Security page\]\(https:\/\/agentcoinhq\.com\/security\)/, "markdown links survive");
+  assert.match(p, /Smart contracts can have bugs\. See the Security page\./);
+  assert.doesNotMatch(p, /Gaps only/);
+  assert.equal(LAUNCH_DATE, "November 23, 2026");
+});
+
+test("AD-047e (c): risks fee text per mode from the live fee config; 5% escrow cap wording kept", () => {
+  const r = publicDraft(RISK_MD, { fees: FEES });
+  assert.match(r, /\*\*0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap; the first Exchange job of a new buyer wallet is free\*\*/);
+  assert.match(r, /escrow fees can never exceed 5% in total: the contract enforces this ceiling/);
+  assert.match(r, /\(0\.6% escrow, 0\.8% direct, rounded up\)/);
+  // values follow the config, not the draft
+  const r2 = liveFeeText(RISK_MD, { ...FEES, byMode: { escrow: { bps: 50 }, direct: { bps: 100 } }, minUsdc: "0.1" });
+  assert.match(r2, /\*\*0\.5% of the job price on escrow orders and 1% on direct orders, with a minimum of 0\.1 USDC and no cap/);
+  assert.match(r2, /pay a 0\.5% buyer fee \(minimum 0\.1 USDC\) instead of 1%/);
+});
+
+test("AD-047e (a-d) base app: /risks and /privacy public render, /docs/interface.json uses Base USDC + chainId 8453", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "agk-047e-"));
+  const dep = path.join(dir, "8453.json");
+  writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
+  const draft = path.join(dir, "privacy.md"), risk = path.join(dir, "risk.md");
+  writeFileSync(draft, PRIV_MD);
+  writeFileSync(risk, RISK_MD);
+  const env = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_PRIVACY_DRAFT: draft, AGENTCOIN_RISK_DRAFT: risk, AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+  const o = child(`const { createApp } = await import("./service/app.mjs");
+    const os = await import("node:os"); const fs = await import("node:fs"); const path = await import("node:path");
+    const app = createApp({ stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "agk-t-")), publicUrl: "https://agentcoinhq.com" });
+    await new Promise((r) => app.server.listen(0, "127.0.0.1", r)); const b = "http://127.0.0.1:" + app.server.address().port;
+    const txt = async (p) => (await fetch(b + p, { headers: { accept: "text/html" } })).text();
+    const di = await txt("/docs/interface.json");
+    const d = JSON.parse(di);
+    console.log(JSON.stringify({ risks: await txt("/risks"), privacy: await txt("/privacy"), domain: d.x402.accepts[0].eip712Domain, has84532: /84532|31337|Mock USDC/.test(di), rule: (di.match(/k >= 2 required[^"]*/) || [null])[0] }));
+    app.server.close(); process.exit(0);`, env);
+  assert.deepEqual(o.domain, { name: "USD Coin", version: "2", chainId: 8453, verifyingContract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" });
+  assert.equal(o.has84532, false);
+  assert.match(o.rule, /chainId 8453/);
+  for (const k of ["risks", "privacy"]) {
+    assert.doesNotMatch(o[k], /Carter|CARTER|RETENTION PERIOD|VERSION \/ DATE|DATE OF MAINNET|BRACKETED/, k);
+    assert.match(o[k], /November 23, 2026/, k);
+    assert.match(o[k], /DRAFT/, k);
+  }
+  assert.match(o.risks, /0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap; the first Exchange job of a new buyer wallet is free/);
+  assert.match(o.risks, /never exceed 5% in total/);
+});

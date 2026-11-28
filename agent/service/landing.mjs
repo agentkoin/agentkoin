@@ -636,10 +636,59 @@ export function stripInternalNotes(md) {
     .replace(/[ \t]+$/gm, "");
 }
 
-export function risksHtml({ md = null, version, alt, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
+/**
+ * AD-047e: public render of a legal draft (source file unchanged).
+ *  - internal notes removed (stripInternalNotes)
+ *  - leading draft banner: keeps the bold DRAFT line, drops sentences naming Carter or about publishing/sourcing the draft
+ *  - "## Gaps only Carter can fill" style sections removed
+ *  - [DATE OF MAINNET LAUNCH] -> launchDate; every other `[PLACEHOLDER]` hidden together with the clause that introduces it
+ *  - list items left with only a bold label (their value was a note) are hidden
+ *  - fees: when given, the Exchange fee sentences are rendered from the live fee config
+ */
+export const LAUNCH_DATE = "November 23, 2026";
+const INTERNAL_SENTENCE = /Carter|lawyer has read|before publishing|Do not publish|\bDrafted\b|source: `/i;
+export function publicDraft(md, { launchDate = LAUNCH_DATE, fees = null } = {}) {
+  let t = stripInternalNotes(String(md));
+  // banner blockquote lines
+  t = t.replace(/^> (.*)$/gm, (_, line) => {
+    const m = line.match(/^(\*\*[^*]+\*\*)\s*(.*)$/);
+    const bold = m ? m[1].replace(/\s*\([^)]*Carter[^)]*\)/g, "") : null;
+    const rest = (m ? m[2] : line).split(/(?<=\.)\s+(?=[A-Z`*(])/).filter((x) => x && !INTERNAL_SENTENCE.test(x)).join(" ");
+    const out = [bold, rest].filter(Boolean).join(" ").trim();
+    return out ? `> ${out}` : "";
+  });
+  // internal sections (heading naming Carter) up to the next heading of the same or higher level
+  t = t.replace(/^(#{2,6}) [^\n]*Carter[^\n]*\n[\s\S]*?(?=^#{1,6} |(?![\s\S]))/gm, (all, h) => "");
+  // placeholders
+  t = t.replace(/`?\[DATE OF MAINNET LAUNCH\]`?/g, launchDate);
+  const PH = "`\\[[^\\]\\n`]+\\]`|\\[[A-Z][A-Z0-9 /_-]{2,}\\](?!\\()";
+  t = t.replace(new RegExp(`(?:[,;] [^,;.\\n\`]*?)?(?:${PH})`, "g"), "");
+  // tidy what the removals leave behind
+  t = t.replace(/^\s*[-*] \*\*[^*\n]+\*\*[ \t]*\.?[ \t]*$\n?/gm, "");
+  t = t.replace(/(\*\*[^*\n]+:\*\*)\.\s+/g, "$1 ");
+  t = t.replace(/[ \t]+([.,;:])/g, "$1").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+  if (fees) t = liveFeeText(t, fees);
+  return t;
+}
+/** Exchange buyer fee sentences of the risk draft, from the live fee config (exchange.fees().exchangeFee); unmatched text is left as is. */
+export function liveFeeText(t, f) {
+  const bm = f.byMode ?? {};
+  const esc = bm.escrow?.bps, dir = bm.direct?.bps ?? (typeof f.bps === "number" ? f.bps : null);
+  if (dir == null) return t;
+  const pct = (b) => `${b / 100}%`;
+  const min = `${f.minUsdc} USDC`;
+  const first = f.firstJobFree ? "; the first Exchange job of a new buyer wallet is free" : "";
+  const rate = esc != null && esc !== dir ? `**${pct(esc)} of the job price on escrow orders and ${pct(dir)} on direct orders, with a minimum of ${min} and no cap${first}**` : `**${pct(dir)} of the job price, with a minimum of ${min} and no cap${first}**`;
+  return t
+    .replace(/\*\*0\.8% of the job price, with a minimum of 0\.05 USDC\*\*/g, rate)
+    .replace(/\(0\.6% escrow, 0\.8% direct, rounded up\)/g, esc != null ? `(${pct(esc)} escrow, ${pct(dir)} direct, rounded up)` : `(${pct(dir)}, rounded up)`)
+    .replace(/pay a 0\.6% buyer fee \(minimum 0\.05 USDC\) instead of 0\.8%/g, esc != null ? `pay a ${pct(esc)} buyer fee (minimum ${min}) instead of ${pct(dir)}` : `pay the same ${pct(dir)} buyer fee (minimum ${min})`);
+}
+
+export function risksHtml({ md = null, version, alt, fees = null, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
   const u = (x) => String(Number(x) / 1e6);
   const body = md
-    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(stripInternalNotes(String(md)).replace(/^# .*\n/, ""))}`
+    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(publicDraft(md, { fees }).replace(/^# .*\n/, ""))}`
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
 <ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
 <li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>
@@ -656,7 +705,7 @@ ${t.html}
 
 /** Base mainnet privacy page rendered from the mainnet draft file; always carries the draft banner. */
 export function privacyDraftHtml({ md, version, alt }) {
-  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(stripInternalNotes(String(md)).replace(/^# .*\n/, ""))}`);
+  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(publicDraft(md).replace(/^# .*\n/, ""))}`);
   const main = `${pageHeader({ crumb: "Privacy", h1: "<h1>Privacy policy (draft)</h1>", lede: "How the agentcoinhq.com website and the AgentKoin API on Base handle information. Draft pending legal review." })}
 <div class="wrap ibody">${t.toc}<div class="prose">
 ${t.html}
