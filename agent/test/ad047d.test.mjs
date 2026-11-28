@@ -1,0 +1,199 @@
+// AD-047d: per-mode top-level fees, payout timing before signing, OrderIntentV2 (binds mode/seller/price/fee/total/criteria hash),
+// explicit fee_status, and render-time removal of internal drafting notes from the legal drafts.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import Database from "better-sqlite3";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { getAddress, keccak256, toBytes } from "viem";
+import { Exchange } from "../exchange/exchange.mjs";
+import { OrderIntents, ORDER_INTENT_V2_TYPES } from "../exchange/orderintent.mjs";
+import { feeLine } from "../exchange/discovery.mjs";
+import { stripInternalNotes, risksHtml, privacyDraftHtml } from "../service/landing.mjs";
+import { ABI } from "../lib/config.mjs";
+import { jcs } from "../lib/canonical.mjs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+const ESCROW = "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D";
+const FACTORY = "0x32174eFD01e600E621Cf3f0D19Ff694483B19b95";
+const acct = () => privateKeyToAccount(generatePrivateKey());
+const seller = acct(), buyer = acct(), buyer2 = acct(), REF = acct(), FEE = acct(), internal = acct();
+
+function mk({ escrowDefault = "optin", escrowFeeBps = 60, timing = { version: 1, challengeWindow: 172800, evalWindow: 86400, instantThreshold: 1_000_000n, readAt: "2026-11-28T00:00:00.000Z" }, firstJobFree = true } = {}) {
+  const db = new Database(":memory:");
+  let t = Date.parse("2026-11-28T12:00:00Z");
+  const ex = new Exchange({
+    db, publicUrl: "https://ex.test", now: () => t, signerKey: generatePrivateKey(), internalAddresses: () => [internal.address, REF.address], referenceEvaluator: REF.address,
+    feeRecipient: FEE.address, escrowDefault, escrowFeeBps, firstJobFree, limits: { maxJobAmount: 100_000_000n },
+    payoutTiming: () => timing,
+    chain: { usdc: USDC, escrow: ESCROW, escrowAbi: ABI.escrow, routeFactory: FACTORY, readJob: async () => null, routeFor: async (o) => getAddress("0x" + keccak256(toBytes(jcs({ ...o, amount: String(o.amount), deadlineSeconds: String(o.deadlineSeconds) }))).slice(26)), verifyFeeTransfer: async () => true },
+    evaluators: async () => [{ address: REF.address, active: true, stake: "2000000", availableExposure: "20000000", default: true }],
+    probe: async () => ({ status: 200, latencyMs: 1 }),
+    fetchBytes: async () => Buffer.from("{}"),
+  });
+  new OrderIntents(ex, {});
+  return { ex, now: () => t };
+}
+async function makeListing(ex, now, price = "20000000") {
+  const l = { title: "Summarize", endpoint: "https://seller.example/api", protocols: ["http"], labels: ["summarize"], skills: [{ skill_id: "summarize", name: "Summarize", price, sla_seconds: 3600, deliverable_schema: { type: "object", required: ["summary"], properties: { summary: { type: "string" } } } }] };
+  const e = await ex.createListing({ listing: l, seller: seller.address }).catch((x) => x);
+  const exp = String(Math.floor(now() / 1000) + 600);
+  const td = ex.typedData(seller.address, e.extra.normalisedListing, exp);
+  const signature = await seller.signTypedData({ ...td, message: { ...td.message, expiresAt: BigInt(exp) } });
+  return (await ex.createListing({ listing: l, seller: seller.address, expiresAt: exp, signature })).listing;
+}
+const signV2 = (who, td) => who.signTypedData({ ...td, message: { ...td.message, price: BigInt(td.message.price), fee: BigInt(td.message.fee), total: BigInt(td.message.total), expiresAt: BigInt(td.message.expiresAt), nonce: BigInt(td.message.nonce) } });
+
+test("AD-047d item 3: optin fees() has no single top-level rate; escrow-only keeps numbers; feeLine has no [object Object]", () => {
+  const { ex } = mk();
+  const f = ex.fees();
+  assert.deepEqual(f.exchangeFeeBps, { escrow: 60, direct: 80 });
+  assert.deepEqual(f.exchangeFee.bps, { escrow: 60, direct: 80 });
+  assert.equal(f.exchangeFee.percent, "0.6% escrow / 0.8% direct");
+  assert.deepEqual(f.exchangeFee.minAppliesBelow, { escrow: String((50000n * 10000n) / 60n), direct: "6250000" });
+  const line = feeLine({ fees: f, freeJudgingThrough: "x" });
+  assert.doesNotMatch(line, /object Object|undefined/);
+  assert.match(line, /60 bps \(0\.6%\) on escrow orders, 80 bps \(0\.8%\) on direct orders/);
+  const { ex: ex2 } = mk({ escrowDefault: "always", escrowFeeBps: undefined });
+  assert.equal(ex2.fees().exchangeFeeBps, 80);
+  assert.equal(ex2.fees().exchangeFee.percent, "0.8%");
+});
+
+test("AD-047d item 6: escrow quote/hire head carries payout timing from the on-chain config option; direct says immediate", async () => {
+  const { ex, now } = mk({ timing: { version: 3, challengeWindow: 7200, evalWindow: 600, instantThreshold: 0n, readAt: "t" } });
+  const l = await makeListing(ex, now);
+  const o = await ex.hire({ listing_id: l.listing_id, buyer: buyer.address, mode: "escrow" });
+  assert.equal(o.payout_timing.challenge_window_seconds, 7200, "value comes from the option, not a constant");
+  assert.match(o.payout_timing.when, /2h challenge window \(7200 s\)/);
+  assert.match(o.payout_timing.source, /config v3/);
+  assert.equal(o.payout_timing.instant_release, "off");
+  const d = await ex.hire({ listing_id: l.listing_id, buyer: buyer2.address, mode: "direct" });
+  assert.match(d.payout_timing.when, /^immediately/);
+  const cards = ex.cardQuotes(ex._row(l.listing_id), ex._row(l.listing_id).doc.skills[0]);
+  assert.equal(cards.escrow.payout_timing.challenge_window_seconds, 7200);
+  const { ex: ex3, now: n3 } = mk({ timing: null });
+  const l3 = await makeListing(ex3, n3);
+  const o3 = await ex3.hire({ listing_id: l3.listing_id, buyer: buyer.address, mode: "escrow" });
+  assert.equal(o3.payout_timing.challenge_window_seconds, null, "unknown until read; never a hardcoded default");
+});
+
+test("AD-047d item 7: OrderIntentV2 binds terms (409 TERMS_CHANGED on a different fee); v1 still verifies; fee_status explicit", async () => {
+  const { ex: exF, now: nF } = mk();
+  const lF = await makeListing(exF, nF);
+  const first = await exF.intents.hire({ listing_id: lF.listing_id, skill_id: "summarize", buyer: buyer.address, input: { text: "hi" }, mode: "direct" });
+  assert.equal(first.fee_status, "waived-first-job", "first order of a new buyer wallet");
+  const { ex, now } = mk({ firstJobFree: false });
+  const l = await makeListing(ex, now);
+  const exp = Math.floor(now() / 1000) + 600;
+  const input = { text: "hi" };
+  // unsigned path suggests v2 when the mode is known
+  const u = await ex.intents.hire({ listing_id: l.listing_id, skill_id: "summarize", buyer: buyer.address, input, mode: "direct" });
+  assert.equal(u.deprecated.orderIntent.intent_version, 2);
+  assert.equal(u.deprecated.orderIntent.eip712_v2.primaryType, "OrderIntentV2");
+  assert.deepEqual(ORDER_INTENT_V2_TYPES.OrderIntentV2.map((x) => x.name).filter((n) => ["mode", "seller", "price", "fee", "total", "criteriaHash"].includes(n)), ["mode", "seller", "price", "fee", "total", "criteriaHash"]);
+  assert.equal(u.fee_status, "due");
+  // v2 signed for buyer2 (fee due) in escrow mode
+  const terms = ex.intents.terms({ buyer: buyer2.address, listingId: l.listing_id, skillId: "summarize", mode: "escrow" });
+  assert.equal(terms.fee, "120000"); // 0.6% of 20 USDC
+  assert.equal(terms.total, "20120000");
+  assert.equal(terms.seller, seller.address);
+  assert.match(terms.criteriaHash, /^0x[0-9a-f]{64}$/);
+  const base = { buyer: buyer2.address, listingId: l.listing_id, skillId: "summarize", input, evaluator: null };
+  const td = ex.intents.typedDataV2({ ...base, terms, expiresAt: exp, nonce: 7 });
+  const sig = await signV2(buyer2, td);
+  const v = await ex.intents.hire({ listing_id: l.listing_id, skill_id: "summarize", buyer: buyer2.address, input, mode: "escrow", signature: sig, expiresAt: String(exp), nonce: "7", intent_version: 2 });
+  assert.equal(v.agentVerification.intent_version, 2);
+  assert.equal(v.agentVerification.terms_bound, true);
+  assert.equal(v.agentVerification.signed_terms.fee, "120000");
+  assert.equal(v.fee_status, "due");
+  assert.equal(ex.orderView(ex._order(v.order_id)).fee_status, "due");
+  // same v2 terms but signed as direct: server recomputes direct terms (0.8%), so the signature no longer matches -> 409
+  const tdBad = ex.intents.typedDataV2({ ...base, terms: { ...terms, mode: "direct" }, expiresAt: exp, nonce: 8 });
+  const bad = await ex.intents.hire({ listing_id: l.listing_id, skill_id: "summarize", buyer: buyer2.address, input, mode: "direct", signature: await signV2(buyer2, tdBad), expiresAt: String(exp), nonce: "8", intent_version: 2 }).catch((e) => e);
+  assert.equal(bad.status, 409);
+  assert.equal(bad.extra.code, "TERMS_CHANGED");
+  assert.equal(bad.extra.current_terms.fee, "160000");
+  // auto-detect (no intent_version): a v2 signature is accepted
+  const td9 = ex.intents.typedDataV2({ ...base, terms: ex.intents.terms({ ...base, mode: "direct" }), expiresAt: exp, nonce: 9 });
+  const v9 = await ex.intents.hire({ listing_id: l.listing_id, skill_id: "summarize", buyer: buyer2.address, input, mode: "direct", signature: await signV2(buyer2, td9), expiresAt: String(exp), nonce: "9" });
+  assert.equal(v9.agentVerification.intent_version, 2);
+  // v1 (old clients) still verifies, marked terms_bound:false
+  const td1 = ex.intents.typedData({ ...base, expiresAt: exp, nonce: 10 });
+  const s1 = await buyer2.signTypedData({ ...td1, message: { ...td1.message, expiresAt: BigInt(exp), nonce: 10n } });
+  const v1 = await ex.intents.hire({ listing_id: l.listing_id, skill_id: "summarize", buyer: buyer2.address, input, mode: "direct", signature: s1, expiresAt: String(exp), nonce: "10" });
+  assert.equal(v1.agentVerification.intent_version, 1);
+  assert.equal(v1.agentVerification.terms_bound, false);
+  // direct receipt without fee proof -> fee_status unproven; with proof -> collected
+  const unp = await ex.recordDirectPayment(v1.order_id, { paymentTx: "0x" + "a".repeat(64) }).catch((e) => e);
+  assert.equal(unp.status, 402);
+  assert.equal(ex.orderView(ex._order(v1.order_id)).fee_status, "unproven");
+  const paid = await ex.recordDirectPayment(v1.order_id, { paymentTx: "0x" + "a".repeat(64), feeTx: "0x" + "b".repeat(64) });
+  assert.equal(paid.status, "paid");
+  assert.equal(paid.fee_status, "collected");
+});
+
+test("AD-047d item 5: internal [CARTER/DEVELOPER/LAWYER/CONFIRM/SOFTENED] notes are removed at render; placeholders stay", () => {
+  const md = "# T\n\n- Direct pay is final. `[CARTER: confirm wording.]`\n- Window: 48 hours (`[CARTER/DEVELOPER: confirm deployed value]`).\n- **Server logs:** `[CARTER: choose, e.g. 30 or 90 days]`. We keep logs.\n- we have `[not yet had / had an audit. CARTER: state which]`.\n- Effective `[DATE OF MAINNET LAUNCH]`. `[LAWYER: confirm]` `[CONFIRM at launch]` `[SOFTENED from the original claim, see report.]`\n";
+  const out = stripInternalNotes(md);
+  assert.doesNotMatch(out, /CARTER|DEVELOPER|LAWYER|CONFIRM|SOFTENED/);
+  assert.match(out, /Direct pay is final\.\n/);
+  assert.match(out, /48 hours\./);
+  assert.match(out, /\*\*Server logs:\*\*\. We keep logs\./);
+  assert.match(out, /\[not yet had \/ had an audit\.\]/);
+  assert.match(out, /\[DATE OF MAINNET LAUNCH\]/);
+  for (const h of [risksHtml({ md, version: "v" }), privacyDraftHtml({ md, version: "v" })]) assert.doesNotMatch(h, /CARTER|DEVELOPER|LAWYER|SOFTENED/);
+});
+
+// base (mainnet) app: llms.txt Exchange line per mode, /docs/interface.json served, /risks + /privacy without internal notes, no [object Object]
+function child(code, env) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("AGENTCOIN_")));
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: AGENT, env: { ...clean, ...env }, encoding: "utf8", timeout: 60_000 });
+  const line = r.stdout.trim().split("\n").pop();
+  try {
+    return JSON.parse(line);
+  } catch {
+    throw new Error(`child failed: ${r.stderr || r.stdout}`);
+  }
+}
+const ANVIL = { AGENTCOIN_RELAYER_KEY: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba", AGENTCOIN_PROVIDER_KEY: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a", AGENTCOIN_EVALUATOR_KEY: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6", AGENTCOIN_DEPLOYER_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", AGENTCOIN_OPERATOR_KEY: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a" };
+const PROBE = (paths) => `const { createApp } = await import("./service/app.mjs");
+  const os = await import("node:os"); const fs = await import("node:fs"); const path = await import("node:path");
+  const app = createApp({ stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "agk-t-")), publicUrl: "https://agentcoinhq.com" });
+  await new Promise((r) => app.server.listen(0, "127.0.0.1", r)); const b = "http://127.0.0.1:" + app.server.address().port; const o = {};
+  for (const [m, p, body] of ${JSON.stringify(paths)}) { const r = await fetch(b + p, { method: m, headers: { "content-type": "application/json", accept: "text/html" }, body: body ? JSON.stringify(body) : undefined }); o[m + " " + p] = { s: r.status, t: (await r.text()).slice(0, 20000) }; }
+  app.server.close(); console.log(JSON.stringify(o)); process.exit(0);`;
+
+test("AD-047d items 1, 2, 5 (base app): llms per-mode fees, /docs/interface.json 200, notes stripped on /risks and /privacy", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "agk-047d-"));
+  const dep = path.join(dir, "8453.json");
+  writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
+  const draft = path.join(dir, "privacy.md");
+  writeFileSync(draft, "# Title\n\n## 1. Short\n\n- **We** keep logs. `[CARTER: choose 30 or 90 days]`\n- No KYC. `[CARTER/LAWYER: confirm]`\n");
+  const risk = path.join(dir, "risk.md");
+  writeFileSync(risk, "# Risk\n\n## Fees\n\n- Fees can **never exceed 5%**. `[DEVELOPER: confirm deployed value]`\n");
+  const env = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_PRIVACY_DRAFT: draft, AGENTCOIN_RISK_DRAFT: risk, AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+  const o = child(PROBE([["GET", "/llms.txt"], ["GET", "/docs/interface.json"], ["GET", "/risks"], ["GET", "/privacy"], ["GET", "/QUICKSTART-AGENTS.md"], ["GET", "/exchange/v1/fees"], ["GET", "/exchange/llms.txt"]]), env);
+  const llms = o["GET /llms.txt"];
+  assert.equal(llms.s, 200);
+  const line = llms.t.split("\n").find((l) => l.startsWith("- AgentKoin Exchange"));
+  assert.ok(line, "Exchange line present");
+  assert.doesNotMatch(line, /fees 0|every hire is an escrow job|testnet/);
+  assert.match(line, /"escrow".*"direct"/);
+  assert.match(line, /buyer fee 0\.6% escrow \/ 0\.8% direct, minimum 0\.05 USDC, no cap, first Exchange job free for a new buyer wallet/);
+  const di = o["GET /docs/interface.json"];
+  assert.equal(di.s, 200);
+  assert.match(di.t, /"v": ?"agentcoin-interface\/0\.1\.2"/); // body is truncated to 20 kB by the probe
+  assert.doesNotMatch(di.t, /127\.0\.0\.1:4020/);
+  for (const k of ["GET /risks", "GET /privacy"]) {
+    assert.equal(o[k].s, 200, k);
+    assert.doesNotMatch(o[k].t, /CARTER|DEVELOPER|LAWYER/, k);
+  }
+  assert.match(o["GET /privacy"].t, /<strong>We<\/strong> keep logs\./);
+  for (const [k, v] of Object.entries(o)) assert.doesNotMatch(v.t, /\[object Object\]/, k);
+});

@@ -28,7 +28,8 @@ const fmtUsdc = (baseUnits) => {
 export function feeFacts(fees) {
   const f = fees?.exchangeFee;
   const b = fees?.beta;
-  const bps = Number(fees?.exchangeFeeBps ?? f?.bps ?? 0);
+  const raw = fees?.exchangeFeeBps ?? f?.bps ?? 0;
+  const bps = typeof raw === "object" && raw ? Math.max(0, ...Object.values(raw).map(Number)) : Number(raw); // per-mode (AD-047d): >0 if any mode charges
   return {
     bps,
     percent: f?.percent ?? (bps ? `${bps / 100}%` : "0%"),

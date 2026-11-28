@@ -578,6 +578,8 @@ export function createApp(opts = {}) {
       limits: { maxJobAmount: cfg.facilitatorMaxAmount, ...(opts.exchangeLimits ?? {}) },
       // appeal path shown on every quote, from JobEscrow.arbitrator() (read once at start; address(0) = disputes off)
       appeal: () => exchangeAppeal,
+      // AD-047d: payout timing shown before signing, from JobEscrow.currentConfig() (refreshed every 10 min; never hardcoded)
+      payoutTiming: () => exchangeTiming,
       firstJobFree: opts.exchangeFirstJobFree ?? env.AGENTCOIN_EXCHANGE_FIRST_JOB_FREE !== "0",
     });
   const openJobs = (exchange.jobs ??= new OpenJobs(exchange, { evaluatorOnboarding: () => onboarding(), limits: opts.openJobLimits }));
@@ -591,6 +593,15 @@ export function createApp(opts = {}) {
   // EIP-712 OrderIntent for POST /exchange/v1/orders + MCP place_order (0.5.39). Unsigned orders stay accepted (deprecated) unless AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT=1.
   if (!exchange.intents) new OrderIntents(exchange, { require: opts.requireOrderIntent ?? env.AGENTCOIN_EXCHANGE_REQUIRE_ORDER_INTENT === "1" });
   let exchangeAppeal = null;
+  let exchangeTiming = null;
+  const refreshExchangeTiming = async () => {
+    try {
+      const [ver, cfgOn] = await Promise.all([read(contracts().escrow, "currentConfigVersion"), read(contracts().escrow, "currentConfig")]);
+      exchangeTiming = { version: Number(ver), challengeWindow: Number(cfgOn.challengeWindow), evalWindow: Number(cfgOn.evalWindow), instantThreshold: BigInt(cfgOn.instantThreshold), readAt: new Date().toISOString() };
+    } catch {}
+  };
+  refreshExchangeTiming();
+  if (!opts.noTimers) setInterval(refreshExchangeTiming, 600_000).unref?.();
   (async () => {
     try {
       const a = await read(contracts().escrow, "arbitrator");
@@ -1760,7 +1771,7 @@ export function createApp(opts = {}) {
     const c = contracts();
     const d = c.d ?? {};
     const u6 = (x) => (x == null ? null : String(Number(x) / 1e6));
-    const vals = { CHAIN_ID: CHAIN_ID, BASE: URL_("").replace(/\/$/, ""), RPC: "https://mainnet.base.org", EXPLORER, USDC: c.usdc?.address, ESCROW: c.escrow?.address, REGISTRY: c.registry?.address, ROUTE_FACTORY: c.routeFactory?.address, RECOVERY_VAULT: d.recoveryVault, DEPLOY_BLOCK: d.deployBlock, MAX_PER_JOB: d.maxPerJob, MAX_TOTAL_LOCKED: d.maxTotalLocked, MAX_PER_JOB_USDC: u6(d.maxPerJob), MAX_TOTAL_LOCKED_USDC: u6(d.maxTotalLocked), MIN_STAKE: d.minStake, MIN_STAKE_USDC: u6(d.minStake), JUDGE_KIT: JUDGE_KIT_REF, ESCROW_FEE_BPS: ESCROW_FEE_BPS, LIST_FEE_BPS: exchange.fees().exchangeFeeBps };
+    const vals = { CHAIN_ID: CHAIN_ID, BASE: URL_("").replace(/\/$/, ""), RPC: "https://mainnet.base.org", EXPLORER, USDC: c.usdc?.address, ESCROW: c.escrow?.address, REGISTRY: c.registry?.address, ROUTE_FACTORY: c.routeFactory?.address, RECOVERY_VAULT: d.recoveryVault, DEPLOY_BLOCK: d.deployBlock, MAX_PER_JOB: d.maxPerJob, MAX_TOTAL_LOCKED: d.maxTotalLocked, MAX_PER_JOB_USDC: u6(d.maxPerJob), MAX_TOTAL_LOCKED_USDC: u6(d.maxTotalLocked), MIN_STAKE: d.minStake, MIN_STAKE_USDC: u6(d.minStake), JUDGE_KIT: JUDGE_KIT_REF, ESCROW_FEE_BPS: ESCROW_FEE_BPS, LIST_FEE_BPS: Number(exchange.bpsFor("direct")) };
     return readFileSync(v, "utf8").replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) => (vals[k] == null || vals[k] === "" ? `<unset: ${k}>` : String(vals[k])));
   };
   const PRIVACY_DRAFT = process.env.AGENTCOIN_PRIVACY_DRAFT ?? path.join(ROOT, "legal", "privacy-policy-mainnet-draft.md");
@@ -1771,6 +1782,19 @@ export function createApp(opts = {}) {
     const exp = new Date(Date.now() + 180 * 86400e3);
     exp.setUTCHours(0, 0, 0, 0);
     return `Contact: mailto:${SITE.contact}\nExpires: ${exp.toISOString()}\nPolicy: https://agentcoinhq.com/security\nCanonical: ${URL_("/.well-known/security.txt")}\nPreferred-Languages: en\n`;
+  };
+  // AD-047d: the Exchange line states the modes and the live per-mode fee terms (from exchange.fees(), not hardcoded)
+  const exchangeLlmsSummary = () => {
+    const f = exchange?.fees?.()?.exchangeFee;
+    const fee = !f
+      ? "fees: see the Exchange manifest"
+      : !f.recipient
+        ? "no Exchange buyer fee configured"
+        : `buyer fee ${f.byMode ? Object.entries(f.byMode).map(([m, x]) => `${x.bps / 100}% ${m}`).join(" / ") : f.percent}, minimum ${f.minUsdc} ${TESTNET ? "test USDC" : "USDC"}, no cap${f.firstJobFree ? ", first Exchange job free for a new buyer wallet" : ""}`;
+    const modes = exchange?.escrowMode === "optin"
+      ? 'every hire states its mode: "escrow" (JobEscrow job judged by a staked evaluator) or "direct" (pay the provider, no escrow)'
+      : "every hire is an escrow job judged by a staked evaluator";
+    return `${TESTNET ? "testnet " : ""}agent marketplace; ${modes}; ${fee}`;
   };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
@@ -1785,7 +1809,7 @@ export function createApp(opts = {}) {
 - Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
-- AgentKoin Exchange (testnet agent marketplace; every hire is an escrow job judged by a staked evaluator; fees 0): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
+- AgentKoin Exchange (${exchangeLlmsSummary()}): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
 - Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
 - OpenAPI: ${links.openapi}
@@ -2208,6 +2232,12 @@ export function createApp(opts = {}) {
         if (p === "/EVALUATORS.md") return send_(res, 200, docText("EVALUATORS.md"), "text/markdown; charset=utf-8");
         if (p === "/QUICKSTART-AGENTS.md") return send_(res, 200, docText("QUICKSTART-AGENTS.md"), "text/markdown; charset=utf-8");
         if (p === "/openapi.json") return json(res, 200, await openapi());
+        // AD-047d: the A2A card's documentationUrl (signed content, unchanged) points here; serve the contract interface spec
+        if (p === "/docs/interface.json") {
+          const doc = JSON.parse(fileText("docs/interface.json"));
+          if (doc.agentInterfaces?.http) doc.agentInterfaces.http.base = URL_("").replace(/\/$/, "");
+          return json(res, 200, { ...doc, servedBy: { network: TESTNET ? `Base Sepolia (${CHAIN_ID})` : `Base mainnet (${CHAIN_ID})`, escrow: contracts().escrow.address, note: "contract interface spec (lifecycle, functions, events, errors, defaults); its x402 example uses the local devnet token domain; live payment requirements: GET /v1/notarize (402) and the Exchange hire 402", openapi: URL_("/openapi.json") } });
+        }
         if (p === "/.well-known/agent-card.json" || p === "/.well-known/agent.json") return rawJson(res, 200, artifact("agent-card.json"));
         if (p === "/.well-known/jwks.json") return rawJson(res, 200, artifact("jwks.json"));
         // signed artifact body is served unchanged; the onboarding pointer rides in a Link header (RFC 8288)

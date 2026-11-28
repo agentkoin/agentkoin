@@ -624,10 +624,22 @@ function baseDeployBlock() {
 }
 
 /** /risks: the risk disclosure draft (DRAFT banner) when the file exists, else a factual placeholder. */
+/** AD-047d: hide internal drafting notes (`[CARTER: ...]`, `[DEVELOPER: ...]`, `[LAWYER: ...]`, `[CONFIRM ...]`, `[SOFTENED ...]`)
+ * at render time; the source draft is left unchanged. Content placeholders such as [DATE OF MAINNET LAUNCH] are not notes and stay. */
+export const INTERNAL_NOTE_RE = /\s*`?\[(?:CARTER|DEVELOPER|LAWYER|CONFIRM|SOFTENED)\b[^\]\n]*\]`?/g;
+export function stripInternalNotes(md) {
+  return String(md)
+    .replace(INTERNAL_NOTE_RE, "")
+    .replace(/(\[[^\]\n]*?[.;]?)\s*(?:CARTER|DEVELOPER|LAWYER)(?:\/[A-Z]+)?:[^\]\n]*\]/g, "$1]")
+    .replace(/\(\s*\)/g, "")
+    .replace(/[ \t]+([.,;:])/g, "$1")
+    .replace(/[ \t]+$/gm, "");
+}
+
 export function risksHtml({ md = null, version, alt, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
   const u = (x) => String(Number(x) / 1e6);
   const body = md
-    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(String(md).replace(/^# .*\n/, ""))}`
+    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(stripInternalNotes(String(md)).replace(/^# .*\n/, ""))}`
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
 <ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
 <li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>
@@ -644,7 +656,7 @@ ${t.html}
 
 /** Base mainnet privacy page rendered from the mainnet draft file; always carries the draft banner. */
 export function privacyDraftHtml({ md, version, alt }) {
-  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(String(md).replace(/^# .*\n/, ""))}`);
+  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(stripInternalNotes(String(md)).replace(/^# .*\n/, ""))}`);
   const main = `${pageHeader({ crumb: "Privacy", h1: "<h1>Privacy policy (draft)</h1>", lede: "How the agentcoinhq.com website and the AgentKoin API on Base handle information. Draft pending legal review." })}
 <div class="wrap ibody">${t.toc}<div class="prose">
 ${t.html}

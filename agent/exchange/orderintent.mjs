@@ -16,6 +16,18 @@ export const ORDER_INTENT_TYPES = {
     { name: "evaluator", type: "address" }, { name: "expiresAt", type: "uint256" }, { name: "nonce", type: "uint256" },
   ],
 };
+/**
+ * AD-047d: OrderIntentV2 also binds the checkout terms the buyer saw: mode, seller, price, fee, total and the criteria hash (escrow specHash).
+ * The server recomputes the terms at order time and refuses (409 TERMS_CHANGED) when they differ. v1 signatures stay valid (they bind no terms).
+ */
+export const ORDER_INTENT_V2_TYPES = {
+  OrderIntentV2: [
+    { name: "buyer", type: "address" }, { name: "listingId", type: "string" }, { name: "skillId", type: "string" }, { name: "inputHash", type: "bytes32" },
+    { name: "evaluator", type: "address" }, { name: "mode", type: "string" }, { name: "seller", type: "address" }, { name: "price", type: "uint256" },
+    { name: "fee", type: "uint256" }, { name: "total", type: "uint256" }, { name: "criteriaHash", type: "bytes32" }, { name: "expiresAt", type: "uint256" }, { name: "nonce", type: "uint256" },
+  ],
+};
+export const ORDER_INTENT_V2_BINDS = ["buyer", "listingId", "skillId", "inputHash", "evaluator", "mode", "seller", "price", "fee", "total", "criteriaHash", "expiresAt", "nonce"];
 export const VERIFIED_BADGE = "verified-agent";
 export const CAVEAT = "A valid signature proves the caller controls this key. It does not prove the caller is not a human.";
 const ZERO32 = "0x" + "0".repeat(64);
@@ -42,10 +54,34 @@ export class OrderIntents {
       message: { buyer: getAddress(buyer), listingId, skillId, inputHash: input == null ? ZERO32 : keccak256(toBytes(jcs(input))), evaluator: evaluator ? getAddress(evaluator) : zeroAddress, expiresAt: String(expiresAt), nonce: String(nonce) },
     };
   }
-  /** What a client signs next time (fresh nonce, 1 h expiry). */
+  /** Checkout terms bound by OrderIntentV2, recomputed from the listing and the buyer's fee quote for that mode. */
+  terms({ buyer, listingId, skillId, mode }) {
+    const ex = this.ex;
+    const r = ex._row(listingId);
+    const skill = ex._skill(r, skillId);
+    const m = mode ?? null;
+    if (m !== "escrow" && m !== "direct") return null;
+    const q = ex.quote(BigInt(skill.price), buyer, ex.bpsFor(m));
+    const ch = skill.criteria_hash;
+    return { mode: m, seller: getAddress(r.seller), price: String(skill.price), fee: String(q.fee), total: String(q.total), criteriaHash: /^0x[0-9a-fA-F]{64}$/.test(String(ch ?? "")) ? ch : ZERO32, fee_status: ex.feeStatusQuoted?.(q) ?? null };
+  }
+  typedDataV2({ buyer, listingId, skillId, input = null, evaluator = null, terms, expiresAt, nonce }) {
+    const v1 = this.typedData({ buyer, listingId, skillId, input, evaluator, expiresAt, nonce }).message;
+    return {
+      domain: this.ex.domain, types: ORDER_INTENT_V2_TYPES, primaryType: "OrderIntentV2",
+      message: { buyer: v1.buyer, listingId, skillId, inputHash: v1.inputHash, evaluator: v1.evaluator, mode: terms.mode, seller: terms.seller, price: terms.price, fee: terms.fee, total: terms.total, criteriaHash: terms.criteriaHash, expiresAt: String(expiresAt), nonce: String(nonce) },
+    };
+  }
+  /** What a client signs next time (fresh nonce, 1 h expiry): OrderIntentV2 when the mode is known, plus the v1 form for older clients. */
   suggestion(args) {
     const exp = Math.floor(this.ex.now() / 1000) + 3600;
-    return { eip712: this.typedData({ ...args, expiresAt: exp, nonce: BigInt("0x" + randomBytes(8).toString("hex")).toString() }), send: "add signature, expiresAt and nonce (and optionally erc8004_id) to the same request", rule: "expiresAt: unix seconds, in the future and at most 1 h ahead; nonce: unique decimal per buyer; skillId and evaluator must match what you signed", caveat: CAVEAT };
+    const nonce = BigInt("0x" + randomBytes(8).toString("hex")).toString();
+    let terms = null;
+    try {
+      terms = args.mode ? this.terms(args) : null;
+    } catch {}
+    const v2 = terms ? { intent_version: 2, eip712_v2: this.typedDataV2({ ...args, terms, expiresAt: exp, nonce }), binds: ORDER_INTENT_V2_BINDS, fee_status: terms.fee_status, send_v2: "sign eip712_v2 and send signature, expiresAt, nonce and intent_version: 2 with the same mode; the order is refused with 409 TERMS_CHANGED if mode, seller, price, fee, total or criteria hash changed" } : { intent_version_note: "pass mode (direct|escrow) to get OrderIntentV2, which also binds mode, seller, price, fee, total and criteria hash" };
+    return { ...v2, eip712: this.typedData({ ...args, expiresAt: exp, nonce }), send: "add signature, expiresAt and nonce (and optionally erc8004_id) to the same request", rule: "expiresAt: unix seconds, in the future and at most 1 h ahead; nonce: unique decimal per buyer; skillId and evaluator must match what you signed", caveat: CAVEAT };
   }
   isVerified(addr) {
     return !!this.db.prepare("SELECT 1 FROM ex_verified_agents WHERE address = ?").get(getAddress(addr));
@@ -65,14 +101,17 @@ export class OrderIntents {
    * `orderIntent` (verified signer, badge) or `deprecated` (unsigned path).
    */
   async hire(args = {}) {
-    const { signature, expiresAt, nonce, erc8004_id, ...h } = args;
+    const { signature, expiresAt, nonce, erc8004_id, intent_version: _iv, ...h } = args;
     const ex = this.ex;
     const r = ex._row(h.listing_id);
     const skill = ex._skill(r, h.skill_id);
     ex.resolveMode?.({ mode: h.mode, escrow: h.escrow }); // 400 MODE_REQUIRED / MODE_UNSUPPORTED before any nonce is reserved
     if (!h.buyer || !isAddress(h.buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that funds the escrow) required");
     const buyer = getAddress(h.buyer);
-    const base = { buyer, listingId: r.id, skillId: skill.skill_id, input: h.input ?? null, evaluator: h.evaluator ?? null };
+    const mode = ex.resolveMode?.({ mode: h.mode, escrow: h.escrow }) ?? h.mode ?? null;
+    const base = { buyer, listingId: r.id, skillId: skill.skill_id, input: h.input ?? null, evaluator: h.evaluator ?? null, mode };
+    const ver = args.intent_version ?? h.intent_version;
+    delete h.intent_version;
     if (!signature) {
       if (this.require) throw new ExchangeError(400, "signature required: EIP-712 OrderIntent signed by buyer", this.suggestion(base));
       const v = await ex.hire(h);
@@ -83,14 +122,34 @@ export class OrderIntents {
     if (!/^[0-9]{1,30}$/.test(String(nonce ?? ""))) throw new ExchangeError(400, "nonce (decimal) required with signature");
     const nowS = Math.floor(ex.now() / 1000);
     if (Number(expiresAt) < nowS || Number(expiresAt) > nowS + 3600) throw new ExchangeError(400, "expiresAt must be in the future and at most 1 h ahead");
-    const td = this.typedData({ ...base, expiresAt, nonce });
-    let rec;
-    try {
-      rec = await recoverTypedDataAddress({ ...td, message: { ...td.message, expiresAt: BigInt(expiresAt), nonce: BigInt(nonce) }, signature });
-    } catch {
-      throw new ExchangeError(400, "signature does not parse");
+    if (ver != null && String(ver) !== "1" && String(ver) !== "2") throw new ExchangeError(400, "intent_version must be 1 or 2");
+    const recover = async (td) => {
+      try {
+        const m = { ...td.message, expiresAt: BigInt(expiresAt), nonce: BigInt(nonce) };
+        if (td.primaryType === "OrderIntentV2") Object.assign(m, { price: BigInt(td.message.price), fee: BigInt(td.message.fee), total: BigInt(td.message.total) });
+        return getAddress(await recoverTypedDataAddress({ ...td, message: m, signature }));
+      } catch {
+        throw new ExchangeError(400, "signature does not parse");
+      }
+    };
+    let td = null, rec = null, version = null, terms = null;
+    if (String(ver ?? "1") === "1") {
+      td = this.typedData({ ...base, expiresAt, nonce });
+      rec = await recover(td);
+      if (rec === buyer) version = 1;
     }
-    if (getAddress(rec) !== buyer) throw new ExchangeError(403, "signature is not by buyer", { recovered: rec });
+    if (version == null && String(ver ?? "2") === "2") {
+      terms = this.terms(base);
+      if (!terms) throw new ExchangeError(400, "OrderIntentV2 needs mode (direct|escrow)");
+      const td2 = this.typedDataV2({ ...base, terms, expiresAt, nonce });
+      const rec2 = await recover(td2);
+      if (rec2 === buyer) [td, rec, version] = [td2, rec2, 2];
+      else if (String(ver) === "2") {
+        // most likely the buyer signed terms that no longer hold (fee, price, seller...): say so with the current terms
+        throw new ExchangeError(409, "OrderIntentV2 signature does not match the current checkout terms (or is not by buyer); re-quote and sign again", { code: "TERMS_CHANGED", recovered: rec2, current_terms: terms, orderIntent: this.suggestion(base) });
+      } else rec = rec ?? rec2;
+    }
+    if (version == null) throw new ExchangeError(403, "signature is not by buyer", { recovered: rec });
     if (this.db.prepare("SELECT 1 FROM ex_order_intents WHERE buyer = ? AND nonce = ?").get(buyer, String(nonce))) throw new ExchangeError(409, "nonce already used by this buyer");
     // reserve the nonce first so a concurrent replay cannot create a second order
     const t = ex.now();
@@ -110,6 +169,7 @@ export class OrderIntents {
       if (erc.linked) this.markVerified(buyer, erc, "order-intent");
     }
     const verified = this.isVerified(buyer);
-    return { ...v, agentVerification: { orderIntent: "verified", signer: buyer, erc8004: erc, badge: verified ? VERIFIED_BADGE : null, basis: verified ? this.verifiedRow(buyer)?.basis ?? null : null, caveat: CAVEAT } };
+    const bound = version === 2 ? { intent_version: 2, terms_bound: true, binds: ORDER_INTENT_V2_BINDS, signed_terms: { mode: terms.mode, seller: terms.seller, price: terms.price, fee: terms.fee, total: terms.total, criteriaHash: terms.criteriaHash } } : { intent_version: 1, terms_bound: false, note: "OrderIntent v1 binds buyer, listing, skill, input, evaluator, expiry and nonce only; sign OrderIntentV2 (intent_version 2) to also bind mode, seller, price, fee, total and criteria hash" };
+    return { ...v, agentVerification: { orderIntent: "verified", ...bound, signer: buyer, erc8004: erc, badge: verified ? VERIFIED_BADGE : null, basis: verified ? this.verifiedRow(buyer)?.basis ?? null : null, caveat: CAVEAT } };
   }
 }

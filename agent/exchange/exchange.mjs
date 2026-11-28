@@ -277,7 +277,21 @@ export class Exchange {
   /** Fields every quote and 402 carries first: network, mode, total_usdc, evaluator, appeal (label checked against the payment network). */
   checkoutHead({ mode, total, evaluator = null, requirementNetwork = null }) {
     assertLabelMatchesPayment(this.networkLabel, requirementNetwork ?? this.network);
-    return { network: this.networkLabel, mode, total_usdc: usdc(total), evaluator: mode === "escrow" ? evaluator : null, appeal: mode === "escrow" ? this.appeal() : "none (direct pay: no escrow, no verdict, no refund through AgentKoin)" };
+    return { network: this.networkLabel, mode, total_usdc: usdc(total), evaluator: mode === "escrow" ? evaluator : null, appeal: mode === "escrow" ? this.appeal() : "none (direct pay: no escrow, no verdict, no refund through AgentKoin)", payout_timing: this.payoutTiming(mode) };
+  }
+  /** AD-047d: when the seller gets paid, shown before signing. Escrow values come from JobEscrow.currentConfig() (app option), not constants. */
+  payoutTiming(mode) {
+    if (mode !== "escrow") return { when: "immediately: you pay the provider directly; there is no escrow, verdict or waiting period" };
+    const t = this.o.payoutTiming?.();
+    if (!t) return { when: "after the evaluator's verdict plus the escrow challenge window (JobEscrow.currentConfig().challengeWindow; not read yet, retry the quote)", challenge_window_seconds: null };
+    const h = (s) => (s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60} min` : `${s}s`);
+    return {
+      when: `after the evaluator's verdict the escrow settles its split (pass: price to the provider; fail: refund to you) once the ${h(t.challengeWindow)} challenge window (${t.challengeWindow} s) has passed and anyone calls finalize(jobId)`,
+      challenge_window_seconds: t.challengeWindow,
+      eval_window_seconds: t.evalWindow,
+      instant_release: t.instantThreshold > 0n ? `jobs of ${usdc(t.instantThreshold)} USDC or less release to the provider at submission when the provider has posted a bond at least equal to the price (before any verdict)` : "off",
+      source: `JobEscrow.currentConfig() (config v${t.version}), read ${t.readAt}`,
+    };
   }
 
   // ---------------- listings ----------------
@@ -638,10 +652,14 @@ export class Exchange {
     return exchangeFee(price, this.bpsFor("escrow"), this.feeMin);
   }
   fees() {
+    // AD-047d: when escrow and direct differ (optin), every top-level fee number is per mode; no single rate is shown
+    const byMode = Object.fromEntries(this.modeOptions().filter((x) => x.available).map((x) => [x.mode, Number(this.bpsFor(x.mode))]));
+    const split = Object.keys(byMode).length > 1 && new Set(Object.values(byMode)).size > 1;
+    const per = (fn) => (split ? Object.fromEntries(Object.entries(byMode).map(([m, b]) => [m, fn(BigInt(b))])) : fn(this.feeBps));
     return {
-      protocolFeeBps: 0, evaluatorFeeBps: 0, exchangeFeeBps: Number(this.feeBps),
+      protocolFeeBps: 0, evaluatorFeeBps: 0, exchangeFeeBps: per((b) => Number(b)),
       exchangeFee: {
-        bps: Number(this.feeBps), percent: `${Number(this.feeBps) / 100}%`, min: String(this.feeMin), minUsdc: String(Number(this.feeMin) / 1e6), minAppliesBelow: this.feeBps > 0n ? String((this.feeMin * 10_000n) / this.feeBps) : null, cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
+        bps: per((b) => Number(b)), percent: split ? Object.entries(byMode).map(([m, b]) => `${b / 100}% ${m}`).join(" / ") : `${Number(this.feeBps) / 100}%`, min: String(this.feeMin), minUsdc: String(Number(this.feeMin) / 1e6), minAppliesBelow: per((b) => (b > 0n ? String((this.feeMin * 10_000n) / b) : null)), cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
         rule: `fee = max(ceil(price * bps / 10000), ${this.feeMin}) with bps ${this.escrowMode === "optin" ? `${this.escrowFeeBps} for escrow orders and ${this.feeBps} for direct orders` : this.feeBps}, no cap; total charged to the buyer = price + fee; the seller receives the price`,
         byMode: Object.fromEntries(this.modeOptions().filter((x) => x.available).map((x) => [x.mode, { bps: Number(this.bpsFor(x.mode)), min: String(this.feeMin), cap: null }])),
         firstJobFree: FIRST_JOB_FREE_RULE,
@@ -790,7 +808,7 @@ export class Exchange {
       ...this.checkoutHead({ mode: "escrow", total: q.total, evaluator: this.evaluatorFacts(ev.address, { seller: r.seller, provider: o.provider }), requirementNetwork: req.network }),
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, buyer, seller: r.seller, provider: o.provider, evaluator_address: ev.address, evaluatorSelection: ev.selection,
       amount: String(o.amount), asset: c.usdc, escrow: getAddress(c.escrow), spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-funding", origin: org, counted_in_score: org === "external", quote: q, fees: this.fees(), contracts: this.contracts(),
+      status: "awaiting-funding", fee_status: this.feeStatusQuoted(q), origin: org, counted_in_score: org === "external", quote: q, fees: this.fees(), contracts: this.contracts(),
       escrow_protected: true, ...(optin ? { badges: ["escrow-protected"], risks_url: this.risksUrl } : {}),
       payment: {
         x402: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/pay`), header: "PAYMENT-SIGNATURE", accepts: [req], note: "EIP-3009 transferWithAuthorization to payTo; the relayer submits EscrowDepositRouteFactory.settle, which opens the job with client = authorization.from" },
@@ -823,7 +841,7 @@ export class Exchange {
       ...this.checkoutHead({ mode: "direct", total: q.total }),
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, escrow_protected: false, badges: [],
       buyer, seller: r.seller, provider: o.provider, amount: String(o.amount), asset: c.usdc, spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-payment", paid: false, origin: org, quote: q, fees: this.fees(),
+      status: "awaiting-payment", paid: false, fee_status: this.feeStatusQuoted(q), origin: org, quote: q, fees: this.fees(),
       payment: {
         transactions: txs,
         paid_when: BigInt(q.fee) > 0n ? "both the provider transfer and the Exchange fee transfer are proven on chain (POST receipt with paymentTx and feeTx); without a proven fee the order stays awaiting-fee" : "the provider transfer is proven on chain (POST receipt with paymentTx)",
@@ -979,6 +997,33 @@ export class Exchange {
     const o = this._order(id);
     this.db.prepare("UPDATE ex_orders SET txs = ?, updated_at = ? WHERE id = ?").run(J({ ...o.txs, [k]: hash }), this.now(), id);
   }
+  /**
+   * AD-047d: explicit Exchange fee state on every order. Values: "none" (no fee configured), "due" (quoted, not yet paid),
+   * "unproven" (direct order whose fee transfer is not proven: order stays awaiting-fee), "collected" (fee transfer proven or relayed),
+   * "waived-first-job", "waived-beta", "credit" (covered by beta credit).
+   */
+  feeStatusQuoted(q) {
+    if (!this.feeRecipient) return "none";
+    if (q.first_job_free) return "waived-first-job";
+    if (q.fee_waived) return "waived-beta";
+    return BigInt(q.fee) > 0n ? "due" : BigInt(q.list_fee ?? 0) > 0n ? "credit" : "none";
+  }
+  feeStatus(o) {
+    const t = o.txs ?? {};
+    if (o.status === "awaiting-fee") return "unproven";
+    if (t.feeAmount == null) {
+      if (!this.feeRecipient) return "none";
+      try {
+        return this.feeStatusQuoted(this.quote(o.amount, o.buyer, this.bpsFor(t.mode ?? "escrow"), { ref: o.id }));
+      } catch {
+        return "due";
+      }
+    }
+    if (t.firstJobFree) return "waived-first-job";
+    if (t.feeWaived) return "waived-beta";
+    if (BigInt(t.feeAmount) > 0n) return t.mode === "direct" ? (t.feeVerified ? "collected" : "unproven") : "collected";
+    return BigInt(t.creditApplied ?? 0) > 0n ? "credit" : "none";
+  }
   orderView(o) {
     const verdict = o.job ? (o.job.state === "Settled" ? String(o.job.outcome ?? "").toLowerCase() || null : STATE_OUTCOME[o.job.state] ?? null) : null;
     const proof = o.job_id ? this.url(`/v1/escrows/${o.escrow}/jobs/${o.job_id}/proof`) : null;
@@ -992,7 +1037,7 @@ export class Exchange {
       ...(head ?? {}),
       order_id: o.id, listing_id: o.listing_id, skill_id: o.skill_id, buyer: o.buyer, seller: o.seller, evaluator_address: o.evaluator, ...(head ? {} : { evaluator: o.evaluator }), amount: o.amount, escrow: o.escrow, job_id: o.job_id,
       spec_hash: o.spec_hash, criteria_url: this.url(`/exchange/v1/criteria/${o.spec_hash.slice(2)}`), deliverable_hash: o.deliverable_hash, deliverable_url: o.deliverable ? this.url(`/exchange/v1/orders/${o.id}/deliverable`) : null,
-      status: o.status, ...(mode === "direct" ? { paid: o.status === "paid" } : {}), ...(o.status === "awaiting-fee" ? { fee_due: this.feeDue(o, { reason: o.txs?.feeReason ?? null }) } : {}), job_state: o.job?.state ?? null, verdict, txs: o.txs, channel: o.channel, origin: o.origin, counted_in_score: o.origin === "external", quote: qv,
+      status: o.status, ...(mode === "direct" ? { paid: o.status === "paid" } : {}), fee_status: this.feeStatus(o), ...(o.status === "awaiting-fee" ? { fee_due: this.feeDue(o, { reason: o.txs?.feeReason ?? null }) } : {}), job_state: o.job?.state ?? null, verdict, txs: o.txs, channel: o.channel, origin: o.origin, counted_in_score: o.origin === "external", quote: qv,
       ...(o.listing_id.startsWith("oj_") ? { open_job_id: o.listing_id } : {}),
       input: o.input, created_at: iso(o.created_at), updated_at: iso(o.updated_at), proof_url: proof,
       escrow_protected: mode === "escrow", ...(this.escrowMode === "optin" ? { badges: mode === "escrow" ? ["escrow-protected"] : [], risks_url: this.risksUrl } : {}),
