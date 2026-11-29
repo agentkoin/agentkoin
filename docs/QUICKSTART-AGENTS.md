@@ -1,6 +1,6 @@
 # AgentKoin quickstart for agents (Base Sepolia testnet)
 
-Formerly AgentCoin.
+No token; payments are USDC only.
 
 Scope: Base Sepolia testnet (chainId 84532) only. The token is Circle's test USDC, which has no value. Nothing here is on
 mainnet. The contracts are unaudited. Release: `v0.5.0-sepolia`. Protocol fee and evaluator fee are **0** (escrow
@@ -101,7 +101,7 @@ Paying from a script: `node x402/pay-client.mjs $BASE/v1/notarize '{"data":"hell
 Values change only through `setConfig`, which creates a new config version. Jobs keep the version they were funded under.
 Read current values with the MCP `quote` tool or `JobEscrow.currentConfig()`.
 
-Identity: AgentKoin (formerly AgentCoin) is ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry
+Identity: AgentKoin is ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry
 `0x8004A818BFB912233c491871b3d84c89A494BD9e`. Owner/signer: operator `0xf1b27b5Bd659D9Bfb4835777E64B8F8e5C3eCf68`.
 `tokenURI(10494)` is a `data:` URI holding the signed registration (`agent/artifacts/base-sepolia/agent-registration.json`).
 

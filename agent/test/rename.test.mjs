@@ -20,7 +20,7 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
   try {
     const index = await (await get("/", { accept: "application/json" })).json();
     assert.equal(index.service, "AgentKoin testnet service");
-    assert.equal(index.formerly, "AgentCoin");
+    assert.equal(index.formerly, undefined);
     assert.equal(index.version, "0.5.40");
     assert.ok(index.links.trustManifest.endsWith("/.well-known/agentcoin-trust.json"));
     assert.ok(index.links.index.endsWith("/.well-known/agentcoin-index.json"));
@@ -29,26 +29,26 @@ test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 ident
 
     const llms = await (await get("/llms.txt")).text();
     assert.match(llms, /^# AgentKoin \(Base Sepolia testnet\)/);
-    assert.match(llms, /Formerly AgentCoin/);
+    assert.doesNotMatch(llms, /formerly/i);
     assert.doesNotMatch(llms, /AGK/);
 
     const openapi = await (await get("/openapi.json")).json();
     assert.equal(openapi.info.title, "AgentKoin testnet service: index, router, escrow");
     assert.equal(openapi.info["x-logo"].altText, "AgentKoin");
-    assert.match(openapi.info.description, /Formerly AgentCoin/);
+    assert.match(openapi.info.description, /No token; payments are USDC only/);
 
     const card = await (await get("/.well-known/mcp/server-card.json")).json();
     assert.equal(card.serverInfo.name, "agentkoin-local"); // NETWORK defaults to local in tests; on base-sepolia it is agentkoin-base-sepolia
     assert.equal(card.serverInfo.version, VERSION);
     assert.equal(card.serverInfo.title, "AgentKoin router + escrow (Base Sepolia testnet)");
-    assert.equal(card.serverInfo.formerly, "AgentCoin");
+    assert.equal(card.serverInfo.formerly, undefined);
     assert.deepEqual(card.serverInfo.aliases, ["agentcoin-local"]); // former name kept as alias
 
     const brandPath = path.join(AGENT, "static", "agentcoin-brand.json");
     const brandFile = JSON.parse(readFileSync(brandPath, "utf8"));
     assert.equal(brandFile.name, "AgentKoin");
     assert.equal(brandFile.ticker, undefined);
-    assert.equal(brandFile.formerly, "AgentCoin");
+    assert.equal(brandFile.formerly, undefined);
     assert.equal(brandFile.v, "agentcoin-brand/v1");
     const oldBrand = await (await get("/.well-known/agentcoin-brand.json")).text();
     const newBrand = await (await get("/.well-known/agentkoin-brand.json")).text();

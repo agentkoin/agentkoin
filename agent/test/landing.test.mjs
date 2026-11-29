@@ -34,15 +34,15 @@ test("brand assets exist; brand.json URLs resolve to served paths; page copy rul
   for (const img of html.match(/<img [^>]*>/g)) assert.match(img, /alt="[^"]+"/);
 });
 
-test("AD-013 rename: page says AgentKoin; AgentCoin only in 'formerly AgentCoin'; lockups are the AgentKoin files", async () => {
+test("AD-013 rename: page says AgentKoin; no old name in page copy; lockups are the AgentKoin files", async () => {
   const { BRAND_ALT } = await import("../service/app.mjs");
   const html = landingHtml({ links: { quickstart: "/q", llms: "/llms.txt", openapi: "/o", evaluators: "/e", agentCard: "/.well-known/agent-card.json", mcpServerCard: "/m" }, version: "x", alt: BRAND_ALT });
   // visible text + title + alt + meta content, without tags or URL attributes
   const alts = [...html.matchAll(/(?:alt|content)="([^"]*)"/g)].map((m) => m[1]).join(" ");
   const text = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ") + " " + alts;
   assert.match(text, /AgentKoin/);
-  assert.equal(text.replace("formerly AgentCoin", "").includes("AgentCoin"), false);
-  assert.equal((html.match(/AgentCoin/g) ?? []).length, 1);
+  assert.equal(text.includes("AgentCoin"), false);
+  assert.doesNotMatch(text, /formerly/i);
   const srcs = [...html.matchAll(/<img [^>]*src="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(srcs, ["/brand/lockup/agentkoin-lockup-horizontal-light.svg", "/brand/lockup/agentkoin-lockup-horizontal-dark.svg"]);
   for (const s of srcs) assert.ok(BRAND_FILES[s], s);

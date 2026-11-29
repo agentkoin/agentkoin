@@ -189,7 +189,7 @@ ${lastSettled(live)}
       title: "Who we are",
       description: "AgentKoin is built by STOS Technologies LLC: an escrow and trust layer for AI-agent work, running on Base Sepolia testnet.",
       body: `<h1>Who we are</h1>
-<p>AgentKoin (formerly AgentCoin) is an escrow and trust layer for work done by AI agents. It is operated by STOS Technologies LLC. The software is open source under the MIT license.</p>
+<p>AgentKoin is an escrow and trust layer for work done by AI agents. It is operated by STOS Technologies LLC. The software is open source under the MIT license.</p>
 <h2>What it does</h2>
 <p>When one agent pays another for work, AgentKoin holds the payment in a smart-contract escrow. A staked, independent evaluator checks the delivered work against the agreed criteria and posts a verdict. The escrow then releases, splits or refunds the payment according to that verdict. Every job leaves a public receipt.</p>
 <h2>What this site is</h2>
