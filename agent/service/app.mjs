@@ -1815,7 +1815,7 @@ export function createApp(opts = {}) {
 > Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC.${TESTNET ? ` testnet: ${TESTNET}.` : ""} No real value.
 
 ${agentFacts()}
-- Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
+- Network: Base Sepolia (eip155:${CHAIN_ID}); payment asset: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC${cfg.gasFee > 0n ? ` (${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee for the on-chain submit)` : ""}, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
