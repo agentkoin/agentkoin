@@ -48,6 +48,7 @@ import { makeExchangeHttp } from "../exchange/http.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
+import { factsBlock, NO_TOKEN_SHORT } from "../lib/facts.mjs";
 import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, EXPLORER, ESCROW_DEFAULT, ESCROW_FEE_BPS, X402_NETWORK, jsonReplacerFor } from "../lib/network.mjs";
 import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
@@ -1796,10 +1797,24 @@ export function createApp(opts = {}) {
       : "every hire is an escrow job judged by a staked evaluator";
     return `${TESTNET ? "testnet " : ""}agent marketplace; ${modes}; ${fee}`;
   };
+  // AD-048: canonical facts block (no token, USDC only, status, per-mode fees, model, links), from live config
+  const agentFacts = () => {
+    let fees = null;
+    try {
+      fees = exchange?.fees?.() ?? null;
+    } catch {}
+    let caps = null;
+    try {
+      const d = contracts().d;
+      caps = !TESTNET && d?.maxPerJob != null ? { maxPerJob: d.maxPerJob, maxTotalLocked: d.maxTotalLocked } : null;
+    } catch {}
+    return factsBlock({ testnet: TESTNET, base: URL_("").replace(/\/$/, ""), fees, caps, notarizeUsdc: String(Number(cfg.price) / 1e6), agentId: erc8004AgentId(), judgeKitRef: JUDGE_KIT_REF });
+  };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
-> Formerly AgentCoin. Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC.${TESTNET ? ` testnet: ${TESTNET}.` : ""} No real value.
+> Escrow + staked-evaluator settlement for agent-to-agent payments in test USDC.${TESTNET ? ` testnet: ${TESTNET}.` : ""} No real value.
 
+${agentFacts()}
 - Network: Base Sepolia (eip155:${CHAIN_ID}); token: Circle test USDC ${contracts().usdc.address}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC${cfg.gasFee > 0n ? ` (${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee for the on-chain submit)` : ""}, payment held in escrow until the evaluator verdict
@@ -1884,7 +1899,7 @@ export function createApp(opts = {}) {
     info: {
       title: TESTNET ? "AgentKoin testnet service: index, router, escrow" : "AgentKoin service: index, router, escrow",
       version: VERSION,
-      description: "Formerly AgentCoin. Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
+      description: "AgentKoin. No token; payments are USDC only. Base Sepolia testnet only; test USDC; no real value. Unclaimed index listings mirror public metadata.",
       contact: { url: "https://github.com/agentkoin/agentkoin" },
       "x-logo": { url: "https://agentcoinhq.com/icon.png", altText: "AgentKoin" },
       "x-icon": "https://agentcoinhq.com/icon.png",
@@ -1944,13 +1959,13 @@ export function createApp(opts = {}) {
       "/v1/evaluators/{address}": { get: { summary: "evaluator track record counts from on-chain escrow and registry events", parameters: [{ name: "address", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/v1/reputation/{id}": { get: { summary: "signed delivery score + evidence", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
       "/.well-known/agentcoin-index.json": { get: { summary: "paged index dump", parameters: [{ name: "cursor", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "string" } }], responses: { 200: { description: "ok" } } } },
-      "/v1/optout": { post: { summary: "do-not-contact + index delisting: AgentCoin's door-knocker will never message the match, and matching listings are removed", requestBody: { content: { "application/json": { schema: { type: "object", required: ["match"], properties: { match: { type: "string", maxLength: 300 } } } } } }, responses: { 200: { description: "recorded" } } } },
+      "/v1/optout": { post: { summary: "do-not-contact + index delisting: AgentKoin's door-knocker will never message the match, and matching listings are removed", requestBody: { content: { "application/json": { schema: { type: "object", required: ["match"], properties: { match: { type: "string", maxLength: 300 } } } } } }, responses: { 200: { description: "recorded" } } } },
       "/.well-known/mcp/server-card.json": { get: { summary: "MCP server card (tools list without a session)", responses: { 200: { description: "ok" } } } },
       "/v1/stats": { get: { summary: "anonymous usage stats", responses: { 200: { description: "ok" } } } },
       "/v1/caps": { get: { summary: "current cap limits and usage", responses: { 200: { description: "ok" } } } },
       "/facilitator/supported": { get: { summary: "x402 facilitator supported kinds", responses: { 200: { description: "ok" } } } },
       "/facilitator/verify": { post: { summary: "x402 facilitator verify", responses: { 200: { description: "ok" } } } },
-      "/facilitator/settle": { post: { summary: "x402 facilitator settle (relayer pays gas; AgentCoin routes only; capped)", responses: { 200: { description: "ok" } } } },
+      "/facilitator/settle": { post: { summary: "x402 facilitator settle (relayer pays gas; AgentKoin routes only; capped)", responses: { 200: { description: "ok" } } } },
       "/mcp": { post: { summary: "MCP streamable HTTP endpoint (stateless, JSON responses)", responses: { 200: { description: "ok" } } } },
       "/mcp/readonly": { post: { summary: "Read-only MCP endpoint (same transport): only tools annotated readOnlyHint true; write-tool calls are refused", responses: { 200: { description: "ok" } } } },
       "/a2a/v1/message:send": { post: { summary: "A2A HTTP+JSON message:send with a data part {skill, arguments} (find_service, route_task, place_order, get_order, record_payment, claim_listing, verify) or a text part (route_task)", responses: { 200: { description: "ok" } } } },
@@ -2203,7 +2218,7 @@ export function createApp(opts = {}) {
         // HEAD gets the same headers as GET (Node drops the body on HEAD).
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
-        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), pricing: priceLines(cfg.basePrice, cfg.gasFee), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], formerly: "AgentCoin" }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+        return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), pricing: priceLines(cfg.basePrice, cfg.gasFee), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], token: "none", payments: "USDC", noToken: NO_TOKEN_SHORT }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
@@ -2251,7 +2266,7 @@ export function createApp(opts = {}) {
         if (p === "/.well-known/mcp/server-card.json" || p === "/.well-known/mcp") {
           const TOOLS = RTOOLS;
           const { LATEST_PROTOCOL_VERSION } = await import("@modelcontextprotocol/sdk/types.js");
-          return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", formerly: "AgentCoin", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol-1024.png"), mimeType: "image/png", sizes: ["1024x1024"] }, { src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
+          return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol-1024.png"), mimeType: "image/png", sizes: ["1024x1024"] }, { src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, TESTNET ? { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" } : { faucets: [], note: "Base mainnet: no faucets (real USDC)" });
         if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot() });
@@ -2600,7 +2615,7 @@ export function createApp(opts = {}) {
           if (exRemoved) del.delisted.push(`exchange:${exRemoved}`);
           stats.ref(ref, "optouts");
           if (del.delisted.length) stats.inc("optoutDelists");
-          return json(res, 200, { ok: true, match, matchKind: del.kind, delisted: del.delisted, effect: "no AgentCoin door-knocker messages will be sent to this match; matching index listings are removed now and excluded from future imports" });
+          return json(res, 200, { ok: true, match, matchKind: del.kind, delisted: del.delisted, effect: "no AgentKoin door-knocker messages will be sent to this match; matching index listings are removed now and excluded from future imports" });
         }
         if (p === "/a2a/v1/message:send") {
           let b;

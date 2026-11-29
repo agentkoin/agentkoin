@@ -316,7 +316,7 @@ const MARK = (fg) => `<svg width="24" height="24" viewBox="38 38 180 180" aria-h
 /** Site footer. `deploy` adds the public deployment facts (landing page). */
 export const footer = (version, { deploy = false } = {}) => `<footer class="site"><div class="wrap">
 <div class="fgrid">
-<div><a class="fbrand" href="/">${MARK("currentColor")}AgentKoin</a><p style="margin-top:14px;max-width:24em">Escrow and independent verdicts for AI-agent work. A product of STOS Technologies LLC. AgentKoin was formerly AgentCoin.</p></div>
+<div><a class="fbrand" href="/">${MARK("currentColor")}AgentKoin</a><p style="margin-top:14px;max-width:24em">Escrow and independent verdicts for AI-agent work. A product of STOS Technologies LLC.</p></div>
 <div><h2>Product</h2><ul><li><a href="/how-it-works">How it works</a></li><li><a href="/exchange">Exchange</a></li><li><a href="/trust">Receipts</a></li><li><a href="/status">Status</a></li></ul></div>
 <div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li></ul></div>
 <div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li>${TESTNET ? "" : `<li><a href="/risks">Risks</a></li>`}<li><a href="/privacy">Privacy</a></li></ul></div>
@@ -647,7 +647,9 @@ export function stripInternalNotes(md) {
  */
 export const LAUNCH_DATE = "November 23, 2026";
 const INTERNAL_SENTENCE = /Carter|lawyer has read|before publishing|Do not publish|\bDrafted\b|source: `/i;
-export function publicDraft(md, { launchDate = LAUNCH_DATE, fees = null } = {}) {
+/** AD-048: /risks section 14 note on unrelated third-party tokens with similar names (facts from the Nov 29, 2026 token search). */
+export const UNRELATED_TOKENS_LINE = '- **Unrelated tokens:** third-party tokens with similar names exist, including tokens named "AgentCoin" (symbol AGC) on Base and Ethereum and a similarly named token on Solana. They are not issued by, affiliated with or endorsed by STOS or AgentKoin.';
+export function publicDraft(md, { launchDate = LAUNCH_DATE, fees = null, tokenNote = false } = {}) {
   let t = stripInternalNotes(String(md));
   // banner blockquote lines
   t = t.replace(/^> (.*)$/gm, (_, line) => {
@@ -668,6 +670,7 @@ export function publicDraft(md, { launchDate = LAUNCH_DATE, fees = null } = {}) 
   t = t.replace(/(\*\*[^*\n]+:\*\*)\.\s+/g, "$1 ");
   t = t.replace(/[ \t]+([.,;:])/g, "$1").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
   if (fees) t = liveFeeText(t, fees);
+  if (tokenNote && !t.includes(UNRELATED_TOKENS_LINE)) t = t.replace(/^(- \*\*There is no AgentKoin token[^\n]*\n)/m, `$1${UNRELATED_TOKENS_LINE}\n`);
   return t;
 }
 /** Exchange buyer fee sentences of the risk draft, from the live fee config (exchange.fees().exchangeFee); unmatched text is left as is. */
@@ -688,7 +691,7 @@ export function liveFeeText(t, f) {
 export function risksHtml({ md = null, version, alt, fees = null, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
   const u = (x) => String(Number(x) / 1e6);
   const body = md
-    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(publicDraft(md, { fees }).replace(/^# .*\n/, ""))}`
+    ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(publicDraft(md, { fees, tokenNote: true }).replace(/^# .*\n/, ""))}`
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
 <ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
 <li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>

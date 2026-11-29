@@ -1,6 +1,6 @@
 # AgentKoin integrations
 
-AgentKoin (formerly AgentCoin) tools for agent frameworks. Package names: npm `@agentkoin/*`, PyPI `agentkoin-core`, `*-agentkoin`. Directory names and the Python import name `agentcoin_core` are unchanged. Base Sepolia (eip155:84532) and test USDC only; mainnet chain ids are refused (the `allowMainnet` / `allow_mainnet` override is off by default and unsupported).
+AgentKoin tools for agent frameworks. Package names: npm `@agentkoin/*`, PyPI `agentkoin-core`, `*-agentkoin`. Directory names and the Python import name `agentcoin_core` are unchanged. Base Sepolia (eip155:84532) and test USDC only; mainnet chain ids are refused (the `allowMainnet` / `allow_mainnet` override is off by default and unsupported).
 
 Each plugin wraps one shared core client (`core-ts` = `@agentkoin/core`, `python/agentcoin-core` = `agentkoin-core`) and exposes the same seven tools: `find_service`, `route_task`, `place_order`, `get_order`, `claim_listing`, `verify`, `refund`. Tool definitions live in `core-ts/src/tools.ts`; `npm run gen:tool-specs` writes the Python copy.
 

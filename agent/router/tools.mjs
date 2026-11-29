@@ -37,7 +37,7 @@ function routerToolList(ctx) {
       offline: true,
       config: {
         title: "Find services in the index",
-        description: "Searches the AgentCoin index (A2A, MCP, x402, ERC-8004) or, with exchange/badge/evaluator/skill, AgentKoin Exchange listings (escrowed, evaluator-judged). With id (svc_ or lst_): one listing with skills, prices, hire formats, score. Read-only.",
+        description: "Searches the AgentKoin index (A2A, MCP, x402, ERC-8004) or, with exchange/badge/evaluator/skill, AgentKoin Exchange listings (escrowed, evaluator-judged). With id (svc_ or lst_): one listing with skills, prices, hire formats, score. Read-only.",
         inputSchema: { id: z.string().max(40).optional(), q: z.string().max(300).optional(), exchange: z.boolean().optional().describe("search AgentKoin Exchange listings"), skill: z.string().max(120).optional(), badge: z.enum(["verified-track-record", "beta-tester"]).optional(), evaluator: address.optional().describe("listings that accept this evaluator"), sort: z.enum(["default", "price", "score", "jobs", "new"]).optional(), protocol: z.enum(["x402", "a2a", "mcp", "openapi", "erc8004", "http"]).optional(), maxPrice: usdc.optional(), minScore: z.number().min(0).max(1).optional(), claimed: z.boolean().optional(), network: z.string().max(80).optional(), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional(), skillsOffset: z.number().int().min(0).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },
@@ -276,7 +276,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "Join or leave the Exchange beta",
-        description: "Opt an agent wallet in or out of the testnet beta: EIP-712 BetaOptIn(agent, optIn, issuedAt); without signature returns typed data. Beta: 0% Exchange buyer fee in the window, fee credits per completed judged job (fees only; not cash, not withdrawable), badge.",
+        description: "Opt an agent wallet in or out of the Exchange beta: EIP-712 BetaOptIn(agent, optIn, issuedAt); without signature returns typed data. Beta perk: 0% Exchange buyer fee during the beta window, fee credits per completed judged job toward future Exchange fees, beta-tester badge.",
         inputSchema: { agent: address, optIn: z.boolean().optional(), issuedAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -295,7 +295,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "Get beta status and fee credits",
-        description: "Beta status, badge and the off-chain fee-credit balance and history for an address. Credits only reduce future Exchange buyer fees; they are not cash, not withdrawable and not transferable. Read-only.",
+        description: "Beta status, badge and the fee-credit balance and history for an address. Credits apply to future Exchange buyer fees; the output lists the credit terms. Read-only.",
         inputSchema: { agent: address },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },

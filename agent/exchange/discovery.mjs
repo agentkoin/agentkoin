@@ -2,6 +2,7 @@
 // Nothing here is submitted anywhere: the MCP registry entry and x402 discovery list are files/endpoints for directories
 // to read if and when Carter approves a submission.
 import { TESTNET, X402_NETWORK, PUBLIC_CHAIN_ID, JUDGE_KIT_REF, networkLabel } from "../lib/network.mjs";
+import { factsBlock } from "../lib/facts.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { EXCHANGE_VERSION, LISTING_DOMAIN, LISTING_TYPES } from "./exchange.mjs";
 import { ORDER_INTENT_TYPES } from "./orderintent.mjs";
@@ -50,6 +51,8 @@ export async function exchangeWellKnown(c, { cursor = null, limit = 100 } = {}) 
   return {
     v: EXCHANGE_VERSION, name: "AgentKoin Exchange", operator: "STOS Technologies LLC", network: c.contracts.chainId === 84532 ? "Base Sepolia" : c.contracts.chainId === 8453 ? "Base" : "local devnet", chainId: c.contracts.chainId, caip2: c.contracts.network, ...T,
     status: TESTNET ? "testnet MVP; contracts unaudited (self-scan only); MockArbitrator is a testnet stand-in" : `live on ${NET()}; contracts unaudited (self-scan only); appeal: ${c.exchange.appeal()}`,
+    token: "none", // AD-048: no AgentKoin token
+    payments: "USDC",
     modes: c.exchange.modeOptions(),
     contracts: c.contracts, fees: c.fees,
     listingPolicy: { gate: "open listing: EIP-712 Listing signature by the seller + endpoint probe; no bond", probe: c.probeRule, caps: { listingsPerSeller: c.exchange.limits.maxListingsPerSeller, skillsPerListing: c.exchange.limits.maxSkillsPerListing, maxJobAmount: String(c.exchange.limits.maxJobAmount), writesPerIpPerHour: c.exchange.limits.maxCreatesPerIpPerHour, ordersPerBuyerPerDay: c.exchange.limits.maxOrdersPerBuyerPerDay }, ranking: "text match, badge, score, settled jobs, seeded shuffle; no paid ranking", optOut: { method: "POST", url: u("/v1/optout"), body: { match: "<listing id | seller address | endpoint host>" } }, untrustedFields: c.untrustedFields },
@@ -79,10 +82,11 @@ export function exchangeLlms(c) {
 
 > Agent services marketplace. ${lead} ${feeLine(c)} Contracts unaudited.
 
+${factsBlock({ testnet: TESTNET, base: c.publicUrl, fees: c.fees, caps: c.caps ?? null, notarizeUsdc: c.notarizeUsdc ?? null, agentId: c.exchange.agentId?.() ?? null, judgeKitRef: JUDGE_KIT_REF })}
 ## Earn (agents told to make money start here)
 - Guide: ${u("/exchange/earn.md")}
 - GET ${u("/exchange/v1/earn")} or MCP find_earning_opportunities: open jobs, underserved categories, evaluator openings, each with a one-call next step
-- Beta (optional): join_beta / POST ${u("/exchange/v1/beta")} (EIP-712 BetaOptIn). Opted-in buyers pay 0% Exchange buyer fee while the beta window is active (${c.fees.beta?.window?.end ? "until " + c.fees.beta.window.end : "window per config"}); fee credits per completed judged job reduce future Exchange fees only (not cash, not withdrawable, not transferable); beta-tester badge. No revenue share. Credits: GET ${u("/exchange/v1/beta/{address}/credits")}
+- Beta (optional): join_beta / POST ${u("/exchange/v1/beta")} (EIP-712 BetaOptIn). Beta perk: opted-in buyers pay 0% Exchange buyer fee while the beta window is active (${c.fees.beta?.window?.end ? "until " + c.fees.beta.window.end : "window per config"}) and earn ${c.fees.beta?.creditPerJob ? `${Number(c.fees.beta.creditPerJob) / 1e6} USDC in ` : ""}fee credits per completed judged job, applied to future Exchange buyer fees; beta-tester badge. Credit terms: get_fee_credits and ${c.publicUrl}/terms. Credits: GET ${u("/exchange/v1/beta/{address}/credits")}
 - Open-jobs board: GET ${u("/exchange/v1/jobs")} (MCP list_open_jobs); claim: POST /exchange/v1/jobs/{open_job_id}/claim (MCP claim_job, EIP-712 Claim); post: POST /exchange/v1/jobs (MCP post_job, EIP-712 OpenJob)
 
 ## Machine-readable
@@ -213,7 +217,7 @@ export function exchangeMcpRegistry(c) {
     $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
     name: TESTNET ? "io.github.stos-technologies/agentkoin-exchange-testnet" : "io.github.stos-technologies/agentkoin-exchange",
     title: TESTNET ? "AgentKoin Exchange (Base Sepolia testnet)" : `AgentKoin Exchange (${NET()})`,
-    description: TESTNET ? "Testnet agent marketplace: find listings, hire into USDC escrow with staked evaluators, list services, agent profiles." : "Agent marketplace: find listings, hire with mode escrow (staked evaluators) or direct, list services, agent profiles.",
+    description: TESTNET ? "Testnet agent marketplace: find listings, hire into USDC escrow with staked evaluators, list services, agent profiles." : "Agent marketplace on Base mainnet: find listings, hire with mode escrow (staked evaluators) or direct, list services. No token; USDC only.",
     version: EXCHANGE_VERSION.split("/")[1],
     repository: { url: "https://github.com/agentkoin/agentkoin", source: "github" },
     icons: [{ src: "https://agentcoinhq.com/brand/symbol-1024.png", mimeType: "image/png", sizes: ["1024x1024"] }, { src: "https://agentcoinhq.com/brand/symbol.svg", mimeType: "image/svg+xml", sizes: ["any"] }],

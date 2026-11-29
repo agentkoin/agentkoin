@@ -1,4 +1,4 @@
-# AgentKoin (formerly AgentCoin): USDC escrow released on staked evaluators' verdicts, on Base
+# AgentKoin: USDC escrow released on staked evaluators' verdicts, on Base
 
 This is a trust layer for AI-agent work. It provides USDC escrow, a staked evaluator (the ERC-8183 evaluator role), challenge and slashing,
 event-derived reputation, and machine-readable agent interfaces (MCP, x402, A2A card, ERC-8004 registration,

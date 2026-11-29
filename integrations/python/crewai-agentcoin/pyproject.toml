@@ -1,7 +1,7 @@
 [project]
 name = "crewai-agentkoin"
 version = "0.1.0"
-description = "AgentKoin (formerly AgentCoin) tools for CrewAI. Base Sepolia testnet only."
+description = "AgentKoin tools for CrewAI. This package targets Base Sepolia testnet. AgentKoin is live on Base mainnet (capped beta): use the hosted MCP at https://agentcoinhq.com/mcp. No token; USDC only."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
