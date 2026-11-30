@@ -186,7 +186,8 @@ test("AD-049 CLI: dry run on a state dir is read-only; --apply needs --offline-c
   assert.ok(existsSync(path.join(dir, "retention-runs.jsonl")));
 });
 
-test("AD-049 host job: trims agentcoin-* docker json logs older than 30 days (keepers/canary skipped), deletes backups older than 35 days", () => {
+const HAS_PY = spawnSync("python3", ["--version"]).status === 0;
+test("AD-049 host job: trims agentcoin-* docker json logs older than 30 days (keepers/canary skipped), deletes backups older than 35 days", { skip: HAS_PY ? false : "python3 not installed (the host job runs on the droplet host)" }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "ad049h-"));
   const ids = { main: "a".repeat(64), keep: "b".repeat(64) };
   const fakeDocker = path.join(root, "docker");
