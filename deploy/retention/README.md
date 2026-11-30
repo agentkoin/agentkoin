@@ -13,7 +13,9 @@ Schedule approved by Carter on Nov 29, 2026. The privacy page (§7) is generated
 
 Run logs: `<state dir>/retention-runs.jsonl` (in-app) and `/var/log/agentcoin-retention.log` (host). Counts and record ids only.
 
-Not enforced here (not on the privacy page): reverse-proxy error lines with client IPs in the host journal, email and support mail at the mail provider, outreach records in the repository history, provider-level droplet backups, sanctions refusals (none recorded), accounting records.
+Host journal: Carter approved a server-wide 30-day cap (Nov 29, 2026). The drop-in `/etc/systemd/journald.conf.d/60-retention-30d.conf` sets `MaxRetentionSec=30day`, so reverse-proxy error lines with client IPs leave the journal after 30 days. Evidence is in /workspace/ad049/journald-evidence.md. The rsyslog copy (/var/log/syslog*, weekly, rotate 4) still keeps them for about 5 weeks. Changing that is a separate host-wide decision.
+
+Not enforced here (not on the privacy page): the rsyslog copy of reverse-proxy lines (~5 weeks), email and support mail at the mail provider, outreach records in the repository history, provider-level droplet backups, sanctions refusals (none recorded), accounting records.
 
 Install (droplet, root):
 ```
