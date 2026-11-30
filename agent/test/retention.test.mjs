@@ -158,6 +158,9 @@ test("AD-049 privacy §7: drafted wording, only enforced classes, rendered as a 
   assert.match(h, /<table><thead><tr><th scope="col">Information<\/th>/);
   assert.match(h, /<td>Backups<\/td><td>Overwritten on a rolling basis within 35 days/);
   assert.ok(!/Retention<\/h3>/.test(h));
+  const real = privacyDraftHtml({ md: "# P\n\n**Effective date:** `[DATE OF MAINNET LAUNCH]`\n**Operator:** STOS\n\n" + md.replace(/^# P\n/, ""), version: "t", alt: "" });
+  assert.match(real, /<strong>Effective date:<\/strong> November 23, 2026<br>\n<strong>Last updated:<\/strong> November 29, 2026<br>\n<strong>Operator:<\/strong>/);
+  assert.equal((real.match(/Last updated:/g) ?? []).length, 1);
   const tn = privacyHtml({ version: "t", alt: "" });
   assert.match(tn, /<h2 id="how-long-we-keep-information">How long we keep information<\/h2>/);
   assert.match(tn, /3 years after the job ends/);

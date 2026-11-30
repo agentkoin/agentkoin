@@ -718,9 +718,15 @@ ${t.html}
   return page({ title: "Risk disclosure: AgentKoin (STOS Technologies LLC)", description: "Risks of using AgentKoin and its optional escrow on Base. Draft.", cur: "/risks", main, version, alt });
 }
 
+/** AD-049 follow-up: date of the last change to the published mainnet privacy policy (shown under the effective date). */
+export const PRIVACY_LAST_UPDATED = "November 29, 2026";
+export function withLastUpdated(md, date = PRIVACY_LAST_UPDATED) {
+  if (/^\*\*Last updated:\*\*/m.test(md)) return md;
+  return md.replace(/^(\*\*Effective date:\*\*[^\n]*\n)/m, `$1**Last updated:** ${date}\n`);
+}
 /** Base mainnet privacy page rendered from the mainnet draft file; always carries the draft banner. */
 export function privacyDraftHtml({ md, version, alt }) {
-  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(publicDraft(withRetentionSection(md)).replace(/^# .*\n/, ""))}`);
+  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(withLastUpdated(publicDraft(withRetentionSection(md))).replace(/^# .*\n/, ""))}`);
   const main = `${pageHeader({ crumb: "Privacy", h1: "<h1>Privacy policy (draft)</h1>", lede: "How the agentcoinhq.com website and the AgentKoin API on Base handle information. Draft pending legal review." })}
 <div class="wrap ibody">${t.toc}<div class="prose">
 ${t.html}
