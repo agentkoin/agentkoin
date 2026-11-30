@@ -100,7 +100,7 @@ test("Nov 20 site: landing facts/links, /privacy page, no AGC, no sslip; GET+HEA
     'href="/privacy"', "hello@agentcoinhq.com", 'rel="icon" type="image/png" sizes="1024x1024" href="/brand/symbol-1024.png"', "Accept: application/json",
   ]) assert.ok(html.includes(s), s);
   const p = privacyHtml({ version: "x", alt: BRAND_ALT });
-  for (const s of ["STOS Technologies LLC", "hello@agentcoinhq.com", "84532", "November 20, 2026", "/v1/notarize", "cannot be changed or deleted", "do not sell personal information", "no cookies"])
+  for (const s of ["STOS Technologies LLC", "hello@agentcoinhq.com", "84532", "November 29, 2026", "/v1/notarize", "cannot be changed or deleted", "do not sell personal information", "no cookies"])
     assert.ok(p.toLowerCase().includes(s.toLowerCase()), s);
   for (const doc of [html, p]) {
     assert.doesNotMatch(doc, /\bAGC\b|sslip|<script|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev)[a-z0-9.-]+\//i);

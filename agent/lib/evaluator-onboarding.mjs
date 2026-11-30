@@ -159,6 +159,14 @@ export class ProfileStore {
     atomicWrite(this.file, JSON.stringify(this.d, null, 2) + "\n");
     return { ok: true, replaced: !!cur };
   }
+  /** AD-049: delete a profile (removal request). */
+  remove(address) {
+    const a = getAddress(address);
+    if (!this.d.profiles[a]) return false;
+    delete this.d.profiles[a];
+    atomicWrite(this.file, JSON.stringify(this.d, null, 2) + "\n");
+    return true;
+  }
 }
 
 export class CanaryQueue {

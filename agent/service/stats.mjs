@@ -48,7 +48,23 @@ export class Stats {
       } catch {}
     }
     this.payers = new Set(this.data.payers);
+    // AD-049: first-seen time per payer address (retention: 5 years). Addresses stored before this field existed get the stats start date.
+    this.data.payerFirstSeen ??= {};
+    for (const a of this.payers) this.data.payerFirstSeen[a] ??= this.data.since;
     this.dirty = false;
+  }
+
+  /** AD-049 retention: drop payer addresses first seen before cutoffMs; the unique-payer count keeps them (payersPruned). */
+  prunePayers(cutoffMs, { dryRun = false } = {}) {
+    const old = [...this.payers].filter((a) => Date.parse(this.data.payerFirstSeen?.[a] ?? this.data.since) < cutoffMs);
+    if (!dryRun && old.length) {
+      for (const a of old) { this.payers.delete(a); delete this.data.payerFirstSeen[a]; }
+      this.data.payers = [...this.payers];
+      this.data.payersPruned = (this.data.payersPruned ?? 0) + old.length;
+      this.dirty = true;
+      this.flush();
+    }
+    return { checked: this.payers.size + (dryRun ? 0 : old.length), pruned: old.length };
   }
 
   inc(name, n = 1) {
@@ -98,6 +114,7 @@ export class Stats {
     if (!this.payers.has(a)) {
       this.payers.add(a);
       this.data.payers = [...this.payers];
+      (this.data.payerFirstSeen ??= {})[a] = new Date(this.now()).toISOString();
       this.dirty = true;
     }
   }
@@ -107,7 +124,7 @@ export class Stats {
       since: this.data.since,
       generatedAt: new Date(this.now()).toISOString(),
       counters: { ...this.data.counters },
-      uniquePayerAddresses: this.payers.size,
+      uniquePayerAddresses: this.payers.size + (this.data.payersPruned ?? 0),
       userAgents: { ...this.data.userAgents },
       referrers: ownTestHost({ ...this.data.referrers }),
       endpoints: { ...this.data.endpoints },

@@ -2,6 +2,7 @@
 // HTML is served only when Accept explicitly prefers text/html (or application/xhtml+xml) over JSON; `*/*`, a missing
 // Accept, ties and ?format=json all get JSON. Static, no scripts, no trackers.
 import { EXPLORER, TESTNET } from "../lib/network.mjs";
+import { retentionSectionMd, withRetentionSection } from "../lib/retention.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -529,7 +530,7 @@ export const smallBand = `<section class="bandsec"><div class="wrap"><div class=
 
 /** Privacy policy page (static text, shared template). */
 export function privacyHtml({ version, alt }) {
-  const t = tocify(`<p class="status">Effective date: November 20, 2026</p>
+  const t = tocify(`<p class="status">Effective date: November 29, 2026</p>
 <p>This policy covers the <code>agentcoinhq.com</code> website and the AgentKoin testnet API served from it (including <code>api.agentcoinhq.com</code>), operated by STOS Technologies LLC ("we"). Contact: <a href="mailto:${SITE.contact}">${SITE.contact}</a>.</p>
 
 <h2>${TESTNET ? "Testnet notice" : "Network notice"}</h2>
@@ -552,8 +553,7 @@ export function privacyHtml({ version, alt }) {
 <h2>Service providers</h2>
 <p>The service runs on rented cloud servers, reads and writes Base Sepolia through blockchain RPC providers, and may forward x402 payment payloads (wallet address, amount, signature) to third-party x402 facilitators to verify or settle a payment. These providers process data only as needed to deliver those functions.</p>
 
-<h2>Retention</h2>
-<p>Off-chain logs and records are kept only as long as needed for the purposes above. On-chain data is permanent.</p>
+${mdToHtml(retentionSectionMd({ heading: "# How long we keep information" }))}
 
 <h2>Requests and contact</h2>
 <p>To ask about, correct, or delete off-chain information we hold about you, email <a href="mailto:${SITE.contact}">${SITE.contact}</a>. We may update this policy; the effective date above will change when we do.</p>`);
@@ -584,10 +584,22 @@ export function mdToHtml(md) {
     if (para.length) out.push(`<p>${para.map(inline).join("<br>\n")}</p>`), (para = []);
     if (list) out.push(`</${list}>`), (list = null);
   };
-  for (const raw of String(md).split("\n")) {
-    const line = raw.trimEnd();
+  const cells = (l) => l.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+  const lines = String(md).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
     let m;
     if (!line.trim()) { flush(); continue; }
+    // AD-049: pipe tables (header row, |---| separator, body rows)
+    if (/^\s*\|/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] ?? "") && (lines[i + 1] ?? "").includes("-")) {
+      flush();
+      const head = cells(line);
+      const body = [];
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) body.push(cells(lines[i]));
+      i--;
+      out.push(`<table><thead><tr>${head.map((c) => `<th scope="col">${inline(c)}</th>`).join("")}</tr></thead><tbody>\n${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("\n")}\n</tbody></table>`);
+      continue;
+    }
     if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flush(); const n = Math.min(m[1].length + 1, 4); out.push(`<h${n}>${inline(m[2])}</h${n}>`); continue; }
     if ((m = line.match(/^>\s?(.*)$/))) { flush(); out.push(`<p class="notice" role="note">${inline(m[1])}</p>`); continue; }
     if ((m = line.match(/^\s*[-*]\s+(.*)$/)) || (m = line.match(/^\s*\d+\.\s+(.*)$/))) {
@@ -708,7 +720,7 @@ ${t.html}
 
 /** Base mainnet privacy page rendered from the mainnet draft file; always carries the draft banner. */
 export function privacyDraftHtml({ md, version, alt }) {
-  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(publicDraft(md).replace(/^# .*\n/, ""))}`);
+  const t = tocify(`<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This mainnet privacy policy is a working draft pending legal review and may change.</p>\n${mdToHtml(publicDraft(withRetentionSection(md)).replace(/^# .*\n/, ""))}`);
   const main = `${pageHeader({ crumb: "Privacy", h1: "<h1>Privacy policy (draft)</h1>", lede: "How the agentcoinhq.com website and the AgentKoin API on Base handle information. Draft pending legal review." })}
 <div class="wrap ibody">${t.toc}<div class="prose">
 ${t.html}

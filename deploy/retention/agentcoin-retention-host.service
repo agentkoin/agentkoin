@@ -1,0 +1,8 @@
+[Unit]
+Description=AgentKoin data retention (agentcoin-* container logs 30d, agentcoin backups 35d) - AD-049
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/agentcoin-retention-host.py --log /var/log/agentcoin-retention.log
+Nice=10

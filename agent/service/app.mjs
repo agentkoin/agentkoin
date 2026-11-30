@@ -37,6 +37,7 @@ import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
+import { RETENTION, runRetention, pruneHitMap, logRun } from "../lib/retention.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
@@ -998,6 +999,19 @@ export function createApp(opts = {}) {
   // ---- Evaluator onboarding v1 (daily spec 2026-11-19): complete listing, signed profiles, queue-only canary ----
   const profiles = new ProfileStore(path.join(cfg.stateDir, "evaluator-profiles.json"));
   const canaryQueue = new CanaryQueue(path.join(cfg.stateDir, "canary-queue.jsonl"));
+  // ---- AD-049 data retention: daily in-app purge (lib/retention.mjs); run summaries (counts and record ids only) in retention-runs.jsonl ----
+  const retentionLog = path.join(cfg.stateDir, "retention-runs.jsonl");
+  function runRetentionNow({ dryRun = false, now = Date.now() } = {}) {
+    const r = runRetention({ db: router.db, jobs: jobs.jobs, stats, profiles, router, removalFile: path.join(cfg.stateDir, "removal-requests.json"), now, dryRun });
+    const ipEntries = dryRun ? 0 : pruneHitMap(submitHits, now) + pruneHitMap(exchange?.createHits, now) + pruneHitMap(exchange?.jobs?.postHits, now);
+    if (!dryRun) {
+      if (r.counts["jobs.deleted"] || r.counts["jobs.noteRemoved"]) jobs.flush();
+      r.ipMapEntriesPruned = ipEntries;
+      logRun(retentionLog, { network: NETWORK, version: VERSION, ...r });
+    }
+    console.log(JSON.stringify({ t: new Date().toISOString(), evt: "retention-run", dryRun, counts: r.counts }));
+    return r;
+  }
   const registryReader = {
     minStake: () => read(contracts().registry, "minStake", []),
     snapshot: (a) => evaluatorSnapshot(contracts(), a),
@@ -2666,7 +2680,7 @@ ${agentFacts()}
       } catch {}
     });
   });
-  let timer = null, probeTimer = null;
+  let timer = null, probeTimer = null, retentionTimers = [];
   return {
     server,
     caps,
@@ -2682,6 +2696,7 @@ ${agentFacts()}
     registerExchangeSeeds,
     exchangeHireX402,
     runExchangeSeed,
+    runRetention: runRetentionNow,
     get notarySeedId() {
       return notarySeedId;
     },
@@ -2697,12 +2712,18 @@ ${agentFacts()}
       probeSeeds().catch(() => {});
       probeTimer = setInterval(() => probeSeeds().catch(() => {}), cfg.probeMs);
       probeTimer.unref?.();
+      // AD-049: first retention run shortly after boot, then daily; rate-limit IP maps pruned hourly
+      const safeRun = () => { try { runRetentionNow(); } catch (e) { console.log(JSON.stringify({ t: new Date().toISOString(), evt: "retention-error", error: String(e.message).slice(0, 200) })); } };
+      const first = Number(env.AGENTCOIN_RETENTION_FIRST_RUN_MS ?? 120_000);
+      retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); }, RETENTION.rateLimitWindowMs)];
+      for (const t of retentionTimers) t.unref?.();
     },
     ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script
     stop() {
       if (ccdTimer) clearInterval(ccdTimer);
       if (timer) clearInterval(timer);
       if (probeTimer) clearInterval(probeTimer);
+      for (const t of retentionTimers) clearTimeout(t);
       stats.flush();
       return new Promise((r) => server.close(() => r())).finally(() => {
         if (!opts.router) router.close();
