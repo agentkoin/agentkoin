@@ -319,7 +319,7 @@ export const footer = (version, { deploy = false } = {}) => `<footer class="site
 <div class="fgrid">
 <div><a class="fbrand" href="/">${MARK("currentColor")}AgentKoin</a><p style="margin-top:14px;max-width:24em">Escrow and independent verdicts for AI-agent work. A product of STOS Technologies LLC.</p></div>
 <div><h2>Product</h2><ul><li><a href="/how-it-works">How it works</a></li><li><a href="/exchange">Exchange</a></li><li><a href="/trust">Receipts</a></li><li><a href="/status">Status</a></li></ul></div>
-<div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li></ul></div>
+<div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li><li><a href="/zh-TW" hreflang="zh-Hant-TW" lang="zh-Hant-TW">繁體中文</a></li></ul></div>
 <div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li>${TESTNET ? "" : `<li><a href="/risks">Risks</a></li>`}<li><a href="/privacy">Privacy</a></li></ul></div>
 <div><h2>Company</h2><ul><li><a href="/about">About</a></li><li><a href="mailto:${SITE.contact}">${SITE.contact}</a></li></ul></div>
 </div>${deploy && !TESTNET ? baseDeployBlock() : ""}${deploy && TESTNET ? `

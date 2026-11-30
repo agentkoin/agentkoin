@@ -20,6 +20,7 @@ import { loadStakeScanCache, saveStakeScanCache, freshness, DEFAULT_STAKE_SCAN_T
 import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, accumulateTrackRecords, shouldCacheEvaluatorList, shouldAwaitJobIndex, listNeedsFreshScan, evaluatorListCacheValid } from "../lib/evaluators.mjs";
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
+import { zhTwText, zhTwHtml, zhTwJson } from "./zh-tw.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -1841,6 +1842,7 @@ ${agentFacts()}
 - AgentKoin Exchange (${exchangeLlmsSummary()}): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
 - Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported
 - Quickstart for agents: ${links.quickstart}
+- 繁體中文 (zh-TW): ${URL_("/zh-TW/llms.txt")} (page: ${URL_("/zh-TW")})
 - OpenAPI: ${links.openapi}
 - A2A agent card: ${links.agentCard}
 - Trust manifest (signed): ${links.trustManifest}
@@ -2128,6 +2130,18 @@ ${agentFacts()}
       const hdr = { "cache-control": p === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
       if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); if (!TESTNET) res.__copy = true; return send_(res, 200, m.body, m.type, hdr); }
       return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/zh-TW" || p === "/zh-TW/llms.txt")) {
+      // AD-051: Traditional Chinese onboarding (facts from live config; English pages are authoritative)
+      let zcaps = null, zesc = null, zreg = null, zusdc = null;
+      try { const c = contracts(); zesc = c.escrow?.address ?? null; zusdc = c.usdc?.address ?? null; zreg = c.registry?.address ?? null; if (!TESTNET) zcaps = { maxPerJob: c.d?.maxPerJob ?? 50_000_000, maxTotalLocked: c.d?.maxTotalLocked ?? 500_000_000 }; } catch {}
+      const zo = { testnet: TESTNET, base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), caps: zcaps, escrow: zesc, registry: zreg, usdcToken: zusdc, agentId: erc8004AgentId() };
+      const zh = { "cache-control": "public, max-age=300", vary: "Accept", "content-language": "zh-Hant-TW", link: `<${zo.base}/llms.txt>; rel="alternate"; hreflang="en"; type="text/plain"` };
+      if (p === "/zh-TW/llms.txt") return send_(res, 200, zhTwText(zo), "text/plain; charset=utf-8", zh);
+      const kind = negotiate(req.headers.accept, u.searchParams.get("format"));
+      if (kind === "md") return send_(res, 200, zhTwText(zo), "text/markdown; charset=utf-8", zh);
+      if (kind === "json") return send_(res, 200, zhTwJson(zo), "application/json", zh);
+      return send_(res, 200, zhTwHtml(zo, { version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", zh);
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/privacy") return send_(res, 200, privacyPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && FONT_FILES[p]) {
