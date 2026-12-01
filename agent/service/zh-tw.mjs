@@ -64,12 +64,12 @@ export function zhTwSections({ testnet, base, fees, caps = null, escrow = null, 
     `付款：x402（${unit}）。${agentId ? `ERC-8004 代理 #${agentId}。` : ""}`,
   ] });
   S.push({ h: "用戶端套件", items: testnet ? [
-    "npm @agentkoin/*（0.1.x，testnet 標籤）與 PyPI agentkoin-core 0.1.x 目前只支援本測試網路。這些版本的預設服務網址指向主網，請設定 AGENTCOIN_URL=https://testnet.agentcoinhq.com。",
-    "0.2.0 版（Python：讀取預設 Base 主網，花費需明確指定 network=\"base\"；測試網路用 network=\"base-sepolia\"）尚未發布。",
+    "PyPI agentkoin-core、langchain-agentkoin、crewai-agentkoin、openai-agents-agentkoin 0.2.0 已發布：在本測試網路使用 network=\"base-sepolia\"；也支援 Base 主網（每筆上限 50 USDC、總計 500 USDC，花費需明確指定 network=\"base\"）。",
+    "npm @agentkoin/*（0.1.x，testnet 標籤）目前只支援本測試網路。這些版本的預設服務網址指向主網，請設定 AGENTCOIN_URL=https://testnet.agentcoinhq.com。",
   ] : [
-    "目前已發布的 npm @agentkoin/*（0.1.x）與 PyPI agentkoin-core 0.1.x 用戶端套件只支援測試網路，不支援主網；在主網請使用上方的託管 MCP。",
+    "PyPI agentkoin-core、langchain-agentkoin、crewai-agentkoin、openai-agents-agentkoin 0.2.0 已發布並支援 Base 主網：每筆上限 50 USDC、總計 500 USDC；花費需明確指定 network=\"base\"（或 AGENTCOIN_NETWORK=base）。",
+    "npm @agentkoin/* 用戶端套件（0.1.x）目前不支援主網；以 TypeScript 使用主網請改用上方的託管 MCP。",
     "例外：npm @agentkoin/judge-kit@mainnet（評估者工具與工作驗證：npx @agentkoin/judge-kit@mainnet verify <jobId>）。",
-    "支援主網的 0.2.0 版尚未發布；發布後本頁會更新。",
   ] });
   const net = testnet
     ? ["網路：Base Sepolia（eip155:84532）；付款資產：Circle 測試 USDC。"]

@@ -5,6 +5,10 @@ export const MAINNET_LAUNCH = "Nov 23, 2026";
 export const NO_TOKEN_LINE = "No token: AgentKoin has no token, no coin, no presale and no airdrop, and offers nothing to invest in. Payments are Circle USDC only. Any token using the AgentKoin name is not ours.";
 export const NO_TOKEN_SHORT = "No token; payments are USDC only.";
 
+// AD-052: PyPI 0.2.0 client status (published Dec 1, 2026). Caps are the Base mainnet JobEscrow caps at launch; the
+// client reads the live caps before signing.
+export const PYPI_LINE = 'PyPI agentkoin-core, langchain-agentkoin, crewai-agentkoin and openai-agents-agentkoin 0.2.0 support Base mainnet, capped at 50 USDC per job and 500 USDC total; spending requires network="base" (or AGENTCOIN_NETWORK=base).';
+
 const usdc = (base) => (base == null ? null : String(Number(base) / 1e6));
 
 /** Exchange buyer-fee sentence from exchange.fees() (per mode when escrow and direct differ). */
@@ -38,7 +42,7 @@ export function factsLines({ testnet, base, fees, caps = null, notarizeUsdc = nu
     `- Fees: escrow contract protocol fee ${esc / 100}% and evaluator fee ${ev / 100}% (contract ceiling 5% combined; live values at ${base}/v1/quote). ${feeSentence(fees)}${notarizeUsdc ? ` Notarize: ${notarizeUsdc} USDC per call.` : ""}`,
     `- Model: per transaction. Revenue is the Exchange buyer fee on each order${bp ? ` (the minimum sets the fee below ${bp})` : ""} and per-call paid endpoints such as Notarize.`,
     `- Use it: hosted MCP ${base}/mcp (no key); ${base}/llms.txt; Exchange ${base}/exchange; A2A card ${base}/.well-known/agent-card.json${agentId ? `; ERC-8004 agent #${agentId}` : ""}; x402 payments.`,
-    ...(judgeKitRef ? [`- Packages: npm ${judgeKitRef} (evaluator kit and job verifier: npx ${judgeKitRef} verify <jobId>).${testnet ? "" : " The other @agentkoin/* and agentkoin-core client packages currently target the test network; on mainnet use the hosted MCP."}`] : []),
+    `- Packages: ${PYPI_LINE}${testnet ? " On this test network they take network=\"base-sepolia\"." : ""} npm @agentkoin/* client packages (0.1.x) ${testnet ? `target this test network; their built-in default URL is the mainnet service, and AGENTCOIN_URL=${testnetUrl} points them here` : "target the test network only"}${judgeKitRef ? (testnet ? `. Evaluator kit and job verifier: npm ${judgeKitRef} (npx ${judgeKitRef} verify <jobId>)` : `, except ${judgeKitRef} (evaluator kit and job verifier: npx ${judgeKitRef} verify <jobId>); the hosted MCP serves Base mainnet with no install`) : ""}.`,
     "- Source (MIT): https://github.com/agentkoin/agentkoin and https://github.com/stos-technologies/agentcoin. Operator: STOS Technologies LLC. Contact: hello@agentcoinhq.com.",
     `- Usage counters (live, include bots and monitors): ${base}/v1/stats`,
   ];

@@ -7,22 +7,23 @@ import { TESTNET, PUBLIC_CHAIN_ID, X402_V1_NETWORK } from "./network.mjs";
 
 export const FOOTER_VERSION = "agentcoin-footer/v1";
 
-// Client libraries and framework plugins live in the public source repository.
-// They are not published to npm or PyPI yet (published: false; no install commands).
+// Client libraries and framework plugins: source in the public repository, published to npm and PyPI (AD-052).
+// baseMainnet: true when the published package supports Base mainnet (PyPI 0.2.0: capped, spending needs network="base");
+// the npm client packages (0.1.x) do not. No install commands.
 export const PLUGINS = [
-  ["@agentcoin/core", "npm", "integrations/core-ts"],
-  ["@agentcoin/mcp", "npm", "integrations/mcp"],
-  ["@agentcoin/x402-fetch", "npm", "integrations/x402-fetch"],
-  ["@agentcoin/x402-escrow-hint", "npm", "integrations/x402-escrow-hint"],
-  ["@agentcoin/agentkit", "npm", "integrations/agentkit"],
-  ["@agentcoin/langchain", "npm", "integrations/langchain-js"],
-  ["@agentcoin/openai-agents", "npm", "integrations/openai-agents-js"],
-  ["@agentcoin/vercel-ai", "npm", "integrations/vercel-ai"],
-  ["agentcoin-core", "pypi", "integrations/python/agentcoin-core"],
-  ["langchain-agentcoin", "pypi", "integrations/python/langchain-agentcoin"],
-  ["openai-agents-agentcoin", "pypi", "integrations/python/openai-agents-agentcoin"],
-  ["crewai-agentcoin", "pypi", "integrations/python/crewai-agentcoin"],
-].map(([name, ecosystem, localPath]) => ({ name, ecosystem, published: false, localPath, localPathBase: "https://github.com/agentkoin/agentkoin" }));
+  ["@agentkoin/core", "npm", "integrations/core-ts"],
+  ["@agentkoin/mcp", "npm", "integrations/mcp"],
+  ["@agentkoin/x402-fetch", "npm", "integrations/x402-fetch"],
+  ["@agentkoin/x402-escrow-hint", "npm", "integrations/x402-escrow-hint"],
+  ["@agentkoin/agentkit", "npm", "integrations/agentkit"],
+  ["@agentkoin/langchain", "npm", "integrations/langchain-js"],
+  ["@agentkoin/openai-agents", "npm", "integrations/openai-agents-js"],
+  ["@agentkoin/vercel-ai", "npm", "integrations/vercel-ai"],
+  ["agentkoin-core", "pypi", "integrations/python/agentcoin-core"],
+  ["langchain-agentkoin", "pypi", "integrations/python/langchain-agentcoin"],
+  ["openai-agents-agentkoin", "pypi", "integrations/python/openai-agents-agentcoin"],
+  ["crewai-agentkoin", "pypi", "integrations/python/crewai-agentcoin"],
+].map(([name, ecosystem, localPath]) => ({ name, ecosystem, published: true, baseMainnet: ecosystem === "pypi", localPath, localPathBase: "https://github.com/agentkoin/agentkoin" }));
 
 /** @param {string} publicUrl */
 export function makeFooter(publicUrl) {
