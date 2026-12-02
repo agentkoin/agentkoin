@@ -45,7 +45,7 @@ test("every page: under 40 KB, one h1, ordered headings, lang, skip link, landma
       // v3: fonts are self-hosted ("no third-party font hosts"): every @font-face and preload points at /fonts/ on this origin
       for (const m of h.matchAll(/<link[^>]+preload[^>]*>/g)) assert.match(m[0], /href="\/fonts\/[\w.-]+\.woff2"/, p);
       for (const m of h.matchAll(/@font-face\{[^}]*\}/g)) assert.match(m[0], /src:url\(\/fonts\/[\w.-]+\.woff2\)/, p);
-      const ext = [...h.matchAll(/(?:href|src)="(https?:\/\/[^"]+)"/g)].map((m) => new URL(m[1]).hostname).filter((x) => !/^(agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev|sepolia\.basescan\.org|127\.0\.0\.1)$/.test(x)); // links only (proof links: Basescan), nothing loaded
+      const ext = [...h.matchAll(/(?:href|src)="(https?:\/\/[^"]+)"/g)].map((m) => new URL(m[1]).hostname).filter((x) => !/^(agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev|sepolia\.basescan\.org|127\.0\.0\.1|serverdex\.io)$/.test(x)); // links only (proof links: Basescan), nothing loaded
       assert.deepEqual(ext, [], `${p} external hosts`);
       assert.match(h, /[Tt]estnet/);
     }
@@ -67,7 +67,7 @@ test("no invented numbers or partner logos on the landing page", () => {
   const h = landingHtml({ links: { llms: "/llms.txt" }, version: "x", alt: "a", tiles: [] });
   const text = h.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ");
   assert.doesNotMatch(text, /trusted by|as seen|customers|partners|testimonial|\d+\+|\b\d{2,3}%|million|billion/i);
-  assert.equal((h.match(/<img /g) ?? []).length, 2); // only the two logo variants
+  assert.equal((h.match(/<img /g) ?? []).length, 3); // the two logo variants + the AD-053 Serverdex listing badge in the footer
 });
 
 test("/security and /status: 200, JSON/markdown versions, status shows real service facts", async () => {

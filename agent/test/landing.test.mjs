@@ -43,10 +43,10 @@ test("AD-013 rename: page says AgentKoin; no former-name line (AD-048); lockups 
   assert.match(text, /AgentKoin/);
   assert.equal(text.includes("AgentCoin"), false); // AD-048: no former-name line
   assert.doesNotMatch(text, /formerly/i);
-  const srcs = [...html.matchAll(/<img [^>]*src="([^"]+)"/g)].map((m) => m[1]);
+  const srcs = [...html.matchAll(/<img [^>]*src="([^"]+)"/g)].map((m) => m[1]).filter((s) => s !== "https://serverdex.io/brand/badge.svg"); // AD-053: Serverdex footer badge
   assert.deepEqual(srcs, ["/brand/lockup/agentkoin-lockup-horizontal-light.svg", "/brand/lockup/agentkoin-lockup-horizontal-dark.svg"]);
   for (const s of srcs) assert.ok(BRAND_FILES[s], s);
-  for (const img of html.match(/<img [^>]*>/g)) assert.match(img, /width="214" height="58"/);
+  for (const img of html.match(/<img [^>]*>/g).filter((i) => !i.includes("serverdex.io"))) assert.match(img, /width="214" height="58"/);
 });
 
 test("HTTP: / JSON identical for every non-HTML Accept, HTML for browsers, Vary: Accept, HEAD / 200, favicon 200", async () => {
@@ -103,7 +103,7 @@ test("Nov 20 site: landing facts/links, /privacy page, no AGC, no sslip; GET+HEA
   for (const s of ["STOS Technologies LLC", "hello@agentcoinhq.com", "84532", "November 29, 2026", "/v1/notarize", "cannot be changed or deleted", "do not sell personal information", "no cookies"])
     assert.ok(p.toLowerCase().includes(s.toLowerCase()), s);
   for (const doc of [html, p]) {
-    assert.doesNotMatch(doc, /\bAGC\b|sslip|<script|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev)[a-z0-9.-]+\//i);
+    assert.doesNotMatch(doc, /\bAGC\b|sslip|<script|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev|serverdex\.io)[a-z0-9.-]+\//i);
   }
   const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "acpriv-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
   await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));

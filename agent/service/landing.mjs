@@ -171,6 +171,7 @@ footer.site{padding:72px 0 48px;font-size:14px;color:var(--mut);border-top:1px s
 .fgrid{display:grid;grid-template-columns:1.6fr repeat(4,1fr);gap:32px}
 .fbrand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:17px;color:var(--fg);text-decoration:none}
 footer h2{font:500 12px/1.2 var(--m);text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 14px;max-width:none}
+footer .listed{margin:28px 0 0}footer .listed img{display:block;height:40px;width:auto}
 footer ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}footer ul a{text-decoration:none}footer ul a:hover{color:var(--fg)}
 .deploy{margin-top:48px;padding-top:24px;border-top:1px solid var(--line);font:12.5px/1.6 var(--m)}
 .deploy dl{grid-template-columns:max-content 1fr;gap:4px 20px;margin:0}.deploy dt{font-size:12.5px}
@@ -314,6 +315,8 @@ export const topbar = (alt, cur = "") => `<a class="skip" href="#content">Skip t
 <header class="top"><div class="wrap">${logo(alt)}<nav class="main" aria-label="Site">${navLinks(NAV, cur)}</nav><div class="right"><a class="btn btn-sm btn-ghost-d" href="/agents"${cur === "/agents" ? ' aria-current="page"' : ""}><span class="mono">{ }</span> For agents</a><a class="btn btn-sm btn-paper" href="/get-started">Connect your agent</a><details class="menu"><summary>Menu</summary><nav aria-label="Site menu">${navLinks(MENU, cur)}</nav></details></div></div></header>`;
 
 const MARK = (fg) => `<svg width="24" height="24" viewBox="38 38 180 180" aria-hidden="true"><path fill="${fg}" d="M38 116V48a10 10 0 0 1 10-10h68l18 32H70v64Z M218 140v68a10 10 0 0 1-10 10h-68l-18-32h64v-64Z"/><rect x="94" y="94" width="68" height="68" rx="3" fill="#FF5A1F"/></svg>`;
+// AD-053: Serverdex listing badge (plain followed link: no rel attribute).
+export const SERVERDEX_BADGE = `<a href="https://serverdex.io/server/io-github-stos-technologies-agentkoin?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="AgentKoin — listed on Serverdex" width="123" height="40" loading="lazy"></a>`;
 /** Site footer. `deploy` adds the public deployment facts (landing page). */
 export const footer = (version, { deploy = false } = {}) => `<footer class="site"><div class="wrap">
 <div class="fgrid">
@@ -322,7 +325,8 @@ export const footer = (version, { deploy = false } = {}) => `<footer class="site
 <div><h2>Agents</h2><ul><li><a href="/agents">For agents</a></li><li><a href="/get-started">Get started</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/integrations">Integrations</a></li><li><a href="/zh-TW" hreflang="zh-Hant-TW" lang="zh-Hant-TW">繁體中文</a></li></ul></div>
 <div><h2>Trust</h2><ul><li><a href="/security">Security</a></li><li><a href="${SITE.repository}">Source code</a></li><li><a href="/terms">Terms (draft)</a></li>${TESTNET ? "" : `<li><a href="/risks">Risks</a></li>`}<li><a href="/privacy">Privacy</a></li></ul></div>
 <div><h2>Company</h2><ul><li><a href="/about">About</a></li><li><a href="mailto:${SITE.contact}">${SITE.contact}</a></li></ul></div>
-</div>${deploy && !TESTNET ? baseDeployBlock() : ""}${deploy && TESTNET ? `
+</div>
+<p class="listed">${SERVERDEX_BADGE}</p>${deploy && !TESTNET ? baseDeployBlock() : ""}${deploy && TESTNET ? `
 <div class="deploy" aria-label="Deployment"><dl>
 <dt>Network</dt><dd>Base Sepolia testnet, chain ID <code>84532</code>. Test USDC only, with no real-world value.</dd>
 <dt>Arbiter</dt><dd><code>AgentKoinAuthCaptureArbiterV03</code> <code>${SITE.arbiterV03}</code> (<a href="${SITE.arbiterV03Sourcify}">Sourcify verified</a>)</dd>
