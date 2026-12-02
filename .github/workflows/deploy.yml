@@ -1,0 +1,181 @@
+# AgentKoin deploy: tag push (deploy-<version>) -> testnet, then mainnet after a required reviewer approves.
+# Everything runs over SSH to the droplet with one least-privilege key PER network; the droplet side is
+# deploy/remote/agentkoin-deploy.sh (forced command). See docs/DEPLOY.md for the one-time setup.
+# Nothing here runs until Carter installs the keys/secrets (docs/DEPLOY.md, "What Carter must install").
+#
+# Action pins: exact release tags below. Before enabling, replace each with the full commit SHA of that tag
+# (docs/DEPLOY.md, "Pinning actions") and keep the "# vX.Y.Z" comment.
+name: deploy
+
+on:
+  push:
+    tags: ["deploy-*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: validate everything on the droplet, change nothing"
+        type: boolean
+        default: true
+      networks:
+        description: "What to deploy (run this workflow from a deploy-* tag, not a branch)"
+        type: choice
+        options: [testnet-only, testnet-then-mainnet]
+        default: testnet-only
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentkoin-deploy
+  cancel-in-progress: false
+
+env:
+  # foundry image only compiles the contract ABIs the service reads; pin to a digest when enabling.
+  FOUNDRY_IMAGE: ghcr.io/foundry-rs/foundry:stable
+
+jobs:
+  preflight:
+    name: preflight and build context
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      dry: ${{ steps.meta.outputs.dry }}
+      mainnet: ${{ steps.meta.outputs.mainnet }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Validate the tag and the run mode
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          IN_DRY: ${{ inputs.dry_run }}
+          IN_NETS: ${{ inputs.networks }}
+          RELEASE_BRANCH: ${{ vars.DEPLOY_BRANCH || 'main' }}
+        run: |
+          set -euo pipefail
+          [ "$REF_TYPE" = tag ] || { echo "run this workflow from a deploy-* tag"; exit 1; }
+          [[ "$REF_NAME" =~ ^deploy-[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]] || { echo "bad tag name"; exit 1; }
+          # the tagged commit must be on the release branch (no deploying from side branches)
+          git fetch --no-tags origin "$RELEASE_BRANCH"
+          git merge-base --is-ancestor HEAD "origin/$RELEASE_BRANCH" || { echo "tagged commit is not on $RELEASE_BRANCH"; exit 1; }
+          dry=false; mainnet=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$IN_DRY" = true ] && dry=true
+            [ "$IN_NETS" = testnet-only ] && mainnet=false
+          fi
+          echo "tag=${REF_NAME#deploy-}" >> "$GITHUB_OUTPUT"
+          echo "dry=$dry" >> "$GITHUB_OUTPUT"
+          echo "mainnet=$mainnet" >> "$GITHUB_OUTPUT"
+          echo "tag ${REF_NAME#deploy-}, dry-run=$dry, mainnet=$mainnet"
+      - name: Deploy script and workflow tests
+        run: node --test agent/test/deploy.test.mjs
+      - name: Compile the contract ABIs the service reads
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$FOUNDRY_IMAGE" "forge build --skip test"
+      - name: Build the docker context tarball (tracked files + ABIs only)
+        run: bash deploy/make-context.sh "$RUNNER_TEMP/agentkoin-context.tgz"
+      - name: Keep the context for the deploy jobs
+        uses: actions/upload-artifact@v4.4.3
+        with:
+          name: agentkoin-context
+          path: ${{ runner.temp }}/agentkoin-context.tgz
+          retention-days: 3
+          if-no-files-found: error
+
+  deploy-testnet:
+    name: deploy testnet
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: testnet
+    steps:
+      - name: Get the context
+        uses: actions/download-artifact@v4.1.8
+        with:
+          name: agentkoin-context
+          path: ${{ runner.temp }}/ctx
+      - name: Deploy over SSH (forced command on the droplet)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          DRY: ${{ needs.preflight.outputs.dry }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/ssh"; install -d -m 700 "$d"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$d/id"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$d/known_hosts"
+          [ "$DRY" = true ] && mode=" dry-run" || mode=""
+          set +e
+          ssh -i "$d/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" "deploy testnet $TAG$mode" < "$RUNNER_TEMP/ctx/agentkoin-context.tgz"
+          rc=$?
+          set -e
+          echo "remote exit code: $rc"
+          exit "$rc"
+      - name: Remove the key material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
+      - name: Public health check (optional, needs the PUBLIC_BASE_URL variable)
+        if: ${{ needs.preflight.outputs.dry != 'true' && vars.PUBLIC_BASE_URL != '' }}
+        env:
+          URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: curl -fsS -m 30 "$URL/healthz" >/dev/null && echo "public /healthz ok"
+
+  deploy-mainnet:
+    name: deploy mainnet
+    needs: [preflight, deploy-testnet]
+    if: ${{ needs.preflight.outputs.mainnet == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The "mainnet" environment has Required reviewers (Carter) and holds the mainnet-only key; the job waits for approval.
+    environment:
+      name: mainnet
+    steps:
+      - name: Get the context
+        uses: actions/download-artifact@v4.1.8
+        with:
+          name: agentkoin-context
+          path: ${{ runner.temp }}/ctx
+      - name: Deploy over SSH (forced command on the droplet)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          DRY: ${{ needs.preflight.outputs.dry }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/ssh"; install -d -m 700 "$d"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$d/id"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$d/known_hosts"
+          [ "$DRY" = true ] && mode=" dry-run" || mode=""
+          set +e
+          ssh -i "$d/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" "deploy mainnet $TAG$mode" < "$RUNNER_TEMP/ctx/agentkoin-context.tgz"
+          rc=$?
+          set -e
+          echo "remote exit code: $rc"
+          exit "$rc"
+      - name: Remove the key material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
+      - name: Public health check (optional, needs the PUBLIC_BASE_URL variable)
+        if: ${{ needs.preflight.outputs.dry != 'true' && vars.PUBLIC_BASE_URL != '' }}
+        env:
+          URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: curl -fsS -m 30 "$URL/healthz" >/dev/null && echo "public /healthz ok"

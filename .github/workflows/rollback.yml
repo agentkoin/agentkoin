@@ -1,0 +1,53 @@
+# AgentKoin rollback: restores the newest stopped fallback container (agentcoin-<net>-pre-*) via the same
+# forced-command script. Manual only. Run from the default branch. The mainnet environment requires approval.
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: "Which network to roll back"
+        type: choice
+        options: [testnet, mainnet]
+        default: testnet
+      dry_run:
+        description: "Dry run: only report which fallback container would be restored"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentkoin-deploy
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: rollback ${{ inputs.network }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.network }}
+    steps:
+      - name: Roll back over SSH (forced command on the droplet)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          NET: ${{ inputs.network }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$NET" =~ ^(testnet|mainnet)$ ]]
+          d="$RUNNER_TEMP/ssh"; install -d -m 700 "$d"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$d/id"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$d/known_hosts"
+          [ "$DRY" = true ] && mode=" dry-run" || mode=""
+          ssh -i "$d/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=15 "$DEPLOY_USER@$DEPLOY_HOST" "rollback $NET$mode" < /dev/null
+      - name: Remove the key material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

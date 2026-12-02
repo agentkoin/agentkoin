@@ -1,0 +1,24 @@
+# AgentKoin post-deploy health checks, read by deploy/remote/agentkoin-deploy.sh from the release being deployed.
+# Columns (tab separated): METHOD  PATH  STATUS  [KIND  NEEDLE  [ACCEPT]]   KIND = has | lacks | lacks-i (regex) | jsoneq (json.path=value)
+# Any failed line triggers an automatic rollback. Keep this file in step with the release content.
+GET	/healthz	200
+GET	/	200
+GET	/risks	200
+GET	/terms	200
+GET	/exchange	200
+GET	/exchange/v1/listings	200
+GET	/.well-known/agentkoin-exchange.json	200
+GET	/v1/notarize/example	200
+GET	/docs/interface.json	200
+GET	/.well-known/agent-registration.json	200	jsoneq	registrations.0.agentId=1227468
+POST	/v1/notarize	402
+GET	/llms.txt	200	lacks-i	testnet|sepolia|84532|test usdc
+GET	/zh-TW/llms.txt	200	lacks-i	testnet|sepolia|84532|test usdc
+GET	/v1/notarize/example	200	lacks	@agentcoin/
+GET	/privacy	200	has	How long we keep information	text/html
+GET	/privacy	200	has	serverdex.io/server/io-github-stos-technologies-agentkoin	text/html
+GET	/llms.txt	200	has	/zh-TW/llms.txt
+GET	/zh-TW/llms.txt	200	has	0.2.0
+GET	/zh-TW	200	has	<html lang="zh-Hant-TW">	text/html
+GET	/openapi.json	200
+GET	/.well-known/agent-card.json	200
