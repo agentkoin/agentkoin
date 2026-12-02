@@ -8,8 +8,8 @@
   },
   "chainId": 8453,
   "network": "eip155:8453",
-  "issuedAt": "2026-11-27T19:04:29.683Z",
-  "snapshotBlock": "63079469",
+  "issuedAt": "2026-12-02T15:21:04.156Z",
+  "snapshotBlock": "65172442",
   "contracts": {
     "escrow": {
       "address": "0xB647158dE59588e1070d616BDB31459d610CE885",
@@ -52,11 +52,11 @@
     "buyerBond": "none"
   },
   "escrowConfig": {
-    "version": 1,
+    "version": 2,
     "instantThreshold": "1000000",
     "minChallengeBond": "1000000",
     "evalWindow": "86400",
-    "challengeWindow": "172800",
+    "challengeWindow": "60",
     "arbitrationTimeout": "2592000",
     "challengeBondBps": "500",
     "missedVerdictSlashBps": "1000",
@@ -85,7 +85,7 @@
       "openJobs": 0,
       "unbondingEndsAt": "0",
       "slashedTotal": "0",
-      "snapshotBlock": "63079469"
+      "snapshotBlock": "65172442"
     }
   ],
   "sla": {
@@ -110,7 +110,7 @@
       "type": "evaluator-stake",
       "subject": "0x956B2045C80CcD5708b1D3B2C40c449b051e0094",
       "contract": "0x180278C990d65a1301fE311623FEeC808d5768E0",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "stake": "10000000",
         "active": true,
@@ -121,8 +121,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0x4c6bd0caa2037a7875f158804813d91f00cb34b21a46e828d0693de8cf872a1d",
-        "value": "0xf65e0040a17e1d0099c2c8c19b67129dad9b00b5ed947277d4d79726295556757756a1c6d044a30044760d723d700496341bad5c9b298c3e13029f19e9fa74711b"
+        "signedDigest": "0x24575d7867de2d3d7aa3c045c832ef96f4440d8c0ca8afc0b28f5fd7c3a4cc83",
+        "value": "0x01316f01305a68692469042f2b31a5c098d0de01d071208dce9099d7c903963a7372f9690983a8051b6f161653b6b8d6ac0419964625c01736081b7f8628efdf1c"
       }
     },
     {
@@ -130,7 +130,7 @@
       "chainId": 8453,
       "type": "contract-code",
       "subject": "0xB647158dE59588e1070d616BDB31459d610CE885",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "name": "escrow",
         "codeHash": "0xf930ea72307697753ec4017693542ae09a437d9dcb85966c1a5342fb63470bb4"
@@ -140,8 +140,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0x9b78dc396a254a568dd9509347953521596b12b53a7ae62a00e39a1a36b983b9",
-        "value": "0xb2fe9861495192f135af2701348d4853db5a369e57ea6a7712ef2ecfc5f47fd008dee2a80e2964cf0fd99e39e8cd42e27a748ebc80da5e5e09e9275e35132b8f1b"
+        "signedDigest": "0x6b1d927538d854b58cb9d71a41f93756caea797e5d19ab34299139e3e799bada",
+        "value": "0x6f5d18b518c05d2a7dc0063623ed5320f83ed1392a6769c38661506761108d6172e9dd5d4cc8d57a3c30d49b5170ee0ad194ad94178343fc852bb68eaea229701c"
       }
     },
     {
@@ -149,7 +149,7 @@
       "chainId": 8453,
       "type": "contract-code",
       "subject": "0x180278C990d65a1301fE311623FEeC808d5768E0",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "name": "evaluatorRegistry",
         "codeHash": "0x5359dda8aadf3f120ee9a3540fb66337a2e75fb76b4b0426bdadee75efad4d79"
@@ -159,8 +159,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0x031383fcc7f3cacc32e8b53735417b6a6098d784098b7fd95c4683857a5252b8",
-        "value": "0x9db71b12e3f0f298cc9b7d666561c3d5b8850bf89c68bd5df91378a75acfe45475c81404883814be24ec7d0b587da102105dd0918a3a8dc5fd3a2761de6385c91b"
+        "signedDigest": "0xd876c0740fa4899bca17990f1e25f9ab10810ea86d0e3b8464697d0243fea436",
+        "value": "0xbd426a5894c9584ed1bc40cb03c31ce982b70e7fb5191c6f440faca35fda3218133102f6107afd66f06159ebd81cf04c4dcd482eae9c8a90d0514567627f41761c"
       }
     },
     {
@@ -168,7 +168,7 @@
       "chainId": 8453,
       "type": "contract-code",
       "subject": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "name": "token",
         "codeHash": "0xa6705a10bb756b5dea144591118be77d7af0c3eee3bf2dfe2583dcb0364fefab"
@@ -178,8 +178,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0xb32824a6a5c33ad2333ca7c2e24d3b4a9c6fcf1ef6153c01a8f5abc042d05802",
-        "value": "0x711a6b7d64b158ecbd2f76baf5ce38f37958bbabfb71a1c08ad0553d6b6e2a793d1272cc323a06a9f431332a10d8ec4a688a9df20280c740697ca13f96efe2c71b"
+        "signedDigest": "0x4ac26c56a60106602b48a4a27c08950c127075721be44fe80a2920382395124b",
+        "value": "0x944aab4ce20fd23391c87bdd4ad6a777f6f01efd599007c664197f695b80689f414f45ecf9c566eb9441ac2bd644a551826ff71b2e2a130db04e01a062331c1f1b"
       }
     },
     {
@@ -187,7 +187,7 @@
       "chainId": 8453,
       "type": "contract-code",
       "subject": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "name": "identityRegistry",
         "codeHash": "0xd0e45b1d89fa9b6cc7e97c1f155d64180e5c232aaccf9900ef9d4fd738c02b41"
@@ -197,8 +197,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0x9224285d44fe705c6767c628c7823dcf4ae7d1ef83208da19474e463759171e6",
-        "value": "0xd0516526a939fd2385d3211d21df89342eba7e015d673cfbc99f717a1c3ab9a630b830ca9bb79a2a7ba4afb158bd4be4681645cb0fd1d3e928a36897b05cb4481b"
+        "signedDigest": "0xd16bb613f944dd5ca95c1634f9884b56d84093c3200cb31ec137f8669cea0bd0",
+        "value": "0x7b8135c8f331a20f15d3a0ca0b3387764db1210787c8192ff07eec632b468b5f5085f0a270fd36c3a5d711ca2a4062fec9205eb52041bd84d9f515fbd9fe2ce31b"
       }
     },
     {
@@ -206,7 +206,7 @@
       "chainId": 8453,
       "type": "contract-code",
       "subject": "0x8d2814028E8A5a49Aa2e89B8BAC61Cc22E167d40",
-      "blockNumber": "63079469",
+      "blockNumber": "65172442",
       "claim": {
         "name": "depositRouteFactory",
         "codeHash": "0x60c9504ff233711174e685b8f207ee0b8548f09fe3b4b099191528d1a7ad2859"
@@ -216,8 +216,8 @@
         "canonicalization": "RFC8785",
         "digest": "keccak256",
         "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-        "signedDigest": "0x822789dae9c62307952f0454fb2478f8ce9c18c98c36fa065ef7246b439b8664",
-        "value": "0xee469ae1b96d930c511b9f2bf768e97f95a56adf4c94c7cab203450ce0e5582074894ea5f4cfd36db683b23079d9267575d25e44e77ec46cd2580ce63e3e956c1c"
+        "signedDigest": "0x00fc4460832d47d320fabfc7b84500ed4dcbf17e5349672c0582053b0ee3d4c2",
+        "value": "0x288d8207ed1f98b19798c23137cd7e002c7a0d89f645de14b8f5d856001829e5091f0e06aa42c9fbf48c5d9c02ca211e8bcd2e0c486837dda2a385f04f80b23e1b"
       }
     }
   ],
@@ -253,7 +253,7 @@
     "canonicalization": "RFC8785",
     "digest": "keccak256",
     "signer": "0x54010ea16fc75EDc5Fa171690F03708bE7057334",
-    "signedDigest": "0x79a499a786e479c1f1a5f3a6da36e24c35a445c74e2fcd0a765bd3bc86008683",
-    "value": "0x46f45a472c702901fe99bcee9a1e2ec6a7aad74dc06d000e72da7d593e74027a4744e1e2e8d44f3a1ef6c963b4e1c0c96a77d63d697b4d300b6874093895f3c31c"
+    "signedDigest": "0x06c064feebce3eba5ceaa52ad85bbfb7e3db7a7b9ad4f5577bc9bd1a3a2c2d72",
+    "value": "0xd44c35fa27377bd8dfed56b7921e907bb9f8d105ebe7456c6349eb7e994f445f3b77af52caa57bc58bb874581276b861899c7d98da18b936949149e92b59d5b51b"
   }
 }
