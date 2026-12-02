@@ -21,6 +21,7 @@ import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, acc
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
 import { zhTwText, zhTwHtml, zhTwJson } from "./zh-tw.mjs";
+import { isReportDate, reportsIndexJson, reportsIndexMarkdown, reportsIndexHtml, reportJson, reportMarkdown, reportHtml } from "./reports.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -1206,7 +1207,7 @@ export function createApp(opts = {}) {
     const svc = buildService({
       protocol: "x402",
       host,
-      name: `AgentCoin notary (${TESTNET ? `${NETWORK} testnet` : "Base mainnet"})`,
+      name: `AgentKoin notary (${TESTNET ? `${NETWORK} testnet` : "Base mainnet"})`,
       description: resourceInfo().description,
       endpoints: { x402: links.notarize, mcp: links.mcp, a2a: { url: URL_("/a2a/v1"), binding: "HTTP+JSON", version: "1.0" }, status: URL_("/v1/notarize/{jobId}") },
       skills: [{ id: "POST /v1/notarize", name: "Timestamp notary", description: resourceInfo().description, method: "POST", url: links.notarize, price: ex.amount, asset: ex.asset, network: ex.network, payTo: ex.payTo, scheme: "exact", accepts: [strip(ex), strip(es)], inputSchema: { type: "object", properties: { sha256: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" }, data: { type: "string", maxLength: 4096 }, note: { type: "string", maxLength: 200 } } }, inputExample: { body: { sha256: "0x" + "ab".repeat(32), note: "optional" } }, tags: ["notary", "timestamp", "escrow", "testnet"] }],
@@ -2130,6 +2131,23 @@ ${agentFacts()}
       const hdr = { "cache-control": p === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
       if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); if (!TESTNET) res.__copy = true; return send_(res, 200, m.body, m.type, hdr); }
       return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
+    }
+    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && (p === "/reports" || p === "/reports/" || p === "/reports.md" || p === "/reports/index.json" || /^\/reports\/\d{4}-\d{2}-\d{2}(\.json|\.md)?$/.test(p))) {
+      // AD-054: daily trust reports (mainnet only). Served as written via sendRaw_ (no mainnet copy pass: the files are historical records).
+      const rb = URL_("").replace(/\/$/, "");
+      const rh = { "cache-control": "public, max-age=300", vary: "Accept" };
+      const m = p.match(/^\/reports\/(\d{4}-\d{2}-\d{2})(\.json|\.md)?$/);
+      if (m && !isReportDate(m[1])) return json(res, 404, { error: "no such report", index: `${rb}/reports/index.json` });
+      if (p === "/reports/index.json") return sendRaw_(res, 200, reportsIndexJson(rb), "application/json", rh);
+      let kind = m?.[2] === ".json" ? "json" : m?.[2] === ".md" ? "md" : p === "/reports.md" ? "md" : negotiate(req.headers.accept, u.searchParams.get("format"));
+      if (m) {
+        if (kind === "json") return sendRaw_(res, 200, reportJson(m[1], rb), "application/json", rh);
+        if (kind === "md") return sendRaw_(res, 200, reportMarkdown(m[1]), "text/markdown; charset=utf-8", rh);
+        return sendRaw_(res, 200, reportHtml(m[1], { base: rb, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", rh);
+      }
+      if (kind === "json") return sendRaw_(res, 200, reportsIndexJson(rb), "application/json", rh);
+      if (kind === "md") return sendRaw_(res, 200, reportsIndexMarkdown(rb), "text/markdown; charset=utf-8", rh);
+      return sendRaw_(res, 200, reportsIndexHtml({ base: rb, version: VERSION, alt: BRAND_ALT }), "text/html; charset=utf-8", rh);
     }
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/zh-TW" || p === "/zh-TW/llms.txt")) {
       // AD-051: Traditional Chinese onboarding (facts from live config; English pages are authoritative)

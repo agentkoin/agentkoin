@@ -293,7 +293,7 @@ test("escrow order (seeded seller): unsigned approve + createAndFundFor, job che
   const SPEC = keccak256(toBytes("spec"));
   const seed = buildService({ protocol: "x402", host: "ac.test", name: "AgentCoin notary", skills: x402Skills([x402Item("ac.test", "/v1/notarize", { payTo: PROVIDER })]), source: { kind: "agentcoin-operated" } });
   r.registerSeed(seed, { liveQuote: async () => ({ scheme: "exact", network: NETWORK_ID, asset: USDC_SEP, amount: "10000", payTo: PROVIDER }), escrow: { provider: PROVIDER, evaluator: EVAL, specHash: SPEC, sellerCall: { method: "POST" } } });
-  assert.equal(r.get(seed.id).operatedBy, "AgentCoin");
+  assert.equal(r.get(seed.id).operatedBy, "AgentKoin");
   assert.equal(r.get(seed.id).status, "claimed");
   const rt = await r.route({ task: "notarize timestamp service" });
   const c = rt.candidates.find((x) => x.serviceId === seed.id);

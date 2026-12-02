@@ -241,7 +241,7 @@ export class Router {
   /** Register an AgentCoin-operated seed service (claimed, origin agentcoin) with a live quote function. */
   registerSeed(svc, { liveQuote = null, escrow = null } = {}) {
     this.seeded.set(svc.id, { host: svc.host, liveQuote, escrow });
-    this.upsert({ ...svc, origin: "agentcoin" }, { claimed: true, claimProof: { method: "operator", basis: "operated by AgentCoin (seed seller); orders from AgentCoin wallets are excluded from scores" }, operatedBy: "AgentCoin" });
+    this.upsert({ ...svc, origin: "agentcoin" }, { claimed: true, claimProof: { method: "operator", basis: "operated by AgentKoin (seed seller); orders from AgentKoin wallets are excluded from scores" }, operatedBy: "AgentKoin" });
     return svc.id;
   }
 

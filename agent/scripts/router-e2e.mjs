@@ -35,7 +35,7 @@ const api = async (method, p, body) => {
 const buyer = privateKeyToAccount(roleKey("client"));
 async function notaryId() {
   const r = await api("GET", "/v1/services?q=notary&limit=10");
-  const s = r.results.find((x) => x.status === "claimed" && x.operatedBy === "AgentCoin" && /notary/i.test(x.name));
+  const s = r.results.find((x) => x.status === "claimed" && x.operatedBy === "AgentKoin" && /notary/i.test(x.name));
   if (!s) throw new Error("notary seed not found");
   return s.id;
 }
