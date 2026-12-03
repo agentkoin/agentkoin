@@ -104,7 +104,7 @@ const JOBS = {
   3: { status: "settled", settleTx: "0x33", receipt: { chainId: 84532, escrow: "0xe", jobId: "3", notarizedAtIso: "2026-11-24T15:21:58.000Z" } },
 };
 const PATHS = [["glama", "/.well-known/glama.json"], ["glamamcp", "/mcp/.well-known/glama.json"], ["glamahead", "/.well-known/glama.json", "application/json", "HEAD"], ["glamamcphead", "/mcp/.well-known/glama.json", "application/json", "HEAD"], ["mcpget", "/mcp"],
-  ["trust", "/trust", "text/html"], ["trustjson", "/trust", "application/json"], ["trustjobs", "/trust/jobs.json"], ["trustdotjson", "/trust.json"], ["home", "/", "text/html"], ["llms", "/llms.txt", "text/plain"], ["ex", "/exchange", "text/html"], ["exllms", "/exchange/llms.txt", "text/plain"], ["fav", "/favicon.svg", "image/svg+xml"]];
+  ["trust", "/trust", "text/html"], ["trustjson", "/trust", "application/json"], ["trustjobs", "/trust/jobs.json"], ["trustdotjson", "/trust.json"], ["home", "/", "text/html"], ["tllms", "/llms.txt", "text/plain"], ["tex", "/exchange/llms.txt", "text/plain"], ["llms", "/llms.txt", "text/plain"], ["ex", "/exchange", "text/html"], ["exllms", "/exchange/llms.txt", "text/plain"], ["fav", "/favicon.svg", "image/svg+xml"]];
 
 test("AD-055: mainnet app: Glama claim is exact bytes at both paths (200, no redirect, application/json); /mcp transport untouched", () => {
   const o = run(mainnetEnv(), PATHS, JOBS);
@@ -147,6 +147,8 @@ test("AD-055: testnet app: no Glama file, home still carries the line, /trust un
   assert.equal(o.glama.s, 404); assert.equal(o.glamamcp.s, 404);
   assert.equal(o.trust.s, 404); assert.equal(o.trustjobs.s, 404);
   assert.ok(o.home.t.includes(LINE));
+  assert.ok(o.tllms.t.includes(LINE), "testnet llms.txt carries the line");
+  assert.ok(o.tex.t.includes(LINE), "testnet /exchange/llms.txt carries the line");
 });
 
 test("AD-055: favicon files: AgentKoin wording, no former name", () => {
