@@ -41,7 +41,7 @@ test("every page: under 40 KB, one h1, ordered headings, lang, skip link, landma
       assert.match(h, /name="viewport"/);
       let last = 1; for (const m of h.matchAll(/<h([1-4])[ >]/g)) { assert.ok(Number(m[1]) <= last + 1, `${p}: heading jumps to h${m[1]} after h${last}`); last = Number(m[1]); }
       for (const img of h.match(/<img [^>]*>/g) ?? []) assert.match(img, /alt="[^"]+"/);
-      assert.doesNotMatch(h, /<script|<iframe|<link[^>]+stylesheet|@import|googleapis|gstatic|gtag\(|plausible\.io|hotjar\.com/i, p);
+      assert.doesNotMatch(h, /<script(?![^>]*type="application\/ld\+json")|<iframe|<link[^>]+stylesheet|@import|googleapis|gstatic|gtag\(|plausible\.io|hotjar\.com/i, p);
       // v3: fonts are self-hosted ("no third-party font hosts"): every @font-face and preload points at /fonts/ on this origin
       for (const m of h.matchAll(/<link[^>]+preload[^>]*>/g)) assert.match(m[0], /href="\/fonts\/[\w.-]+\.woff2"/, p);
       for (const m of h.matchAll(/@font-face\{[^}]*\}/g)) assert.match(m[0], /src:url\(\/fonts\/[\w.-]+\.woff2\)/, p);

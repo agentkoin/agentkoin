@@ -151,3 +151,47 @@ ${jobs.some((j) => j.badge) ? `<p class="tmeta" id="badge-note">Concordium regis
 </div>`;
   return page({ title: "AgentKoin trust page: every job, every proof (Base Sepolia testnet)", description: "Every AgentKoin escrow job with its signed proof, Concordium anchor and a one-line command to verify it yourself. Testnet only.", css: TRUST_CSS, headExtra: `<link rel="alternate" type="application/json" href="/trust/jobs.json">\n`, cur: "/trust", main, version, alt });
 }
+
+// ---- Base mainnet /trust (AD-055): the state-dir receipts table is a testnet artifact, so on mainnet /trust is built from this
+// service's own job store (settled jobs on this chain) and links the signed manifest, the daily reports and the contracts. Facts only. ----
+/** Document served at /trust/jobs.json (and GET /trust with Accept: application/json) on Base mainnet. */
+export function mainnetTrustDoc({ base, chainId, escrow, registry = null, jobs = [], generatedAt = new Date().toISOString() }) {
+  return {
+    v: "agentkoin-trust-jobs/v1",
+    network: "base",
+    chainId,
+    realValue: true,
+    generatedAt,
+    source: `${base} job store (settled jobs on chain ${chainId} only)`,
+    contracts: { escrow, ...(registry ? { evaluatorRegistry: registry } : {}) },
+    jobs,
+    links: { trustManifest: `${base}/.well-known/agentcoin-trust.json`, jwks: `${base}/.well-known/jwks.json`, reports: `${base}/reports`, stats: `${base}/v1/stats`, risks: `${base}/risks` },
+    note: "Settled jobs only. Daily counts, including jobs that did not settle, are in the daily trust reports. Contracts are unaudited; see /risks.",
+  };
+}
+
+/** /trust HTML for Base mainnet from mainnetTrustDoc(). */
+export function mainnetTrustHtml(doc, { version, alt }) {
+  const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
+  const tx = (k, h) => (h ? `<a href="${BASESCAN}/tx/${esc(h)}">${k}</a>` : "");
+  const rows = jobs.map((j) => `<tr><td data-l="Job"><b>#${esc(j.jobId)}</b></td><td data-l="Status"><span class="pill ok">${esc(j.status)}</span></td><td data-l="Notarized">${esc(j.notarizedAt ?? "")}</td><td data-l="Transactions"><small class="txs">${[tx("submit", j.submitTx), tx("verdict", j.verdictTx), tx("finalize", j.finalizeTx), tx("settle", j.settleTx)].filter(Boolean).join("")}</small></td><td data-l="Receipt"><a href="${esc(j.receipt)}">signed receipt</a></td></tr>`).join("\n");
+  const table = jobs.length
+    ? `<div class="tw"><table class="jobs"><thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Notarized (UTC)</th><th scope="col">Transactions on Base</th><th scope="col">Receipt</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<p>No settled jobs are listed yet.</p>`;
+  const notice = `<p class="notice" role="note"><span><strong>Base mainnet.</strong> Chain ID ${esc(doc.chainId)}, Circle USDC, which has real value. The contracts are unaudited and capped. Read the <a href="/risks">risk disclosure</a>.</span></p>`;
+  const main = `${pageHeader({ crumb: "Receipts", h1: "<h1>Public receipts</h1>", lede: "Settled jobs from this service, with the transactions on Base that anyone can check on a block explorer, and the signed documents the service publishes.", extra: notice })}
+<div class="wrap tbody">
+<h2>Settled jobs</h2>
+${table}
+<p class="tmeta">Generated ${esc(doc.generatedAt)} from the service's job store. Only settled jobs on this chain are listed. Machine-readable: <a href="/trust/jobs.json">/trust/jobs.json</a> (also GET /trust with Accept: application/json).</p>
+<h2>Contracts</h2>
+<ul><li>JobEscrow: <a href="${BASESCAN}/address/${esc(doc.contracts.escrow)}"><code>${esc(doc.contracts.escrow)}</code></a></li>${doc.contracts.evaluatorRegistry ? `<li>EvaluatorRegistry: <a href="${BASESCAN}/address/${esc(doc.contracts.evaluatorRegistry)}"><code>${esc(doc.contracts.evaluatorRegistry)}</code></a></li>` : ""}</ul>
+<h2>Signed documents and reports</h2>
+<ul><li><a href="/.well-known/agentcoin-trust.json">Signed trust manifest</a>: contracts, fees, escrow configuration, limitations.</li>
+<li><a href="/.well-known/jwks.json">jwks.json</a>: the signer key for the service's signed documents.</li>
+<li><a href="/reports">Daily trust reports</a>: usage figures and known gaps, with the numbers as measured.</li>
+<li><a href="/v1/stats">/v1/stats</a>: live usage counters (they include bots and monitors).</li></ul>
+<p class="tmeta">Source: <a href="https://github.com/agentkoin/agentkoin">github.com/agentkoin/agentkoin</a>. STOS Technologies LLC.</p>
+</div>`;
+  return page({ title: "AgentKoin receipts: settled jobs and signed documents (Base mainnet)", description: "Settled AgentKoin jobs with their Base transactions, the contract addresses, the signed trust manifest and the daily trust reports.", css: TRUST_CSS, headExtra: `<link rel="alternate" type="application/json" href="/trust/jobs.json">\n`, cur: "/trust", main, version, alt });
+}

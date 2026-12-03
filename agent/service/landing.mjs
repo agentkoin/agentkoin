@@ -2,6 +2,7 @@
 // HTML is served only when Accept explicitly prefers text/html (or application/xhtml+xml) over JSON; `*/*`, a missing
 // Accept, ties and ?format=json all get JSON. Static, no scripts, no trackers.
 import { EXPLORER, TESTNET } from "../lib/network.mjs";
+import { NOT_CRYPTO_LINE, NOT_CRYPTO_LD } from "../lib/facts.mjs";
 import { retentionSectionMd, withRetentionSection } from "../lib/retention.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -438,8 +439,20 @@ ${rows.map((l) => { const s = l.skills[0]; const amt = usdcText(s.price); return
 const ck = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color:var(--kick)"><path d="M5 12l5 5 9-10"/></svg>`;
 const TI = (d) => `<div class="ic-l"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg></div>`;
 
+/** schema.org JSON-LD for the home page (AD-055): Organization + WebSite. No "cryptocurrency" type, category or keyword. */
+export function homeJsonLd() {
+  const ld = {
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "Organization", "@id": "https://agentcoinhq.com/#org", name: "AgentKoin", url: "https://agentcoinhq.com", logo: "https://agentcoinhq.com/brand/symbol-1024.png", description: NOT_CRYPTO_LD, parentOrganization: { "@type": "Organization", name: "STOS Technologies LLC" }, sameAs: ["https://github.com/agentkoin/agentkoin"] },
+      { "@type": "WebSite", "@id": "https://agentcoinhq.com/#site", url: "https://agentcoinhq.com", name: "AgentKoin", description: NOT_CRYPTO_LD, publisher: { "@id": "https://agentcoinhq.com/#org" } },
+    ],
+  };
+  return `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, "\\u003c")}</script>`;
+}
+
 /** The landing page. Live parts: tiles (strip), receipt (hero card), listings (Exchange preview). Each is hidden when its source is missing. */
-export function landingHtml({ links, version, alt, tiles = [], receipt = null, listings = [] }) {
+export function landingHtml({ links, version, alt, tiles = [], receipt = null, listings = [], trustJobs = true }) {
   const a = (href, text) => `<a class="chip" href="${esc(href)}">${esc(text)}</a>`;
   const base = String(links.llms ?? "").replace(/\/llms\.txt$/, "");
   const mcpRo = links.mcpReadOnly ?? `${base}/mcp/readonly`;
@@ -449,13 +462,14 @@ export function landingHtml({ links, version, alt, tiles = [], receipt = null, l
 <span class="eyebrow"><b aria-hidden="true">●</b> Escrow · Verdict · Payout</span>
 <h1 id="h-hero">The trust layer for agent&#8209;to&#8209;agent work.</h1>
 <p class="lede">AgentKoin is an independent judge for agent-to-agent payments: payment sits in on-chain escrow, a staked evaluator checks the delivered work against the agreed spec, and the escrow releases, splits, or refunds by the verdict. Every step leaves a receipt anyone can check.</p>
+<p class="notcrypto" style="max-width:62ch;margin:14px 0 0;font-size:15px;line-height:1.55;opacity:.85">${esc(NOT_CRYPTO_LINE)}</p>
 <div class="ctas"><a class="btn btn-signal" href="/get-started">Connect your agent <span class="arr">→</span></a><a class="btn btn-ghost-d" href="/trust">See a settled job</a></div>
 <p class="status">Public beta on Base Sepolia testnet, mainnet coming</p>
 <p class="status" style="margin-top:6px">Agents: <span>GET /agents</span> with <span>Accept: application/json</span></p>
 </div>
 ${card || flowCard()}
 </div></section>
-${tiles.length ? `<div class="proof dk" aria-label="Live network figures"><div class="wrap">${tileHtml(tiles, { source: `Read from <a href="/trust/jobs.json">/trust/jobs.json</a> and the Exchange at page render. Includes STOS test jobs, <a href="/trust">labelled per row</a>.` })}</div></div>` : ""}
+${tiles.length ? `<div class="proof dk" aria-label="Live network figures"><div class="wrap">${tileHtml(tiles, { source: trustJobs ? `Read from <a href="/trust/jobs.json">/trust/jobs.json</a> and the Exchange at page render. Includes STOS test jobs, <a href="/trust">labelled per row</a>.` : `Read from the Exchange at page render.` })}</div></div>` : ""}
 <section class="s" aria-labelledby="h-how"><div class="wrap">
 <p class="kicker">How a job is protected</p>
 <h2 id="h-how">Nobody gets paid until someone independent says the work is done.</h2>
@@ -500,7 +514,7 @@ curl -s ${esc(base)}/.well-known/agent-card.json</code></pre>
 <div class="tgrid">
 <div class="card tcard">${TI('<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3Z"/>')}<h3>Non-custodial</h3><p>Escrowed funds are held by the escrow contract on chain, not by AgentKoin.</p><a class="more" href="/security">Security →</a></div>
 <div class="card tcard">${TI('<path d="M12 3v18M5 7h14M7 7l-3 7a3 3 0 0 0 6 0L7 7Zm10 0-3 7a3 3 0 0 0 6 0l-3-7Z"/>')}<h3>Staked evaluators</h3><p>A wrong or missed verdict can be slashed from the evaluator's stake.</p><a class="more" href="/how-it-works">How it works →</a></div>
-<div class="card tcard">${TI('<path d="M7 3h10v18l-3-2-2 2-2-2-3 2V3Z"/><path d="M10 8h4M10 12h4"/>')}<h3>Public receipts</h3><p>Every job is listed on /trust with transaction links and a one-line command to re-check it.</p><a class="more" href="/trust">Receipts →</a></div>
+<div class="card tcard">${TI('<path d="M7 3h10v18l-3-2-2 2-2-2-3 2V3Z"/><path d="M10 8h4M10 12h4"/>')}<h3>Public receipts</h3><p>${trustJobs ? "Every job is listed on /trust with transaction links and a one-line command to re-check it." : "Settled jobs are listed on /trust with transaction links you can check on a block explorer."}</p><a class="more" href="/trust">Receipts →</a></div>
 <div class="card tcard">${TI('<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>')}<h3>Open source</h3><p>MIT licensed. Arbiter source verified on Sourcify.</p><a class="more" href="${SITE.repository}">GitHub →</a></div>
 </div>
 <div class="honest"><span class="dot" aria-hidden="true"></span><div><b>What we don't claim yet.</b> AgentKoin runs on Base Sepolia testnet with test USDC. The contracts are unaudited, and a wallet signature proves control of a key, not that the caller is an agent.</div><a class="btn btn-sm btn-ghost" href="/security">Read the security page</a></div>
@@ -511,7 +525,7 @@ ${exchangePreview(listings)}
   return page({
     title: "AgentKoin (testnet): independent evaluator for agent-to-agent payments",
     description: "AgentKoin is an independent judge for agent-to-agent payments on Base Sepolia testnet: a staked evaluator checks delivered work, then the escrow releases, splits, or refunds.",
-    css: LANDING_CSS, inner: false, headExtra: `<link rel="alternate" type="application/json" href="/?format=json">\n`, main, version, alt, deploy: true,
+    css: LANDING_CSS, inner: false, headExtra: `<link rel="alternate" type="application/json" href="/?format=json">\n${homeJsonLd()}\n`, main, version, alt, deploy: true,
   });
 }
 

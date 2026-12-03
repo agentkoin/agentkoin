@@ -61,7 +61,7 @@ import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swa
 import { VERSION, mcpServerName, mcpServerAlias } from "../lib/version.mjs";
 import { createAnchorQueue, AnchorStore, makeSdkSender, makeProxySender } from "../lib/ccd-anchor-queue.mjs";
 import { DEFAULT_CCD_GRPC } from "../lib/ccd-anchor.mjs";
-import { freeOffer, freeHtml, readTrust, trustPageHtml } from "../lib/pages.mjs";
+import { freeOffer, freeHtml, readTrust, trustPageHtml, mainnetTrustDoc, mainnetTrustHtml } from "../lib/pages.mjs";
 import { LEGACY_JOB_HINTS } from "../lib/legacy-job-hints.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 export { VERSION };
@@ -235,6 +235,8 @@ function sendRaw_(res, status, body, type, headers = {}) {
   res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...headers });
   res.end(body);
 }
+/** AD-055: Glama connector claim (public by design). Served byte for byte at /.well-known/glama.json and /mcp/.well-known/glama.json on Base mainnet. */
+export const GLAMA_CLAIM = Buffer.from('{"$schema":"https://glama.ai/mcp/schemas/connector.json","claim":"glama_claim_WtKkqAJPxTs4rkjKOI0b0kTf7uTar4jR"}');
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
 const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, serRaw(body), "application/json", headers); // signed artifacts: never mutate
 
@@ -504,7 +506,7 @@ export function createApp(opts = {}) {
     const live = liveSnapshot();
     let listings = [];
     try { listings = exchange.search({ limit: 5 }).results ?? []; } catch { /* preview hidden */ }
-    return { tiles: liveTiles(live), receipt: receiptJob(live.trustJobs), listings };
+    return { tiles: liveTiles(live), receipt: receiptJob(live.trustJobs), listings, trustJobs: Array.isArray(live.trustJobs) && live.trustJobs.length > 0 };
   };
   const exchangeProbeFetch = makeFetchDoc({ timeoutMs: 8000, maxBytes: 262_144, userAgent: `agentkoin-exchange/0.1 (listing endpoint probe${TESTNET ? "; testnet" : ""})` });
   const exchange =
@@ -1267,6 +1269,12 @@ export function createApp(opts = {}) {
     const ids = Object.keys(jobs.jobs).filter((k) => /^[0-9]+$/.test(k) && jobs.get(k)?.status === "settled" && jobs.get(k)?.receipt && Number(jobs.get(k).receipt.chainId) === Number(CHAIN_ID)).sort((a, b) => Number(a) - Number(b));
     return ids.length ? ids[0] : null;
   };
+  // AD-055: settled jobs on this chain from the job store, for the Base mainnet /trust page and /trust/jobs.json (no payer addresses; receipts carry them)
+  const mainnetTrustJobs = () => Object.keys(jobs.jobs).filter((k) => /^[0-9]+$/.test(k)).sort((a, b) => Number(a) - Number(b)).map((k) => {
+    const j = jobs.get(k);
+    if (!j || j.status !== "settled" || !j.receipt || Number(j.receipt.chainId) !== Number(CHAIN_ID)) return null;
+    return { jobId: k, status: "settled", escrow: j.receipt.escrow, notarizedAt: j.receipt.notarizedAtIso ?? null, submitTx: j.submitTx ?? null, verdictTx: j.verdictTx ?? null, finalizeTx: j.finalizeTx ?? null, settleTx: j.settleTx ?? null, receipt: URL_(`/v1/notarize/${k}`) };
+  }).filter(Boolean);
   function exampleRecord() {
     const live = jobs.get(EXAMPLE_JOB_ID);
     if (live?.receipt && (TESTNET || Number(live.receipt.chainId) === Number(CHAIN_ID))) return { jobId: EXAMPLE_JOB_ID, ...live, source: "job store" };
@@ -2124,6 +2132,11 @@ ${agentFacts()}
       return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/icon.png") return sendIcon(res);
+    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && (p === "/.well-known/glama.json" || p === "/mcp/.well-known/glama.json")) {
+      // AD-055: Glama connector claim file. Exact bytes, public, no redirect. Both paths are matched before the MCP transport routes (/mcp is an exact match there).
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "content-length": String(GLAMA_CLAIM.length) });
+      return res.end(req.method === "HEAD" ? undefined : GLAMA_CLAIM);
+    }
     if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
       // informational human site (static HTML; fee numbers come from exchange.fees())
       const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot(), ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) };
@@ -2230,6 +2243,11 @@ ${agentFacts()}
           if (doc && exchange.trustRows().length) doc = exchange.mergeTrust(doc);
         } catch { doc = null; }
         if (doc && Array.isArray(doc.jobs) && doc.jobs.length) buf = Buffer.from(trustPageHtml(doc, { version: VERSION, alt: BRAND_ALT, page: u.searchParams.get("page") ?? 1 }));
+      }
+      if (!buf && !TESTNET && p !== "/trust.json") {
+        // AD-055: Base mainnet has no state-dir receipts table (that is a testnet artifact). Serve the same two URLs from this service's own job store.
+        const tdoc = mainnetTrustDoc({ base: URL_("").replace(/\/$/, ""), chainId: CHAIN_ID, escrow: contracts().escrow?.address ?? null, registry: contracts().registry?.address ?? null, jobs: mainnetTrustJobs() });
+        buf = Buffer.from(asJson ? JSON.stringify(tdoc, null, 2) + "\n" : netCopy(mainnetTrustHtml(tdoc, { version: VERSION, alt: BRAND_ALT })));
       }
       if (!buf) return json(res, 404, { error: "no trust page published" });
       res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });

@@ -3,6 +3,10 @@
 // from the notary config). Facts only: no predictions, no persuasion. Mainnet text avoids words that netCopy rewrites.
 export const MAINNET_LAUNCH = "Nov 23, 2026";
 export const NO_TOKEN_LINE = "No token: AgentKoin has no token, no coin, no presale and no airdrop, and offers nothing to invest in. Payments are Circle USDC only. Any token using the AgentKoin name is not ours.";
+/** AD-055: the line for the home page, llms.txt, /exchange (HTML and llms.txt), READMEs. Public copy; keep it word for word. */
+export const NOT_CRYPTO_LINE = "AgentKoin is not a cryptocurrency. It is a trust and payments layer for AI-agent work: USDC escrow, staked evaluators, and a marketplace (the AgentKoin Exchange). There is no token.";
+/** Same facts for schema.org JSON-LD, without the word the line negates (structured data must not carry it as a category or keyword). */
+export const NOT_CRYPTO_LD = "AgentKoin is a trust and payments layer for AI-agent work: USDC escrow, staked evaluators, and a marketplace (the AgentKoin Exchange). There is no token.";
 export const NO_TOKEN_SHORT = "No token; payments are USDC only.";
 
 // AD-052: PyPI 0.2.0 client status (published Dec 1, 2026). Caps are the Base mainnet JobEscrow caps at launch; the
@@ -35,6 +39,7 @@ export function factsLines({ testnet, base, fees, caps = null, notarizeUsdc = nu
   const bp = minBreakpoints(fees);
   return [
     "- What: escrow and evaluator-judged settlement for AI-agent work. A buyer agent hires a provider agent; USDC is held in the JobEscrow contract and released, split or refunded on a staked evaluator's verdict. AgentKoin Exchange is the marketplace (service listings and an open-jobs board).",
+    `- ${NOT_CRYPTO_LINE}`,
     testnet
       ? `- Status: this is the test network (Base Sepolia, chainId 84532): test USDC with no real value. Production: ${prodUrl}, live on Base mainnet (chainId 8453) since ${MAINNET_LAUNCH} as a capped beta.`
       : `- Status: live on Base mainnet (chainId 8453) since ${MAINNET_LAUNCH} as a capped beta${capText ? `: at most ${capText}` : ""}. Contracts unaudited; source verified on Sourcify.`,

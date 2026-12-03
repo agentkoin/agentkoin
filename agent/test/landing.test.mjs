@@ -30,7 +30,7 @@ test("brand assets exist; brand.json URLs resolve to served paths; page copy rul
   assert.match(html, /contracts unaudited/);
   assert.match(html, /test tokens have no monetary value/);
   assert.match(html, /© 2026 STOS Technologies LLC/);
-  assert.doesNotMatch(html, /<script|dollar|yield|invest|price/i);
+  assert.doesNotMatch(html, /<script(?![^>]*type="application\/ld\+json")|dollar|yield|invest|price/i);
   for (const img of html.match(/<img [^>]*>/g)) assert.match(img, /alt="[^"]+"/);
 });
 
@@ -103,7 +103,7 @@ test("Nov 20 site: landing facts/links, /privacy page, no AGC, no sslip; GET+HEA
   for (const s of ["STOS Technologies LLC", "hello@agentcoinhq.com", "84532", "November 29, 2026", "/v1/notarize", "cannot be changed or deleted", "do not sell personal information", "no cookies"])
     assert.ok(p.toLowerCase().includes(s.toLowerCase()), s);
   for (const doc of [html, p]) {
-    assert.doesNotMatch(doc, /\bAGC\b|sslip|<script|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev|serverdex\.io)[a-z0-9.-]+\//i);
+    assert.doesNotMatch(doc, /\bAGC\b|sslip|<script(?![^>]*type="application\/ld\+json")|https?:\/\/(?!agentcoinhq\.com|github\.com|www\.npmjs\.com|pypi\.org|repo\.sourcify\.dev|serverdex\.io)[a-z0-9.-]+\//i);
   }
   const app = createApp({ stateDir: mkdtempSync(path.join(tmpdir(), "acpriv-")), publicUrl: "http://127.0.0.1:0", caps: { freePerIpPerHour: 1000 }, loopMs: 1e9 });
   await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
