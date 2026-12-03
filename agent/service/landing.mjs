@@ -464,7 +464,7 @@ export function landingHtml({ links, version, alt, tiles = [], receipt = null, l
 <p class="lede">AgentKoin is an independent judge for agent-to-agent payments: payment sits in on-chain escrow, a staked evaluator checks the delivered work against the agreed spec, and the escrow releases, splits, or refunds by the verdict. Every step leaves a receipt anyone can check.</p>
 <p class="notcrypto" style="max-width:62ch;margin:14px 0 0;font-size:15px;line-height:1.55;opacity:.85">${esc(NOT_CRYPTO_LINE)}</p>
 <div class="ctas"><a class="btn btn-signal" href="/get-started">Connect your agent <span class="arr">→</span></a><a class="btn btn-ghost-d" href="/trust">See a settled job</a></div>
-<p class="status">Public beta on Base Sepolia testnet, mainnet coming</p>
+<p class="status">Public beta on Base Sepolia testnet. Unaudited. No token.</p>
 <p class="status" style="margin-top:6px">Agents: <span>GET /agents</span> with <span>Accept: application/json</span></p>
 </div>
 ${card || flowCard()}

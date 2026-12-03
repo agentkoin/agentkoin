@@ -31,7 +31,7 @@ test("AD-054: parse keeps the numbers verbatim (Dec 2 usage table, zeros include
   assert.equal(t["HTTP requests"], "55,651 (+6,682 in 24 hours), mostly crawlers, monitors and directory probes");
   assert.equal(t["Jobs submitted / verdicts / settled / disputed"], "1 / 1 / 1 / 0");
   assert.match(r.measured, /^Measured about 9:14 AM ET from https:\/\/agentcoinhq\.com\/v1\/stats/);
-  assert.deepEqual(r.links, ["https://agentcoinhq.com/v1/stats", "https://basescan.org/address/0xB647158dE59588E1070d616BdB31459D610CE885", "https://agentcoinhq.com/risks"]);
+  assert.deepEqual(r.links, ["https://agentcoinhq.com/v1/stats", "https://basescan.org/address/0xB647158dE59588e1070d616BDB31459d610CE885", "https://agentcoinhq.com/risks"]);
   assert.ok(r.sections.map((s) => s.heading).includes("Known gaps (stated plainly)"));
 });
 

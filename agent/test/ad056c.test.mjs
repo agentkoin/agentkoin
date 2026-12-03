@@ -1,0 +1,55 @@
+// AD-056c: home-page status line (testnet-appropriate source + exact netCopy rewrite) and JobEscrow checksum casing on the four daily reports.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { netCopy } from "../lib/network.mjs";
+import { landingHtml } from "../service/landing.mjs";
+import { loadReports, reportMarkdown, reportHtml, reportJson } from "../service/reports.mjs";
+
+const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TESTNET_LINE = "Public beta on Base Sepolia testnet. Unaudited. No token.";
+const MAINNET_LINE = "Live on Base mainnet. Capped, unaudited beta. No token.";
+const OLD = "0xB647158dE59588E1070d616BdB31459D610CE885";
+const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
+const OMITTED = {
+  "2026-11-30": ["- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
+  "2026-12-01": [],
+  "2026-12-02": ["- This report page is not yet published on agentcoinhq.com/reports."],
+  "2026-12-03": ["- Some site links to /trust return 404; a fix is queued."],
+};
+
+test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites it exactly on mainnet", () => {
+  const html = landingHtml({ links: { llms: "https://agentcoinhq.com/llms.txt" }, version: "x", alt: "a" });
+  assert.ok(html.includes(`<p class="status">${TESTNET_LINE}</p>`));
+  assert.doesNotMatch(html, /mainnet coming|Live on Base mainnet/);
+  assert.equal(netCopy(TESTNET_LINE, true), TESTNET_LINE);
+  assert.equal(netCopy(TESTNET_LINE, false), MAINNET_LINE);
+  assert.doesNotMatch(netCopy(html, false), /mainnet coming|Public beta on Base,/);
+  assert.ok(netCopy(html, false).includes(`<p class="status">${MAINNET_LINE}</p>`));
+  assert.doesNotMatch(MAINNET_LINE, /50 USDC|500 USDC/);
+});
+
+test("AD-056c: four reports use the checksummed JobEscrow address; only the prior omitted bullets differ from Research's source", () => {
+  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"];
+  assert.deepEqual(loadReports().map((r) => r.date), dates.slice().reverse());
+  for (const d of dates) {
+    const md = reportMarkdown(d);
+    assert.equal(md.split(NEW).length - 1, 2, d);
+    assert.doesNotMatch(md, new RegExp(OLD));
+    assert.ok(md.includes(`https://basescan.org/address/${NEW}`));
+    const srcPath = `/workspace/ops/agentcoin-research/reports/${d}.md`;
+    if (existsSync(srcPath)) {
+      const a = readFileSync(srcPath, "utf8").split("\n");
+      const b = md.split("\n");
+      assert.deepEqual(a.filter((l) => !b.includes(l)), OMITTED[d], d);
+      assert.deepEqual(b.filter((l) => !a.includes(l)), [], d);
+    }
+    const h = reportHtml(d, { base: "https://agentcoinhq.com", version: "x" });
+    assert.ok(h.includes(NEW));
+    assert.doesNotMatch(h, new RegExp(OLD));
+    const j = JSON.parse(reportJson(d, "https://agentcoinhq.com"));
+    assert.ok(j.links.includes(`https://basescan.org/address/${NEW}`));
+  }
+});

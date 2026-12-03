@@ -61,6 +61,8 @@ export function jsonReplacerFor(testnet = TESTNET) {
 }
 
 const BASE_COPY = [
+  // AD-056c: exact home-page status line (must stay ahead of the "Base Sepolia testnet" -> "Base" rule)
+  [/Public beta on Base Sepolia testnet\. Unaudited\. No token\./g, "Live on Base mainnet. Capped, unaudited beta. No token."],
   [/Testnet agent services marketplace/g, "Agent services marketplace"],
   [/Testnet agent marketplace/g, "Agent marketplace"],
   [/test USDC on testnet/g, "USDC on Base mainnet"],
