@@ -1,0 +1,17 @@
+{
+  "name": "@agentkoin/done",
+  "version": "0.0.1-local",
+  "private": true,
+  "type": "module",
+  "description": "AgentKoin Done: done-checklist/v1 schema, a keyless local deterministic checker, and EIP-191 signed proofs with offline verify. Local only; nothing is uploaded. Not published.",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": { "ajv": "^8.20.0", "canonicalize": "^4.0.0", "viem": "^2.57.11" },
+  "devDependencies": { "typescript": "^5.9.3", "@types/node": "^22.0.0" },
+  "author": "STOS Technologies LLC"
+}

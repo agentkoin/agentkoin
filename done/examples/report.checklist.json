@@ -1,0 +1,15 @@
+{
+  "v": "agentkoin-done-checklist/v1",
+  "id": "weekly-report",
+  "title": "Weekly report",
+  "subject": { "task": "weekly-report" },
+  "checks": [
+    { "id": "readme", "mode": "deterministic", "kind": "file-exists", "path": "README.md", "minBytes": 1, "pass": "README.md exists and is not empty" },
+    { "id": "result-shape", "mode": "deterministic", "kind": "json-schema", "path": "out/result.json", "schema": { "type": "object", "required": ["rows"], "properties": { "rows": { "type": "integer" } } } },
+    { "id": "rows-range", "mode": "deterministic", "kind": "json-range", "path": "out/result.json", "pointer": "/rows", "min": 1, "max": 100 },
+    { "id": "status-line", "mode": "deterministic", "kind": "regex", "path": "README.md", "pattern": "^Status: complete$", "flags": "m" },
+    { "id": "tests", "mode": "deterministic", "kind": "command", "argv": ["npm", "test"], "exitCode": 0, "timeoutMs": 120000 },
+    { "id": "summary-accurate", "mode": "evaluator", "kind": "evaluator", "question": "Does README.md describe out/result.json accurately?", "evidence": ["README.md", "out/result.json"], "paid": true }
+  ],
+  "outOfScope": ["anything not listed in checks"]
+}

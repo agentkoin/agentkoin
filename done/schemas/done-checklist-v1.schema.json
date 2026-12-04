@@ -1,0 +1,378 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agentkoin-done-checklist/v1",
+  "title": "agentkoin-done-checklist/v1",
+  "description": "A machine-readable list of conditions that define a finished task. Deterministic checks are evaluated by the local checker. Evaluator checks are judged by a staked evaluator (paid) and are not run locally. Check entries follow the agentkoin-exchange-criteria/v1 check shape (id, pass) with a typed kind.",
+  "type": "object",
+  "required": [
+    "v",
+    "checks"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": "agentkoin-done-checklist/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "scope": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "subject": {
+      "type": "object",
+      "description": "Caller-defined identifiers for the work being checked (for example a job id or commit). Copied into the proof."
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "outOfScope": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 500
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "relPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "POSIX path relative to the checker root. Absolute paths and '..' segments are rejected."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{64}$"
+    },
+    "check": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/fileExists"
+        },
+        {
+          "$ref": "#/$defs/sha256Check"
+        },
+        {
+          "$ref": "#/$defs/jsonSchema"
+        },
+        {
+          "$ref": "#/$defs/jsonRange"
+        },
+        {
+          "$ref": "#/$defs/regex"
+        },
+        {
+          "$ref": "#/$defs/command"
+        },
+        {
+          "$ref": "#/$defs/evaluator"
+        }
+      ]
+    },
+    "fileExists": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "file-exists"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "path": {
+          "$ref": "#/$defs/relPath"
+        },
+        "minBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "sha256Check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "path",
+        "expected"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "sha256"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "path": {
+          "$ref": "#/$defs/relPath"
+        },
+        "expected": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "jsonSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "path",
+        "schema"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "json-schema"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "path": {
+          "$ref": "#/$defs/relPath"
+        },
+        "schema": {
+          "type": [
+            "object",
+            "boolean"
+          ],
+          "description": "JSON Schema 2020-12 that the parsed file must validate against."
+        }
+      }
+    },
+    "jsonRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "path",
+        "pointer"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "min"
+          ]
+        },
+        {
+          "required": [
+            "max"
+          ]
+        }
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "json-range"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "path": {
+          "$ref": "#/$defs/relPath"
+        },
+        "pointer": {
+          "type": "string",
+          "pattern": "^(/.*)?$",
+          "description": "RFC 6901 JSON Pointer to a number in the parsed file."
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      }
+    },
+    "regex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "path",
+        "pattern"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "regex"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "path": {
+          "$ref": "#/$defs/relPath"
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "flags": {
+          "type": "string",
+          "pattern": "^[imsu]*$"
+        },
+        "expect": {
+          "enum": [
+            "match",
+            "no-match"
+          ],
+          "default": "match"
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "argv"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "deterministic"
+        },
+        "kind": {
+          "const": "command"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "description": "Executable and arguments. Run without a shell. Runs only when the caller sets allowCommands."
+        },
+        "cwd": {
+          "$ref": "#/$defs/relPath"
+        },
+        "exitCode": {
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000,
+          "default": 60000
+        }
+      }
+    },
+    "evaluator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "mode",
+        "kind",
+        "question",
+        "paid"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "mode": {
+          "const": "evaluator"
+        },
+        "kind": {
+          "const": "evaluator"
+        },
+        "pass": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "evidence": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/relPath"
+          },
+          "description": "Files the evaluator reads. Their sha256 values are recorded in the proof."
+        },
+        "paid": {
+          "const": true,
+          "description": "Evaluator checks are judged by a staked evaluator for a per-verdict fee. Not run by the local checker."
+        }
+      }
+    }
+  }
+}

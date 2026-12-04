@@ -1,0 +1,66 @@
+# @agentkoin/done (local build, not published)
+
+AgentKoin Done, session S1: a checklist format for "finished", a keyless local checker, and signed proofs that verify offline.
+
+- Status: local build. Not published to npm. No hosted endpoint. Nothing in this package opens a network connection or uploads anything.
+- A proof only covers the checks written in the checklist. It says nothing about anything else.
+
+## Checklist: `agentkoin-done-checklist/v1`
+
+JSON Schema 2020-12: `schemas/done-checklist-v1.schema.json`. Example: `examples/report.checklist.json`.
+
+Each entry in `checks` has `id`, `mode`, `kind` and an optional plain-text `pass` (the `agentkoin-exchange-criteria/v1` check shape, with a typed kind).
+
+| kind | mode | fields | passes when |
+|---|---|---|---|
+| `file-exists` | deterministic | `path`, `minBytes?` | regular file exists, size >= minBytes |
+| `sha256` | deterministic | `path`, `expected` (0x + 64 hex) | sha256 of the file bytes equals expected |
+| `json-schema` | deterministic | `path`, `schema` | parsed file validates (JSON Schema 2020-12) |
+| `json-range` | deterministic | `path`, `pointer` (RFC 6901), `min?`, `max?` | value is a finite number in [min, max] |
+| `regex` | deterministic | `path`, `pattern`, `flags?` (imsu), `expect?` (match, no-match) | match result equals expect |
+| `command` | deterministic | `argv`, `cwd?`, `exitCode?` (0), `timeoutMs?` (60000) | exit code equals exitCode; runs only with `allowCommands` |
+| `evaluator` | evaluator | `question`, `evidence?`, `paid: true` | judged by a staked evaluator (per-verdict fee); not run locally |
+
+Paths are relative to the checker root. Absolute paths, `..` segments and symlinks that resolve outside the root are refused.
+
+`checklistHash` = `0x` + sha256 of the RFC 8785 canonical form of the checklist (the same rule as the Exchange criteria specHash).
+
+## Checker
+
+```ts
+import { validateChecklist, runChecklist } from "@agentkoin/done";
+const run = runChecklist(checklist, { root: "/path/to/work", allowCommands: false });
+// run = { checklistHash, results[], artifacts[], outcome, summary }
+```
+
+- Result status per check: `pass`, `fail`, `skip` (command check without allowCommands), `pending` (evaluator check).
+- `outcome`: `done` (all deterministic checks pass, no evaluator checks), `not-done` (any fail), `needs-evaluator` (no fail, evaluator checks unjudged), `incomplete` (no fail, some skipped).
+- `artifacts`: sha256 and size of every file the checklist names (null when absent).
+- Command checks run without a shell, with only PATH, HOME and LANG from the environment unless `env` is given. Only stdout and stderr hashes are recorded.
+
+## Proof: `agentkoin-done-proof/v1`
+
+```ts
+import { signProof, verifyProof } from "@agentkoin/done";
+const { proof, proofId, visibility } = await signProof(run, { privateKey }, { checklist }); // visibility === "private"
+const v = await verifyProof(proof, { expectedSigner, checklist }); // { valid, proofId, signer, outcome, reasons }
+```
+
+- Body: `v, checklistHash, checklistId?, subject?, artifacts, results, outcome, summary, checker {name, version}, checkedAt, signer`.
+- Signature: EIP-191 personal_sign over the raw 32-byte keccak256 of RFC 8785(proof without `signature`), shape `{scheme: "eip191", canonicalization: "RFC8785", digest: "keccak256", signer, signedDigest, value}`. Same scheme as the trust manifest.
+- The signing key is held by the caller (a secp256k1 private key or a viem local account).
+- `proofId` = `0x` + sha256 of RFC 8785(proof without `signature`). The body contains the signer address, so the id commits to it.
+- `verifyProof` also recomputes `summary` and `outcome` from `results`, so an inconsistent proof fails even when its signature is valid.
+
+## Visibility and the publish envelope: `agentkoin-done-publish/v1` (design; no endpoint)
+
+- `visibility`: `private` (default), `unlisted`, `public`. Visibility is not part of the proof body, so the proofId is the same at every visibility.
+- Private: the proof stays with the caller. Nothing is uploaded or stored by AgentKoin.
+- Opt-in: `createPublishEnvelope(proof, { privateKey }, { visibility: "unlisted" | "public" })` returns `{v, proofId, visibility, publishedAt, proof, signature}`, signed by the proof signer (consent to share). It is built locally and not sent.
+- `verifyPublishEnvelope(envelope)` checks the inner proof, recomputes proofId, and requires the envelope signer to equal the proof signer.
+
+## Tests
+
+```
+node --test test/*.test.ts
+```
