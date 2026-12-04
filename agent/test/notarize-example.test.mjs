@@ -12,6 +12,7 @@ import { validateDiscoveryExtension } from "@x402/extensions/bazaar";
 import { parsePaymentRequired } from "@x402/core/schemas";
 import { createApp } from "../service/app.mjs";
 import { contracts } from "../lib/chain.mjs";
+import { CHAIN_ID, TOKEN_EIP712 } from "../lib/config.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 // AD-069: these HTTP tests build a 402 / openapi.json from chain reads (routeFor, currentConfig); on the local network they need
 // the Anvil deployment at 127.0.0.1:8545 and are skipped (not failed with a 500) when it is down.
@@ -113,10 +114,10 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
       assert.equal(a.extra.responseSchemaHash, NOTARY_RESPONSE_SCHEMA_HASH);
       assert.equal(a.amount, "10000");
       assert.equal(a.asset, contracts().usdc.address); // AD-069: the configured USDC (Base Sepolia USDC on base-sepolia, MockUSDC on local Anvil), not a hardcoded address
-      assert.equal(a.network, "eip155:84532");
+      assert.equal(a.network, `eip155:${CHAIN_ID}`); // AD-069: the chain the service runs on (31337 local Anvil, 84532 Base Sepolia)
     }
     const ex = pr.accepts.find((a) => a.scheme === "exact");
-    assert.equal(ex.extra.name, "USDC");
+    assert.equal(ex.extra.name, TOKEN_EIP712.name); // AD-069: the configured token EIP-712 name ("USDC" on Base Sepolia, the MockUSDC name on Anvil)
     assert.equal(ex.extra.assetTransferMethod, "eip3009");
     assert.ok(ex.extra.agentcoin.offer);
     const parsed = parsePaymentRequired(pr);
@@ -125,7 +126,7 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
     const out = pr.extensions.bazaar.info.output.example;
     for (const k of POST_KEYS) assert.ok(k in out, k);
     assert.ok(validate(out), JSON.stringify(validate.errors));
-    assert.ok(pr.extensions["agentcoin-escrow"], "body keeps the escrow hint");
+    if (CHAIN_ID === 84532) assert.ok(pr.extensions["agentcoin-escrow"], "body keeps the escrow hint"); // AD-069: the service adds the hint on Base Sepolia only (withEscrowHint)
     const raw = r.headers.get("payment-required");
     const hdr = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
     assert.equal(hdr.exampleUrl, pr.exampleUrl);
@@ -139,7 +140,11 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
     assert.equal(validateDiscoveryExtension(hdr.extensions.bazaar).valid, true);
     assert.equal(hdr.extensions.bazaar.info.output.example, undefined);
     assert.equal(hdr.extensions["agentcoin-escrow"], undefined);
-    assert.deepEqual(hdr.accepts, pr.accepts);
+    // AD-069: the AD-030 pricing breakdown is body-only (header budget); every other accepts field is identical
+    const noPricing = (a) => { const { pricing, ...extra } = a.extra; if (extra.agentcoin) { const { pricing: _p, ...ag } = extra.agentcoin; extra.agentcoin = ag; } return { ...a, extra }; };
+    assert.deepEqual(hdr.accepts, pr.accepts.map(noPricing));
+    assert.ok(pr.accepts.every((a) => a.extra.pricing || a.extra.agentcoin?.pricing), "the body keeps the pricing breakdown");
+    assert.ok(hdr.bodyOnly.includes("accepts[].extra.pricing"));
     assert.deepEqual(hdr.resource, pr.resource);
   });
 });
