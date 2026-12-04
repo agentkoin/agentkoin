@@ -156,7 +156,7 @@ test("AD-055: favicon files: AgentKoin wording, no former name", () => {
   assert.ok(svg.includes("<title id=\"t\">AgentKoin favicon</title>")); assert.doesNotMatch(svg, /AgentCoin/);
 });
 
-test("AD-055: Dec 3 report: bundled, figures verbatim from the source, stale /trust-404 bullet omitted, no forbidden wording", () => {
+test("AD-055: Dec 3 report: figures verbatim, stale /trust-404 bullet omitted, fees bullet reworded (no \"escrow is free\"), no forbidden wording", () => {
   const r = loadReports().find((x) => x.date === "2026-12-03");
   assert.ok(r); assert.match(r.title, /^AgentKoin daily trust report: Thursday, December 3, 2026$/);
   const usage = Object.fromEntries(r.sections.find((s) => s.heading === "Usage since launch").table.map((x) => [x.metric, x.value]));
@@ -169,8 +169,10 @@ test("AD-055: Dec 3 report: bundled, figures verbatim from the source, stale /tr
   const src = "/workspace/ops/agentcoin-research/reports/2026-12-03.md";
   if (existsSync(src)) {
     const a = readFileSync(src, "utf8").split("\n"), b = md.split("\n");
-    assert.deepEqual(a.filter((l) => !b.includes(l)), ["- Some site links to /trust return 404; a fix is queued."]);
-    assert.deepEqual(b.filter((l) => !a.includes(l)), []);
+    const oldFees = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
+    const newFees = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
+    assert.deepEqual(a.filter((l) => !b.includes(l)), [oldFees, "- Some site links to /trust return 404; a fix is queued."]);
+    assert.deepEqual(b.filter((l) => !a.includes(l)), [newFees]);
   }
 });
 
