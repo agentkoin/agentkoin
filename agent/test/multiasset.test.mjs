@@ -142,7 +142,9 @@ test("402: exactRequirements/escrowRequirements source unchanged vs the v0.5.12 
   };
   // AD-011 (v0.5.16) threads only the buyer-chosen evaluator through as an optional parameter; with no argument
   // notaryOffer() is the v0.5.12 offer, so normalizing the parameter must give the v0.5.12 source exactly.
-  const norm = (src) => src.replace(/^async function (\w+)\((?:chosen|ev) = null\)/, "async function $1()").replace(/notaryOffer\((?:chosen|ev)\)/g, "notaryOffer()");
+  // AD-030 (3b98ef8) added an informational `pricing` line item (base price + gas fee lines) to extra.agentcoin / extra; it does
+  // not change scheme, network, amount, asset, payTo or any signed field, so it is normalized out (AD-069 test fix).
+  const norm = (src) => src.replace(/^async function (\w+)\((?:chosen|ev) = null\)/, "async function $1()").replace(/notaryOffer\((?:chosen|ev)\)/g, "notaryOffer()").replace(/\n\s*pricing: priceLines\(cfg\.basePrice, cfg\.gasFee\),/g, "").replace(/ pricing: priceLines\(cfg\.basePrice, cfg\.gasFee\),/g, "");
   for (const n of ["exactRequirements", "escrowRequirements"]) assert.equal(norm(body(cur, n)), body(old, n), n);
 });
 

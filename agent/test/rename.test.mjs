@@ -6,10 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+// AD-069: these HTTP tests build a 402 / openapi.json from chain reads (routeFor, currentConfig); on the local network they need
+// the Anvil deployment at 127.0.0.1:8545 and are skipped (not failed with a 500) when it is down.
+const NEEDS_CHAIN = (process.env.AGENTCOIN_NETWORK ?? "local") === "local" && !(await fetch("http://127.0.0.1:8545", { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok, () => false)) && "needs the local Anvil deployment (127.0.0.1:8545)";
 
 const AGENT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 identifiers stay", async () => {
+test("AD-015: JSON/llms/OpenAPI/MCP/brand use AgentKoin; old paths and 402 identifiers stay", { skip: NEEDS_CHAIN }, async () => {
   const { createApp, VERSION } = await import("../service/app.mjs");
   assert.equal(VERSION, "0.5.40");
 

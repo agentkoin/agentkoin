@@ -12,7 +12,8 @@ import { NET } from "./verify/network.mjs";
 
 export const PROFILE_TYPE = "agentkoin-evaluator-profile/v1";
 export const DEFAULT_REGISTRY = NET.registry;
-export const DEFAULT_SERVICE = "https://agentcoinhq.com";
+// AD-069: the testnet build/--network base-sepolia posts to the testnet service (the mainnet service rejects chainId 84532).
+export const DEFAULT_SERVICE = NET.testnet ? "https://testnet.agentcoinhq.com" : "https://agentcoinhq.com";
 
 export type Profile = {
   type: string; chainId: number; registry: string; address: string; name: string; issuedAt: number;

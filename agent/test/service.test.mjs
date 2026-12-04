@@ -10,6 +10,9 @@ import { createApp, parseNotarizeInput, clientIp, receiptHash } from "../service
 import { declareDiscoveryExtension, validateDiscoveryExtension } from "@x402/extensions/bazaar";
 import { parseExtensionResponses, payaiVerify, payaiEnabled } from "../x402/payai.mjs";
 import { createServer } from "node:http";
+// AD-069: these HTTP tests build a 402 / openapi.json from chain reads (routeFor, currentConfig); on the local network they need
+// the Anvil deployment at 127.0.0.1:8545 and are skipped (not failed with a 500) when it is down.
+const NEEDS_CHAIN = (process.env.AGENTCOIN_NETWORK ?? "local") === "local" && !(await fetch("http://127.0.0.1:8545", { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok, () => false)) && "needs the local Anvil deployment (127.0.0.1:8545)";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -120,7 +123,7 @@ test("clientIp honours proxy headers only when TRUST_PROXY", () => {
   assert.equal(clientIp({ headers: { "cf-connecting-ip": "6.6.6.6", "x-forwarded-for": "5.5.5.5" }, socket: {} }, true), "6.6.6.6");
 });
 
-test("HTTP: stats endpoint counts requests, value label on every JSON, free-rate cap returns 429, stats store no IPs", async () => {
+test("HTTP: stats endpoint counts requests, value label on every JSON, free-rate cap returns 429, stats store no IPs", { skip: NEEDS_CHAIN }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "acsvc-"));
   const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true, caps: { freePerIpPerHour: 5 } });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
@@ -301,7 +304,7 @@ test("payaiVerify posts to /verify and returns EXTENSION-RESPONSES", async () =>
   }
 });
 
-test("HTTP: GET/HEAD /v1/notarize return 402 with bazaar declaration; GET /icon.png is a PNG", async () => {
+test("HTTP: GET/HEAD /v1/notarize return 402 with bazaar declaration; GET /icon.png is a PNG", { skip: NEEDS_CHAIN }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
   const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true, caps: { freePerIpPerHour: 20 } });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
@@ -364,7 +367,7 @@ test("pay-client echoes resource and extensions verbatim", async () => {
   assert.equal(payaiEnabled({ PAYAI_FACILITATOR_URL: "http://127.0.0.1:9" }), true);
 });
 
-test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a PNG", async () => {
+test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a PNG", { skip: NEEDS_CHAIN }, async () => {
   const { validateDiscoveryExtension } = await import("@x402/extensions/bazaar");
   const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
   const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
@@ -392,7 +395,7 @@ test("HTTP: GET /v1/notarize is 402 with bazaar declaration, GET /icon.png is a 
   }
 });
 
-test("HTTP: POST /v1/notarize with {} or an empty body returns 402 with the bazaar declaration", async () => {
+test("HTTP: POST /v1/notarize with {} or an empty body returns 402 with the bazaar declaration", { skip: NEEDS_CHAIN }, async () => {
   const { validateDiscoveryExtension } = await import("@x402/extensions/bazaar");
   const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
   const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
@@ -418,7 +421,7 @@ test("HTTP: POST /v1/notarize with {} or an empty body returns 402 with the baza
   }
 });
 
-test("HTTP: openapi.json documents x402 pricing, a 402 response, contact, and icon", async () => {
+test("HTTP: openapi.json documents x402 pricing, a 402 response, contact, and icon", { skip: NEEDS_CHAIN }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "ac402-"));
   const app = createApp({ stateDir: dir, publicUrl: "http://127.0.0.1:0", trustProxy: true });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));

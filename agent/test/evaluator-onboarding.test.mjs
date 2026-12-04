@@ -220,18 +220,26 @@ test("judge-kit `profile --dry-run` output verifies with the endpoint's verifier
   const k = generatePrivateKey(); // throwaway test key, never funded
   writeFileSync(keyFile, k + "\n", { mode: 0o600 });
   const kit = path.join(HERE, "..", "..", "judge-kit", "src", "profile.ts");
-  const r = spawnSync(process.execPath, [kit, "profile", "--key", keyFile, "--name", "kit-judge", "--url", "https://judge.example", "--criteria-kinds", "http-200,body-sha256", "--issued-at", String(NOW), "--dry-run"], { encoding: "utf8" });
+  // AD-069: the kit is a "-mainnet" build (defaults to Base, 8453); this test checks the Base Sepolia payload against the 84532 verifier
+  const r = spawnSync(process.execPath, [kit, "--network", "base-sepolia", "profile", "--key", keyFile, "--name", "kit-judge", "--url", "https://judge.example", "--criteria-kinds", "http-200,body-sha256", "--issued-at", String(NOW), "--dry-run"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.stdout.includes(k.slice(2)), "key must not be printed");
   const out = JSON.parse(r.stdout.trim());
   assert.equal(out.action, "dry-run");
-  assert.equal(out.endpoint, "https://agentcoinhq.com/v1/evaluators/profile");
+  assert.equal(out.endpoint, "https://testnet.agentcoinhq.com/v1/evaluators/profile");
+  assert.equal(out.payload.chainId, 84532);
   const v = await verifySignedRequest(out.payload, { type: PROFILE_TYPE, chainId: 84532, registry: REG, now: NOW });
   assert.equal(v.ok, true, JSON.stringify(v));
   assert.equal(v.address, privateKeyToAccount(k).address);
   assert.equal(v.digest, out.digest);
   const stored = await handleProfile(out.payload, deps(dir, { [v.address]: ACTIVE }));
   assert.equal(stored.status, 201);
+  // mainnet default: chainId 8453 to the mainnet service
+  const m = spawnSync(process.execPath, [kit, "profile", "--key", keyFile, "--name", "kit-judge", "--issued-at", String(NOW), "--dry-run"], { encoding: "utf8" });
+  assert.equal(m.status, 0, m.stderr);
+  const mo = JSON.parse(m.stdout.trim());
+  assert.equal(mo.payload.chainId, 8453);
+  assert.equal(mo.endpoint, "https://agentcoinhq.com/v1/evaluators/profile");
 });
 
 test("HTTP: /v1/evaluators all[] from recorded registry state, POST profile + canary, onboarding, llms.txt, trust Link header", async () => {

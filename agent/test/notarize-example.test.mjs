@@ -11,7 +11,11 @@ import canonicalize from "canonicalize";
 import { validateDiscoveryExtension } from "@x402/extensions/bazaar";
 import { parsePaymentRequired } from "@x402/core/schemas";
 import { createApp } from "../service/app.mjs";
+import { contracts } from "../lib/chain.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
+// AD-069: these HTTP tests build a 402 / openapi.json from chain reads (routeFor, currentConfig); on the local network they need
+// the Anvil deployment at 127.0.0.1:8545 and are skipped (not failed with a 500) when it is down.
+const NEEDS_CHAIN = (process.env.AGENTCOIN_NETWORK ?? "local") === "local" && !(await fetch("http://127.0.0.1:8545", { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok, () => false)) && "needs the local Anvil deployment (127.0.0.1:8545)";
 
 const SNAP = JSON.parse(readFileSync(new URL("../static/notarize-example-job.json", import.meta.url), "utf8"));
 const ajv = new Ajv2020({ strict: false, allErrors: true });
@@ -98,7 +102,7 @@ test("HTTP: /v1/notarize/schema.json serves the JCS bytes whose sha256 is respon
   });
 });
 
-test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash; price/asset/network unchanged; valid x402 v2", async () => {
+test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash; price/asset/network unchanged; valid x402 v2", { skip: NEEDS_CHAIN }, async () => {
   await withApp({ ip: "6.6.6.9" }, async (get) => {
     const r = await get("/v1/notarize", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     assert.equal(r.status, 402);
@@ -108,7 +112,7 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
     for (const a of pr.accepts) {
       assert.equal(a.extra.responseSchemaHash, NOTARY_RESPONSE_SCHEMA_HASH);
       assert.equal(a.amount, "10000");
-      assert.equal(a.asset, "0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+      assert.equal(a.asset, contracts().usdc.address); // AD-069: the configured USDC (Base Sepolia USDC on base-sepolia, MockUSDC on local Anvil), not a hardcoded address
       assert.equal(a.network, "eip155:84532");
     }
     const ex = pr.accepts.find((a) => a.scheme === "exact");
@@ -140,7 +144,7 @@ test("HTTP: 402 links the example and schema; accepts[].extra.responseSchemaHash
   });
 });
 
-test("HTTP: openapi.json and llms.txt link the example and schema", async () => {
+test("HTTP: openapi.json and llms.txt link the example and schema", { skip: NEEDS_CHAIN }, async () => {
   await withApp({ ip: "6.6.6.10" }, async (get) => {
     const spec = await (await get("/openapi.json")).json();
     assert.ok(spec.paths["/v1/notarize/example"].get);
