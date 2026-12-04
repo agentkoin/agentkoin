@@ -52,7 +52,7 @@ test("legacy hints: jobs 1-4 each carry four tx hashes", async () => {
 test("0.5.31 discovery paths: robots.txt, agent.json and mcp aliases, agents.json index", async () => {
   await withApp(async (base, dir) => {
     const r = await fetch(base + "/robots.txt"); assert.equal(r.status, 200); assert.match(r.headers.get("content-type"), /^text\/plain/);
-    assert.equal(await r.text(), "User-agent: *\nAllow: /\n");
+    assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: http://127.0.0.1:0/sitemap.xml\n"); // AD-058: sitemap line added
     const a = await fetch(base + "/.well-known/agent.json"), b = await fetch(base + "/.well-known/agent-card.json");
     assert.equal(a.status, 200); assert.equal(a.headers.get("content-type"), b.headers.get("content-type")); assert.equal(await a.text(), await b.text());
     const m = await fetch(base + "/.well-known/mcp"), n = await fetch(base + "/.well-known/mcp/server-card.json");

@@ -26,7 +26,7 @@ test("each site route returns 200 HTML with testnet notice, logo, alt text, no s
         const h = await r.text();
         assert.match(h, /<h1>/); assert.match(h, /Testnet only\./); assert.match(h, /no monetary value|no real value/);
         assert.match(h, /STOS Technologies LLC/);
-        assert.doesNotMatch(h, /<script|<iframe/i);
+        assert.doesNotMatch(h, /<script(?![^>]*type="application\/ld\+json")|<iframe/i); // AD-058: /earn carries JSON-LD (the only script allowed)
         for (const img of h.match(/<img [^>]*>/g) ?? []) assert.match(img, /alt="[^"]+"/);
       }
       assert.equal((await fetch(base + p, { method: "HEAD", headers: HTML })).status, 200);

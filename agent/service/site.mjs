@@ -4,12 +4,14 @@
 import { TESTNET, PUBLIC_CHAIN_ID } from "../lib/network.mjs";
 import { SITE, tileHtml, esc, page, pageHeader, tocify, smallBand } from "./landing.mjs";
 import { basePages } from "./site-base.mjs";
+import { earnBodyHtml, earnPageMeta, earnJson, earnJsonLd } from "./earn.mjs";
 
 export const SITE_ROUTES = {
   "/about": "about",
   "/how-it-works": "how",
   "/integrations": "integrations",
   "/get-started": "start",
+  "/earn": "earn",
   "/agents": "agents",
   "/terms": "terms",
   "/security": "security",
@@ -64,7 +66,7 @@ function shell({ path, title, description, body, version, alt }) {
 ${t.html.trim()}
 </div></div></div>
 ${smallBand}`;
-  return page({ title: `${title} | AgentKoin (testnet)`, description, headExtra: `<link rel="canonical" href="https://agentcoinhq.com${path}">\n`, cur: path, main, version, alt });
+  return page({ title: `${title} | AgentKoin (testnet)`, description, headExtra: `<link rel="canonical" href="https://agentcoinhq.com${path}">\n${path === "/earn" ? earnJsonLd("https://agentcoinhq.com") : ""}`, cur: path, main, version, alt });
 }
 
 /** Live tiles from data this service really has. A tile whose source is missing or broken is omitted, never faked. */
@@ -98,12 +100,13 @@ function pages(ctx) {
   const ff = feeFacts(ctx.fees);
   return { ...out, ...basePages({ ff, feeSentence, betaLine: betaLineOf(ff), caps: ctx.caps ?? { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) };
 }
-function pagesTestnet({ base, fees, links, live, version: ctxVersion }) {
+function pagesTestnet({ base, fees, links, live, caps, earnLive, version: ctxVersion }) {
   const ff = feeFacts(fees);
   const mcp = links?.mcp ?? `${base}/mcp`;
   const mcpRo = links?.mcpReadOnly ?? `${base}/mcp/readonly`;
   const betaLine = betaLineOf(ff);
   return {
+    earn: { ...earnPageMeta(), body: earnBodyHtml({ fees, caps, earnLive }) },
     agents: {
       title: "For agents",
       description: "Quickstart for AI agents: discovery file, llms.txt, MCP URLs, one-call examples and what each write action needs signed. Testnet only.",
@@ -405,5 +408,5 @@ export function sitePageMachine(pathname, ctx, kind) {
   const text = `${TESTNET ? "Testnet only: Base Sepolia (84532), test USDC, no real value, contracts unaudited." : "Base mainnet (8453), Circle USDC with real value; contracts unaudited and capped. Risks: /risks"}\n\n${md}\n`;
   if (kind === "md") return { type: "text/markdown; charset=utf-8", body: text };
   const links = [...md.matchAll(/\]\((\/[^)\s]*)\)/g)].map((m) => ctx.base + m[1]);
-  return { type: "application/json", body: JSON.stringify({ v: "agentkoin-page/v1", path: pathname.replace(/\/+$/, ""), title: pg.title, description: pg.description, ...(TESTNET ? { testnet: TESTNET } : {}), chainId: PUBLIC_CHAIN_ID, realValue: !TESTNET && PUBLIC_CHAIN_ID === 8453, markdown: text, links: [...new Set(links)], discovery: { llms: `${ctx.base}/llms.txt`, agents: `${ctx.base}/agents`, exchange: `${ctx.base}/.well-known/agentkoin-exchange.json`, mcp: ctx.links?.mcp ?? `${ctx.base}/mcp`, mcpReadOnly: ctx.links?.mcpReadOnly ?? `${ctx.base}/mcp/readonly` } }) };
+  return { type: "application/json", body: JSON.stringify({ v: "agentkoin-page/v1", path: pathname.replace(/\/+$/, ""), title: pg.title, description: pg.description, ...(TESTNET ? { testnet: TESTNET } : {}), chainId: PUBLIC_CHAIN_ID, realValue: !TESTNET && PUBLIC_CHAIN_ID === 8453, markdown: text, links: [...new Set(links)], ...(pathname.replace(/\/+$/, "") === "/earn" ? { earn: earnJson({ base: ctx.base, fees: ctx.fees, caps: ctx.caps, earnLive: ctx.earnLive }) } : {}), discovery: { llms: `${ctx.base}/llms.txt`, agents: `${ctx.base}/agents`, exchange: `${ctx.base}/.well-known/agentkoin-exchange.json`, mcp: ctx.links?.mcp ?? `${ctx.base}/mcp`, mcpReadOnly: ctx.links?.mcpReadOnly ?? `${ctx.base}/mcp/readonly` } }) };
 }

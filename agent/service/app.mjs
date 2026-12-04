@@ -21,7 +21,8 @@ import { knownEvaluators, evaluatorCandidates, evaluatorRow, SELECTION_TEXT, acc
 import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboardingBlock, stakeStatus, foldStakeEvents } from "../lib/evaluator-onboarding.mjs";
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
 import { zhTwText, zhTwHtml, zhTwJson } from "./zh-tw.mjs";
-import { isReportDate, reportsIndexJson, reportsIndexMarkdown, reportsIndexHtml, reportJson, reportMarkdown, reportHtml } from "./reports.mjs";
+import { earnLlmsBlock, skillMd, sitemapXml } from "./earn.mjs";
+import { isReportDate, loadReports, reportsIndexJson, reportsIndexMarkdown, reportsIndexHtml, reportJson, reportMarkdown, reportHtml } from "./reports.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
@@ -499,6 +500,19 @@ export function createApp(opts = {}) {
     try { v.trustJobs = readTrustJobs(); } catch { /* tile omitted */ }
     try { v.exchangeStats = exchange.stats(); } catch { /* tile omitted */ }
     liveMemo = { at: Date.now(), v };
+    return v;
+  };
+  // AD-058: live numbers for /earn, each read from the running service; a field is omitted when its source fails (never faked)
+  let earnLiveMemo = { at: 0, v: null };
+  const earnLive = async () => {
+    if (earnLiveMemo.v && Date.now() - earnLiveMemo.at < 30_000) return earnLiveMemo.v;
+    const v = { generatedAt: new Date().toISOString() };
+    try { v.activeListings = exchange.stats().listings.filter((x) => x.status === "active").reduce((n, x) => n + Number(x.n), 0); } catch { /* omitted */ }
+    try { v.openJobs = exchange.jobs.list({ limit: 1 }).total; } catch { /* omitted */ }
+    try { v.activeEvaluators = (await exchange.evaluatorRows()).length; } catch { /* omitted */ }
+    try { const o = await onboarding(); if (/^[0-9]+$/.test(String(o?.minStake))) v.minStakeBaseUnits = String(o.minStake); } catch { /* omitted */ }
+    try { if (!TESTNET) v.settledJobs = mainnetTrustJobs().length; else { const t = readTrustJobs(); if (Array.isArray(t)) v.settledJobs = t.filter((j) => j.state === "Settled").length; } } catch { /* omitted */ }
+    earnLiveMemo = { at: Date.now(), v };
     return v;
   };
   // landing page live parts: tiles, the receipt card (most recent settled job that passed our re-check) and the top Exchange listings; each is dropped on failure
@@ -1867,6 +1881,7 @@ ${agentFacts()}
 - Website: ${cfg.publicUrl}; privacy policy: ${links.privacy}; terms of use (draft, not lawyer-reviewed): ${links.terms}; contact: ${SITE.contact}
 - Do-not-contact and index delisting: POST ${links.optOut} {"match": "<host | URL | service id | erc8004:84532:<agentId> | payTo address>"}
 
+${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
 ## Arbiter for Base AuthCaptureEscrow (Base Sepolia)
 - AgentKoinAuthCaptureArbiterV03: ${SITE.arbiterV03} (Sourcify exact match: ${SITE.arbiterV03Sourcify})
 - Operator for Base commerce-payments AuthCaptureEscrow ${SITE.authCaptureEscrow}; token collector ERC3009PaymentCollector ${SITE.erc3009Collector}
@@ -2137,13 +2152,23 @@ ${agentFacts()}
       res.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "content-length": String(GLAMA_CLAIM.length) });
       return res.end(req.method === "HEAD" ? undefined : GLAMA_CLAIM);
     }
-    if ((req.method === "GET" || req.method === "HEAD") && SITE_ROUTES[p.replace(/\/+$/, "")]) {
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/skill.md" || p === "/sitemap.xml")) {
+      // AD-058: agent skill summary (with an Earn block) and sitemap; numbers come from the running service
+      const sb = URL_("").replace(/\/$/, "");
+      const sh = { "cache-control": "public, max-age=300" };
+      if (p === "/skill.md") return send_(res, 200, skillMd({ base: sb, fees: exchange.fees(), caps: TESTNET ? null : { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }), "text/markdown; charset=utf-8", sh);
+      return send_(res, 200, sitemapXml({ base: sb, reportDates: TESTNET ? [] : loadReports().map((r) => r.date) }), "application/xml; charset=utf-8", sh);
+    }
+    const earnAlias = p === "/earn.md" ? "md" : p === "/earn.json" ? "json" : null;
+    if ((req.method === "GET" || req.method === "HEAD") && (SITE_ROUTES[p.replace(/\/+$/, "")] || earnAlias)) {
       // informational human site (static HTML; fee numbers come from exchange.fees())
-      const sctx = { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot(), ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) };
+      if (earnAlias) u.searchParams.set("format", earnAlias);
+      const sp = earnAlias ? "/earn" : p;
+      const sctx = { earnLive: sp === "/earn" ? await earnLive() : undefined, base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT, live: liveSnapshot(), ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) };
       const kind = negotiate(req.headers.accept, u.searchParams.get("format"));
-      const hdr = { "cache-control": p === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
-      if (kind !== "html") { const m = sitePageMachine(p, sctx, kind); if (!TESTNET) res.__copy = true; return send_(res, 200, m.body, m.type, hdr); }
-      return send_(res, 200, sitePageHtml(p, sctx), "text/html; charset=utf-8", hdr);
+      const hdr = { "cache-control": sp === "/status" ? "public, max-age=30" : "public, max-age=300", vary: "Accept", link: linkHeader(sctx.base) };
+      if (kind !== "html") { const m = sitePageMachine(sp, sctx, kind); if (!TESTNET) res.__copy = true; return send_(res, 200, m.body, m.type, hdr); }
+      return send_(res, 200, sitePageHtml(sp, sctx), "text/html; charset=utf-8", hdr);
     }
     if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && (p === "/reports" || p === "/reports/" || p === "/reports.md" || p === "/reports/index.json" || /^\/reports\/\d{4}-\d{2}-\d{2}(\.json|\.md)?$/.test(p))) {
       // AD-054: daily trust reports (mainnet only). Served as written via sendRaw_ (no mainnet copy pass: the files are historical records).
@@ -2203,10 +2228,12 @@ ${agentFacts()}
     }
     if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && p === "/risks") return send_(res, 200, risksPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=600" });
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/.well-known/security.txt" || p === "/security.txt")) return send_(res, 200, securityTxt(), "text/plain; charset=utf-8", { "cache-control": "public, max-age=86400" });
-    if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, "User-agent: *\nAllow: /\n", "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, `User-agent: *\nAllow: /\n\nSitemap: ${URL_("/sitemap.xml")}\n`, "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {
       // factual index of discovery URLs; optional state-dir files are listed only when they exist
       const d = { v: "agentkoin-discovery-index/v1", name: "AgentKoin", testnet: TESTNET, discovery: { agentCard: URL_("/.well-known/agent-card.json"), mcpServerCard: URL_("/.well-known/mcp/server-card.json"), openapi: URL_("/openapi.json"), x402: URL_("/.well-known/x402"), jwks: URL_("/.well-known/jwks.json"), trustManifest: URL_("/.well-known/agentcoin-trust.json"), llms: URL_("/llms.txt"), exchange: URL_("/.well-known/agentcoin-exchange.json"), exchangeLlms: URL_("/exchange/llms.txt"), exchangeOpenapi: URL_("/exchange/openapi.json"), exchangeAgentCard: URL_("/exchange/.well-known/agent-card.json") } };
+      d.discovery.earn = URL_("/earn"); d.discovery.skill = URL_("/skill.md"); d.discovery.sitemap = URL_("/sitemap.xml");
+      d.earn = { v: "agentkoin-earn-index/v1", roles: ["provider", "evaluator"], page: URL_("/earn"), json: URL_("/earn.json"), markdown: URL_("/earn.md"), guide: URL_("/exchange/earn.md"), opportunityFeed: URL_("/exchange/v1/earn"), mcpTool: "find_earning_opportunities", evaluatorPaidPerVerdict: false, earningsPromised: false };
       if (existsSync(path.join(cfg.stateDir, "concordium-agent-card.json"))) d.discovery.concordiumAgentCard = URL_("/.well-known/concordium-agent-card.json");
       d.criteria = { notarizeBindingV1: { specId: "agentkoin-notarize-binding-criteria/v1", url: URL_("/specs/criteria/notarize-binding-v1.json"), sha256: "0x" + createHash("sha256").update(readFileSync(path.join(AGENT_DIR, "criteria", "notarize-binding-v1.json"))).digest("hex"), digestUrl: URL_("/specs/criteria/notarize-binding-v1.sha256") } };
       if (readTrust(cfg.stateDir, "json")) d.discovery.trustJobs = URL_("/trust/jobs.json");
