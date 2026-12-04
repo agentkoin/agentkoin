@@ -18,6 +18,7 @@ const OMITTED = {
   "2026-12-01": [],
   "2026-12-02": ["- This report page is not yet published on agentcoinhq.com/reports."],
   "2026-12-03": ["- Some site links to /trust return 404; a fix is queued."],
+  "2026-12-04": [],
 };
 
 test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites it exactly on mainnet", () => {
@@ -31,8 +32,8 @@ test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites
   assert.doesNotMatch(MAINNET_LINE, /50 USDC|500 USDC/);
 });
 
-test("AD-056c: four reports use the checksummed JobEscrow address; only the prior omitted bullets differ from Research's source", () => {
-  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"];
+test("AD-056c: five reports use the checksummed JobEscrow address; only the prior omitted bullets differ from Research's source", () => {
+  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
   assert.deepEqual(loadReports().map((r) => r.date), dates.slice().reverse());
   for (const d of dates) {
     const md = reportMarkdown(d);
