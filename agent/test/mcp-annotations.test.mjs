@@ -5,7 +5,7 @@ import { routerTools, completeAnnotations } from "../router/tools.mjs";
 import { TOOLS as LEGACY } from "../mcp/tools.mjs";
 
 const stubEx = new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : () => ({})) });
-const READ_ONLY = new Set(["find_service", "route_task", "get_order", "verify", "get_agent_profile", "find_earning_opportunities", "list_open_jobs", "get_fee_credits", "list_evaluators", "quote", "get_job_status", "get_evaluator_reputation", "verify_attestation"]);
+const READ_ONLY = new Set(["find_service", "route_task", "get_order", "finish_order", "verify", "get_agent_profile", "find_earning_opportunities", "list_open_jobs", "get_fee_credits", "list_evaluators", "quote", "get_job_status", "get_evaluator_reputation", "verify_attestation"]);
 
 test("MCP annotations: title + readOnly/destructive/idempotent/openWorld hints on every tool; reads and writes split", () => {
   const tools = [...routerTools({ router: {}, exchange: stubEx }), ...completeAnnotations(LEGACY)];

@@ -318,5 +318,19 @@ function exchangeTools(ctx) {
         return v;
       },
     },
+    {
+      // AD-058b: same payload as GET /exchange/v1/orders/{order_id}/pay. Reads only; the buyer signs and submits.
+      name: "finish_order",
+      config: {
+        title: "Get the payment instructions for an unfunded order",
+        description: TESTNET
+          ? "Returns the exact payment instructions for an unfunded Exchange order (mode, price, fee, total, network, USDC, payTo, expiry); a funded order returns its funded state and tx hash. Paying moves test USDC on Base Sepolia (no real value). Signs and sends nothing."
+          : `Returns the exact payment instructions for an unfunded Exchange order (mode, price, fee, total, network, USDC, payTo, expiry); a funded order returns its funded state and tx hash. Paying moves real USDC on Base mainnet, capped ${Number(ex.limits.maxJobAmount) / 1e6} USDC per job. Signs and sends nothing.`,
+        inputSchema: { order_id: z.string().regex(/^xo_[0-9a-f]{16}$/), buyer: address.optional().describe("optional: must equal the order buyer") },
+        outputSchema: out.shape,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      handler: async (a) => (ctx.exchangePayView ?? ((id, o) => ex.payView(id, o)))(a.order_id, { buyer: a.buyer, via: "mcp" }),
+    },
   ];
 }

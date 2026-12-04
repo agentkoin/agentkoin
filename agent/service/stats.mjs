@@ -24,7 +24,7 @@ export function refBucket(ref) {
   }
 }
 
-const COUNTERS = ["requests", "paymentRequired402", "paidCalls", "paidCallsRejected", "jobsOpened", "jobsSubmitted", "verdicts", "jobsSettled", "jobsDisputed", "mcpSessions", "mcpRequests", "facilitatorVerify", "facilitatorSettle", "capRejections"];
+const COUNTERS = ["requests", "paymentRequired402", "paidCalls", "paidCallsRejected", "jobsOpened", "jobsSubmitted", "verdicts", "jobsSettled", "jobsDisputed", "mcpSessions", "mcpRequests", "facilitatorVerify", "facilitatorSettle", "capRejections", "orderPayLinkViews", "ordersFinishedViaPayLink"];
 const MAX_BUCKETS = 200;
 // Door-knocker v2 attribution: an opaque ref id carried in our links (?ref=) or header (x-agentcoin-ref).
 // Format <channel:2><framing:1>-<8 hex>, e.g. "a1b-1f2e3d4c". Only refs in this format are counted (bounded), no IPs.

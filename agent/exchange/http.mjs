@@ -7,7 +7,7 @@ import { assertNotSanctioned } from "../lib/ofac.mjs";
 import { ExchangeError, EXCHANGE_VERSION, UNTRUSTED_FIELDS, PROBE_OK, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 import { earnGuide } from "./earn.mjs";
 import { exchangeLlms, exchangeOpenapi, exchangeAgentCard, exchangeMcpRegistry, exchangeX402Discovery, exchangeWellKnown } from "./discovery.mjs";
-import { exchangePageHtml } from "./page.mjs";
+import { exchangePageHtml, orderPageHtml } from "./page.mjs";
 
 export const EXCHANGE_PATH = /^\/exchange(\/|$)|^\/\.well-known\/agent(coin|koin)-exchange\.json$/;
 
@@ -79,6 +79,13 @@ export function makeExchangeHttp(d) {
         if (p === "/exchange/v1/stats") return J(res, 200, ex.stats(), cors), true;
         if (p === "/exchange/v1/jobs.json") return J(res, 200, { v: EXCHANGE_VERSION, jobs: ex.trustRows() }, cors), true;
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})$/))) return J(res, 200, await ex.getOrder(m[1]), cors), true;
+        if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/pay$/))) return J(res, 200, await d.payView(m[1], { buyer: g("buyer") }), { ...cors, "cache-control": "no-store" }), true;
+        if ((m = p.match(/^\/exchange\/order\/(xo_[0-9a-f]{16})$/))) {
+          const wantsJson = /application\/json/.test(req.headers.accept ?? "") && !/text\/html/.test(req.headers.accept ?? "");
+          const v = await d.payView(m[1], { buyer: g("buyer") });
+          if (wantsJson || g("format") === "json") return J(res, 200, v, { ...cors, "cache-control": "no-store", vary: "Accept" }), true;
+          return d.send(res, 200, orderPageHtml({ ...ctx(), escrowMode: ex.escrowMode }, v), "text/html; charset=utf-8", { "cache-control": "no-store", vary: "Accept" }), true;
+        }
         if ((m = p.match(/^\/exchange\/v1\/orders\/(xo_[0-9a-f]{16})\/deliverable$/))) {
           const b = ex.deliverableBytes(m[1]);
           if (!b) return J(res, 404, { error: "no deliverable published for this order" }), true;

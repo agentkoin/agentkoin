@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-const READ = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
+const READ = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "finish_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
 const H = { accept: "application/json, text/event-stream" };
 
 async function withApp(fn) {
@@ -28,7 +28,7 @@ async function withApp(fn) {
   }
 }
 
-test("/mcp/readonly: lists only the nine read tools, all readOnlyHint true; read call works; write calls refused", async () => {
+test("/mcp/readonly: lists only the ten read tools, all readOnlyHint true; read call works; write calls refused", async () => {
   await withApp(async (base, post) => {
     const init = await (await post("/mcp/readonly", { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } })).json();
     assert.match(init.result.serverInfo.name, /-readonly$/);

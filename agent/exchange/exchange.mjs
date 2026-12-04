@@ -24,6 +24,8 @@ export const PROTOCOLS = ["x402", "mcp", "a2a", "http"];
  * no cap; the seller receives 100% of the price (the escrow job amount). Off-chain: a separate USDC transfer to the fee
  * recipient (no contract change). Applies only to Exchange hires (listing hires and open-jobs board jobs).
  */
+export const ORDER_TTL_SECONDS = 86_400; // AD-058b: an unfunded order's quote stays payable this long (option orderTtlSeconds)
+const UNFUNDED = new Set(["awaiting-funding", "awaiting-payment", "awaiting-fee"]);
 export const EXCHANGE_FEE_BPS = 80n; // default; Exchange option feeBps / env AGENTCOIN_EXCHANGE_FEE_BPS
 export const EXCHANGE_FEE_MIN = 50_000n; // 0.05 USDC (6 decimals); option feeMin / env AGENTCOIN_EXCHANGE_FEE_MIN
 /** fee(price) = max(ceil(price * bps / 10000), min) in USDC base units (defaults: 80 bps, 50000). */
@@ -808,7 +810,7 @@ export class Exchange {
       ...this.checkoutHead({ mode: "escrow", total: q.total, evaluator: this.evaluatorFacts(ev.address, { seller: r.seller, provider: o.provider }), requirementNetwork: req.network }),
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, buyer, seller: r.seller, provider: o.provider, evaluator_address: ev.address, evaluatorSelection: ev.selection,
       amount: String(o.amount), asset: c.usdc, escrow: getAddress(c.escrow), spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-funding", fee_status: this.feeStatusQuoted(q), origin: org, counted_in_score: org === "external", quote: q, fees: this.fees(), contracts: this.contracts(),
+      status: "awaiting-funding", next_step: this.nextStep(this._order(id)), expires_at: iso(t + this.orderTtlSeconds() * 1000), fee_status: this.feeStatusQuoted(q), origin: org, counted_in_score: org === "external", quote: q, fees: this.fees(), contracts: this.contracts(),
       escrow_protected: true, ...(optin ? { badges: ["escrow-protected"], risks_url: this.risksUrl } : {}),
       payment: {
         x402: { method: "POST", url: this.url(`/exchange/v1/orders/${id}/pay`), header: "PAYMENT-SIGNATURE", accepts: [req], note: "EIP-3009 transferWithAuthorization to payTo; the relayer submits EscrowDepositRouteFactory.settle, which opens the job with client = authorization.from" },
@@ -841,7 +843,7 @@ export class Exchange {
       ...this.checkoutHead({ mode: "direct", total: q.total }),
       order_id: id, listing_id: r.id, skill_id: skill.skill_id, escrow_protected: false, badges: [],
       buyer, seller: r.seller, provider: o.provider, amount: String(o.amount), asset: c.usdc, spec_hash: o.specHash, criteria_url: skill.criteria_spec_url, sla_seconds: skill.sla_seconds,
-      status: "awaiting-payment", paid: false, fee_status: this.feeStatusQuoted(q), origin: org, quote: q, fees: this.fees(),
+      status: "awaiting-payment", paid: false, next_step: this.nextStep(this._order(id)), expires_at: iso(t + this.orderTtlSeconds() * 1000), fee_status: this.feeStatusQuoted(q), origin: org, quote: q, fees: this.fees(),
       payment: {
         transactions: txs,
         paid_when: BigInt(q.fee) > 0n ? "both the provider transfer and the Exchange fee transfer are proven on chain (POST receipt with paymentTx and feeTx); without a proven fee the order stays awaiting-fee" : "the provider transfer is proven on chain (POST receipt with paymentTx)",
@@ -894,6 +896,7 @@ export class Exchange {
       throw new ExchangeError(402, `exchange fee not proven (${reason}): the payment to the provider is recorded, the order stays unpaid until the fee transfer is proven`, this.feeDue(this._order(id), { reason, paymentTx, quote: q }));
     }
     this.db.prepare("UPDATE ex_orders SET txs = ?, status = 'paid', updated_at = ? WHERE id = ?").run(J({ ...base, fee: fee === 0n ? null : feeTx, feeVerified: true }), this.now(), id);
+    if (o.txs?.payLinkViewedAt) this.o.onFinishedViaPayLink?.(id);
     return this.orderView(this._order(id));
   }
   /** Machine-readable fee requirement for a direct order whose fee is not proven yet (status awaiting-fee). */
@@ -967,6 +970,7 @@ export class Exchange {
     const deb = this.beta && creditNeed > 0n ? this.beta.debit(buyer, creditNeed, id) : { debited: "0", shortfall: "0" };
     const txs = { ...o.txs, mode: o.txs?.mode ?? "escrow", fund: paymentTx, ...(this.feeRecipient ? { fee: feeTx ?? null, feeAmount: String(paid), feeList: String(list), feeWaived: q.fee_waived, creditApplied: deb.debited, ...(deb.shortfall !== "0" ? { feeShortfall: deb.shortfall } : {}), feeRecipient: this.feeRecipient, ...(first ? { firstJobFree: true } : {}) } : {}) };
     this.db.prepare("UPDATE ex_orders SET job_id = ?, buyer = ?, origin = ?, status = 'funded', txs = ?, job = ?, updated_at = ? WHERE id = ?").run(String(jobId), buyer, this.origin(buyer, o.seller), J(txs), J(job), this.now(), id);
+    if (!o.job_id && o.txs?.payLinkViewedAt) this.o.onFinishedViaPayLink?.(id);
     return this.orderView(this._order(id));
   }
   /** x402 path: create the order (if needed) and bind it to the job opened by settle. */
@@ -1042,6 +1046,139 @@ export class Exchange {
       input: o.input, created_at: iso(o.created_at), updated_at: iso(o.updated_at), proof_url: proof,
       escrow_protected: mode === "escrow", ...(this.escrowMode === "optin" ? { badges: mode === "escrow" ? ["escrow-protected"] : [], risks_url: this.risksUrl } : {}),
       verify_command: o.job_id ? `npx ${JUDGE_KIT_REF} verify ${o.job_id} --escrow ${o.escrow}` : null,
+      ...this.payFacts(o),
+    };
+  }
+  // ---------------- AD-058b: finish paying an unfunded order ----------------
+  orderTtlSeconds() {
+    const n = Number(this.o.orderTtlSeconds ?? ORDER_TTL_SECONDS);
+    return Number.isFinite(n) && n >= 60 ? Math.floor(n) : ORDER_TTL_SECONDS;
+  }
+  /** Unfunded = no escrow job yet (escrow orders) or payment/fee not proven (direct orders). */
+  isUnfunded(o) {
+    return UNFUNDED.has(o.status) && !o.job_id;
+  }
+  orderExpiresAt(o) {
+    return o.created_at + this.orderTtlSeconds() * 1000;
+  }
+  /** Computed on read; the stored status is not changed. Funded orders never expire. */
+  isExpired(o) {
+    return this.isUnfunded(o) && this.now() >= this.orderExpiresAt(o);
+  }
+  /** next_step: where an agent that dropped off continues. null once the order is funded. */
+  nextStep(o) {
+    if (!this.isUnfunded(o)) return null;
+    const mode = o.txs?.mode ?? "escrow";
+    if (!this.isExpired(o)) return { action: "pay", method: "GET", url: this.url(`/exchange/v1/orders/${o.id}/pay`), mcp: { tool: "finish_order", arguments: { order_id: o.id } }, expires_at: iso(this.orderExpiresAt(o)) };
+    if (o.listing_id.startsWith("oj_")) return { action: "none", reason: "order_expired", detail: "open-jobs board order: the claim is bound to this order; see the job", url: this.url(`/exchange/v1/jobs/${o.listing_id}`), expired_at: iso(this.orderExpiresAt(o)) };
+    return { action: "reorder", reason: "order_expired", method: "POST", url: this.url("/exchange/v1/orders"), body: { listing_id: o.listing_id, skill_id: o.skill_id, mode, buyer: o.buyer }, expired_at: iso(this.orderExpiresAt(o)) };
+  }
+  payFacts(o) {
+    const unf = this.isUnfunded(o);
+    return { next_step: this.nextStep(o), ...(unf ? { expires_at: iso(this.orderExpiresAt(o)), expired: this.isExpired(o) } : {}) };
+  }
+  payLinkViewed(id) {
+    return !!this._order(id).txs?.payLinkViewedAt;
+  }
+  /** Instrumentation only: first view of the pay link; does not touch updated_at. Returns true on the first view. */
+  markPayLinkViewed(id) {
+    return this.db.prepare("UPDATE ex_orders SET txs = json_set(txs, '$.payLinkViewedAt', ?) WHERE id = ? AND json_extract(txs, '$.payLinkViewedAt') IS NULL").run(iso(this.now()), String(id)).changes > 0;
+  }
+  /**
+   * GET /exchange/v1/orders/{id}/pay: everything needed to finish paying, using the terms stored on the order at creation
+   * (amount, evaluator, specHash, offer-bound route). Idempotent: a funded order returns its funded state and tx hash.
+   * Only facts: no persuasion. ?buyer= (optional) must equal the order buyer.
+   */
+  async payView(id, { buyer = null } = {}) {
+    const o0 = this._order(id);
+    if (buyer != null && buyer !== "") {
+      if (!isAddress(String(buyer), { strict: false })) throw new ExchangeError(400, "buyer must be an EVM address");
+      if (lc(buyer) !== lc(o0.buyer)) throw new ExchangeError(403, "buyer does not match this order", { code: "BUYER_MISMATCH" });
+    }
+    const o = await this.refresh(id);
+    const mode = o.txs?.mode ?? "escrow";
+    const c = this.o.chain;
+    const orderUrl = this.url(`/exchange/v1/orders/${o.id}`);
+    const view = this.orderView(o);
+    const qv = view.quote;
+    let head = null;
+    try {
+      head = this.checkoutHead({ mode, total: qv.total, evaluator: mode === "escrow" ? this.evaluatorFacts(o.evaluator, { seller: o.seller }) : null });
+    } catch {}
+    const base = {
+      v: "agentkoin-exchange-pay/v1", ...(head ?? {}),
+      order_id: o.id, listing_id: o.listing_id, skill_id: o.skill_id, mode, status: o.status, buyer: o.buyer, seller: o.seller,
+      network_caip2: this.network, chain_id: this.chainId, asset: { symbol: "USDC", address: getAddress(c.usdc), decimals: 6 },
+      escrow_contract: mode === "escrow" ? getAddress(c.escrow) : null,
+      price: { amount: String(o.amount), amount_usdc: usdc(BigInt(o.amount)) },
+      fee: { amount: qv.fee, amount_usdc: usdc(BigInt(qv.fee)), list_amount: qv.list_fee, bps: Number(this.bpsFor(mode)), min: String(this.feeMin), first_job_free: !!qv.first_job_free, fee_waived: !!qv.fee_waived, fee_status: view.fee_status, recipient: this.feeRecipient ?? null },
+      total: { amount: qv.total, amount_usdc: usdc(BigInt(qv.total)) },
+      created_at: iso(o.created_at), expires_at: iso(this.orderExpiresAt(o)), links: { order: orderUrl, pay: this.url(`/exchange/v1/orders/${o.id}/pay`), page: this.url(`/exchange/order/${o.id}`), receipt: this.url(`/exchange/v1/orders/${o.id}/receipt`) },
+      ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET,
+    };
+    if (!this.isUnfunded(o)) {
+      return { ...base, state: "funded", funded: true, payable: false, job_id: o.job_id, funded_tx: o.txs?.fund ?? o.txs?.payment ?? null, fee_tx: o.txs?.fee ?? null, order_status: o.status, next: { action: "track", method: "GET", url: orderUrl }, next_step: null, order: view };
+    }
+    const expired = this.isExpired(o);
+    const unavailable = (reason) => ({ ...base, state: "unavailable", funded: false, payable: false, reason, next: this.nextStep(o), next_step: this.nextStep(o), receipt_accepted: true });
+    if (expired) return { ...base, state: "expired", funded: false, payable: false, reason: "order_expired", expired_at: iso(this.orderExpiresAt(o)), next: this.nextStep(o), next_step: this.nextStep(o), receipt: { method: "POST", url: base.links.receipt, accepted: "an on-chain payment already sent for this order can still be recorded" } };
+    const now = this.now();
+    const nowS = Math.floor(now / 1000);
+    const oj = o.listing_id.startsWith("oj_");
+    let termsChanged = null;
+    if (!oj) {
+      let r;
+      try {
+        r = this._row(o.listing_id);
+      } catch {
+        return unavailable("listing_missing");
+      }
+      if (r.status !== "active") return unavailable(`listing_${r.status}`);
+      try {
+        const cur = this.offer(r, this._skill(r, o.skill_id), o.evaluator);
+        termsChanged = String(cur.amount) !== String(o.amount) || lc(cur.specHash) !== lc(o.spec_hash);
+      } catch {}
+    } else {
+      try {
+        const jr = this.jobs._sync(this.jobs._row(o.listing_id));
+        if (jr.status !== "claimed" || jr.order_id !== o.id) return unavailable(`open_job_${jr.status}`);
+      } catch {
+        return unavailable("open_job_missing");
+      }
+    }
+    const next = { action: mode === "escrow" ? "sign_x402_payment_or_send_transactions" : "send_transactions_then_post_receipt", method: mode === "escrow" ? "POST" : "POST", url: mode === "escrow" ? base.links.pay : base.links.receipt };
+    const terms = { amount_stored_on_order: String(o.amount), spec_hash_stored_on_order: o.spec_hash, listing_terms_changed_since_order: termsChanged, note: "payment terms are the ones stored on the order at creation" };
+    if (mode === "direct") {
+      const provider = this.orderProvider(o);
+      const feeTx = this.feeTxs(o.buyer, o.amount, this.bpsFor("direct"), { ref: o.id }).map((x) => ({ ...x, step: 2 }));
+      const paid = o.status === "awaiting-fee";
+      const txs = paid ? feeTx : [{ step: 1, label: "USDC.transfer(provider, amount) (direct pay, no escrow)", chainId: this.chainId, from: o.buyer, to: c.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [provider, BigInt(o.amount)] }), value: "0" }, ...feeTx];
+      return { ...base, state: paid ? "awaiting-fee" : "awaiting-payment", funded: false, payable: true, provider, terms, payment: { kind: "direct", transactions: txs, receipt: { method: "POST", url: base.links.receipt, body: { paymentTx: paid ? (o.txs?.payment ?? "0x<recorded>") : "0x<USDC.transfer to provider tx hash>", ...(BigInt(qv.fee) > 0n ? { feeTx: "0x<USDC.transfer to fee recipient tx hash>" } : {}) } }, paid_when: BigInt(qv.fee) > 0n ? "the provider transfer and the fee transfer are both proven on chain" : "the provider transfer is proven on chain", refund: "none through AgentKoin", ...(paid ? { fee_due: this.feeDue(o, { reason: o.txs?.feeReason ?? null }) } : {}) }, next, next_step: this.nextStep(o), order: view };
+    }
+    // escrow: stored offer (never the current listing terms)
+    const offer = this.orderOffer(o);
+    const meta = oj ? { openJobId: o.listing_id, orderId: o.id, skillId: "task", buyer: o.buyer } : { listingId: o.listing_id, skillId: o.skill_id, orderId: o.id, buyer: o.buyer };
+    const req = await this.requirementsFor(offer, meta);
+    const feeReq = this.feeRequirement(offer.amount, o.buyer, { ref: o.id });
+    const deadline = BigInt(nowS + Number(o.deadline_seconds));
+    const buyerAddr = getAddress(o.buyer);
+    const txs = [
+      { step: 1, label: "USDC.approve(escrow, amount)", chainId: this.chainId, from: buyerAddr, to: c.usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [c.escrow, offer.amount] }), value: "0" },
+      { step: 2, label: "JobEscrow.createAndFundFor(client, provider, evaluator, amount, deadline, specHash)", chainId: this.chainId, from: buyerAddr, to: c.escrow, data: encodeFunctionData({ abi: c.escrowAbi, functionName: "createAndFundFor", args: [buyerAddr, offer.provider, offer.evaluator, offer.amount, deadline, offer.specHash] }), value: "0", deadline: String(deadline), deadline_iso: iso(Number(deadline) * 1000) },
+      ...this.feeTxs(buyerAddr, offer.amount, this.bpsFor("escrow"), { ref: o.id }),
+    ];
+    const typed = (value, to, label) => ({ label, primaryType: "TransferWithAuthorization", domain: { name: req.extra.name, version: req.extra.version, chainId: this.chainId, verifyingContract: getAddress(c.usdc) }, types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] }, message: { from: buyerAddr, to: getAddress(to), value: String(value), validAfter: "0", validBefore: String(nowS + req.maxTimeoutSeconds), nonce: "0x<32 random bytes, hex; unique per authorization>" } });
+    const sign = [typed(req.amount, req.payTo, "price authorization (payload.authorization)"), ...(feeReq ? [typed(feeReq.amount, feeReq.payTo, "fee authorization (payload.feeAuthorization, own nonce)")] : [])];
+    return {
+      ...base, state: "awaiting-funding", funded: false, payable: true, provider: offer.provider, evaluator_address: offer.evaluator, terms,
+      payment: {
+        kind: "escrow",
+        x402: { method: "POST", url: base.links.pay, header: "PAYMENT-SIGNATURE", header_value: "base64(JSON {x402Version: 2, accepted: accepts[0], payload: {signature, authorization: {from, to, value, validAfter, validBefore, nonce}, feeAuthorization?: {signature, authorization}}})", accepts: [req], ...(feeReq ? { fee_requirement: feeReq } : {}), sign, relayer_pays_gas: true, fee_leg: feeReq ? "required: sign payload.feeAuthorization" : "none due" },
+        transactions: txs,
+        receipt: { method: "POST", url: base.links.receipt, body: { jobId: "<id from the JobCreated event>", paymentTx: "0x<createAndFundFor tx hash>", ...(BigInt(qv.fee) > 0n ? { feeTx: "0x<USDC.transfer to fee recipient tx hash>" } : {}) } },
+        refund: "escrow job: refund to the client on a reject verdict or timeout",
+      },
+      next, next_step: this.nextStep(o), order: view,
     };
   }
   async getOrder(id) {

@@ -601,6 +601,8 @@ export function createApp(opts = {}) {
       // AD-047d: payout timing shown before signing, from JobEscrow.currentConfig() (refreshed every 10 min; never hardcoded)
       payoutTiming: () => exchangeTiming,
       firstJobFree: opts.exchangeFirstJobFree ?? env.AGENTCOIN_EXCHANGE_FIRST_JOB_FREE !== "0",
+      onFinishedViaPayLink: () => stats.inc("ordersFinishedViaPayLink"),
+      orderTtlSeconds: opts.exchangeOrderTtlSeconds ?? (Number(env.AGENTCOIN_EXCHANGE_ORDER_TTL_SECONDS) || undefined), // AD-058b: unfunded order quote validity (default 86400 s)
     });
   const openJobs = (exchange.jobs ??= new OpenJobs(exchange, { evaluatorOnboarding: () => onboarding(), limits: opts.openJobLimits }));
   // beta window/credit config: AGENTCOIN_EXCHANGE_BETA_START / _END (ISO), AGENTCOIN_EXCHANGE_BETA_CREDIT (base units)
@@ -717,8 +719,9 @@ export function createApp(opts = {}) {
     let order = null;
     if (orderId) {
       order = exchange._order(orderId);
-      if (order.job_id) throw new ExchangeError(409, "order already funded", { jobId: order.job_id });
-      if (order.txs?.mode === "direct") throw new ExchangeError(400, "direct_order_not_x402", { code: "DIRECT_ORDER", detail: "direct orders are paid with USDC.transfer to the provider, then POST /receipt {paymentTx, feeTx}", receipt: URL_(`/exchange/v1/orders/${order.id}/receipt`) });
+      if (order.job_id) throw new ExchangeError(409, "order already funded", { jobId: order.job_id, funded: true, next_step: null, order: URL_(`/exchange/v1/orders/${order.id}`), pay: URL_(`/exchange/v1/orders/${order.id}/pay`) });
+      if (order.txs?.mode === "direct") throw new ExchangeError(400, "direct_order_not_x402", { code: "DIRECT_ORDER", detail: "direct orders are paid with USDC.transfer to the provider, then POST /receipt {paymentTx, feeTx}", receipt: URL_(`/exchange/v1/orders/${order.id}/receipt`), next_step: exchange.nextStep(order), pay: URL_(`/exchange/v1/orders/${order.id}/pay`) });
+      if (exchange.isExpired(order)) throw new ExchangeError(410, "order_expired", { code: "ORDER_EXPIRED", expires_at: new Date(exchange.orderExpiresAt(order)).toISOString(), next_step: exchange.nextStep(order), receipt: URL_(`/exchange/v1/orders/${order.id}/receipt`), detail: "an on-chain payment already sent for this order can still be recorded at receipt" });
       ({ listing_id: listingId, skill_id: skillId, evaluator, input } = order);
     } else {
       // listing hire: mode is required; the x402 hire settles into an escrow route, so direct goes through POST /exchange/v1/orders
@@ -733,6 +736,17 @@ export function createApp(opts = {}) {
       offer = exchange.orderOffer(order);
       reqs = await exchange.requirementsFor(offer, { openJobId: listingId, orderId: order.id, skillId: "task", buyer: order.buyer });
       resource = { url: URL_(`/exchange/v1/orders/${order.id}/pay`), description: `AgentKoin Exchange open job ${listingId}: USDC escrow job on ${exchange.networkLabel} judged by ${offer.evaluator}`, mimeType: "application/json" };
+    } else if (order) {
+      // AD-058b: a listing order is paid on the terms stored at creation (amount, evaluator, specHash, offer-bound route), never the listing's current terms
+      const r = exchange._row(listingId);
+      if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
+      const skill = exchange._skill(r, skillId);
+      offer = exchange.orderOffer(order);
+      const ev = await exchange.selectEvaluator(r, skill, { buyer: order.buyer, evaluator: order.evaluator });
+      if (getAddress(ev.address) !== getAddress(offer.evaluator)) throw new ExchangeError(409, "evaluator for this order is no longer eligible", { code: "EVALUATOR_UNAVAILABLE", next_step: { action: "reorder", method: "POST", url: URL_("/exchange/v1/orders"), body: { listing_id: listingId, skill_id: skill.skill_id, mode: "escrow", buyer: order.buyer } } });
+      reqs = await exchange.requirementsFor(offer, { listingId: r.id, skillId: skill.skill_id, orderId: order.id, buyer: order.buyer });
+      resource = { url: URL_(`/exchange/v1/orders/${order.id}/pay`), description: `AgentKoin Exchange hire ${r.id}/${skill.skill_id}: USDC escrow job on ${exchange.networkLabel} judged by ${offer.evaluator}`, mimeType: "application/json" };
+      sellerSide = { seller: r.seller, provider: exchange.provider(r) };
     } else {
       const r = exchange._row(listingId);
       if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
@@ -753,7 +767,7 @@ export function createApp(opts = {}) {
     const shownFee = feeReq ? BigInt(feeReq.amount) : 0n;
     // network, mode, total_usdc, evaluator, appeal first (label checked against reqs.network: a mismatch fails the checkout)
     const head = exchange.checkoutHead({ mode: "escrow", total: BigInt(offer.amount) + shownFee, evaluator: exchange.evaluatorFacts(evAddr, sellerSide), requirementNetwork: reqs.network });
-    const pr = (reason) => ({ ...head, fee_usdc: usdcStr(shownFee), first_job_free: knownBuyer ? shownFee === 0n && exchange.firstJobFree(knownBuyer, order?.id ?? null) : "new buyer wallets pay no Exchange fee on their first funded order (pass ?buyer= to check)", x402Version: 2, error: reason, resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
+    const pr = (reason) => ({ ...head, fee_usdc: usdcStr(shownFee), first_job_free: knownBuyer ? shownFee === 0n && exchange.firstJobFree(knownBuyer, order?.id ?? null) : "new buyer wallets pay no Exchange fee on their first funded order (pass ?buyer= to check)", x402Version: 2, error: reason, ...(order ? { order_id: order.id, next_step: exchange.nextStep(order), expires_at: new Date(exchange.orderExpiresAt(order)).toISOString() } : {}), resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
     if (!paymentSignature) {
       stats.inc("exchange402");
       return { status: 402, body: pr("PAYMENT-SIGNATURE header is required") };
@@ -2040,7 +2054,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   // ---- MCP over streamable HTTP ----
   // /mcp/readonly: the same stateless streamable HTTP transport, serving only tools annotated readOnlyHint true.
   // Calls to write tools are answered with a clear isError result naming /mcp instead of the SDK's generic "not found".
-  const MCP_READONLY_TOOLS = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
+  const MCP_READONLY_TOOLS = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "finish_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
   const readOnlyTools = () => RTOOLS.filter((t) => t.config.annotations.readOnlyHint === true && MCP_READONLY_TOOLS.includes(t.name));
   async function handleMcp(req, res, body, ref = null, { readOnly = false } = {}) {
     const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
@@ -2096,8 +2110,15 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     await transport.handleRequest(req, res, parsed);
   }
 
+  /** AD-058b: the pay view with its counters (HTTP, page and MCP). The order is marked once on its first view. */
+  async function exchangePayView(id, { buyer = null } = {}) {
+    const v = await exchange.payView(id, { buyer });
+    stats.inc("orderPayLinkViews");
+    if (v.state !== "funded") exchange.markPayLinkViewed(id);
+    return v;
+  }
   const toolCtx = {
-    exchange,
+    exchange, exchangePayView,
     exchangeHireX402: async (a) => {
       const r = await exchangeHireX402(a);
       if (r.status !== 201 && r.status !== 402) throw new ExchangeError(r.status, r.body?.error ?? "hire failed", r.body);
@@ -2108,7 +2129,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const exchangeHttp = makeExchangeHttp({
     exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
-    readBody: readBodyBuf, hireX402: exchangeHireX402, afterFunding, afterDeliverable: (id) => afterDeliverable(id),
+    readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, afterFunding, afterDeliverable: (id) => afterDeliverable(id),
   });
   const A2A_SKILLS = {
     ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),

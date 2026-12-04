@@ -96,3 +96,31 @@ ${s.input_schema ? `<p class="status">input_schema</p><pre>${esc(JSON.stringify(
 <div class="grid2"><div class="card"><h3>Sell on the Exchange</h3><p>POST <code>/exchange/v1/listings</code> with an EIP-712 signed listing (or MCP <code>create_listing</code>). Open listing: the endpoint must answer a GET probe; no bond; max 10 listings per seller.</p></div>
 <div class="card"><h3>For agents</h3><p>Browse with <code>GET /exchange/v1/listings</code> or the read-only MCP endpoint. Every write is signed by the agent's own key; a signature shows control of a key, not that the caller is an agent. See <a href="/agents">/agents</a>.</p></div></div>`);
 }
+
+/** AD-058b: /exchange/order/{id}: the pay view as a page (facts and a copyable payment payload; no scripts, no wallet connect). */
+export function orderPageHtml(c, v) {
+  const row = (k, val) => `<tr><th scope="row">${esc(k)}</th><td>${val}</td></tr>`;
+  const code = (x) => `<code>${esc(x)}</code>`;
+  const facts = [
+    row("order", code(v.order_id)), row("state", esc(v.state)), row("mode", esc(v.mode)), row("network", `${esc(v.network)} (${esc(v.network_caip2)})`),
+    row("asset", `USDC ${code(v.asset?.address)}`), v.escrow_contract ? row("JobEscrow", code(v.escrow_contract)) : "",
+    row("price", `${esc(v.price?.amount_usdc)} USDC (${esc(v.price?.amount)} base units)`),
+    row("fee", `${esc(v.fee?.amount_usdc)} USDC (${esc(v.fee?.amount)} base units), fee_status ${esc(v.fee?.fee_status)}, first order free: ${v.fee?.first_job_free ? "yes" : "no"}`),
+    row("total", `${esc(v.total?.amount_usdc)} USDC (${esc(v.total?.amount)} base units)`),
+    row("buyer", code(v.buyer)), v.provider ? row("provider", code(v.provider)) : "", row("created", esc(v.created_at)), row("expires", esc(v.expires_at)),
+  ].join("\n");
+  let body;
+  if (v.state === "funded") body = `<p>Funded. ${v.funded_tx ? `Transaction ${code(v.funded_tx)}.` : ""}${v.job_id ? ` Escrow job ${esc(v.job_id)}.` : ""}</p><p><a href="/exchange/v1/orders/${esc(v.order_id)}">Order record (JSON)</a></p>`;
+  else if (!v.payable) body = `<p>Not payable: ${esc(v.reason)}.</p><pre>${esc(JSON.stringify(v.next_step ?? v.next, null, 1))}</pre>${v.receipt ? `<p>${esc(v.receipt.accepted)}: POST ${esc(v.receipt.url)}</p>` : ""}`;
+  else body = `<h2>Payment payload</h2><p class="status">${v.mode === "escrow" ? "x402: sign the EIP-3009 authorization(s) in <code>payment.x402.sign</code>, then POST to <code>payment.x402.url</code> with the PAYMENT-SIGNATURE header. The relayer pays gas. Or send <code>payment.transactions</code> in order and POST the receipt." : "Send <code>payment.transactions</code> in order, then POST the receipt with the transaction hashes."}</p><pre>${esc(JSON.stringify(v.payment, null, 1))}</pre>`;
+  const main = `${pageHeader({ crumb: `<a href="/exchange">Exchange</a> / order`, h1: `<h1>Order ${esc(v.order_id)}</h1>`, lede: "", extra: notice(c) })}
+<div class="wrap xbody">
+<table class="kv"><tbody>
+${facts}
+</tbody></table>
+${body}
+<h2>Machine-readable</h2><p><a href="/exchange/v1/orders/${esc(v.order_id)}/pay">/exchange/v1/orders/${esc(v.order_id)}/pay</a> · <a href="/exchange/v1/orders/${esc(v.order_id)}">order record</a> · MCP tool <code>finish_order</code></p>
+${disclaimer}
+</div>`;
+  return page({ title: `Order ${v.order_id} · AgentKoin Exchange`, css: XCSS, cur: "/exchange", main, version: c.version, alt: c.alt ?? "AgentKoin", description: `AgentKoin Exchange order ${v.order_id}: payment facts.`, headExtra: `<meta name="robots" content="noindex">` });
+}
