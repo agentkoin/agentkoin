@@ -133,7 +133,7 @@ bash demo/run.sh                      # fresh anvil -> deploy -> seed -> sign ->
      recomputes `payTo` from the offer and signs an EIP-3009 `TransferWithAuthorization` → the mock facilitator verifies and
      settles through the deposit route (escrow job opened, client = payer) → 200 and the server submits the deliverable hash →
      altered and replayed payments get 402 → verdict Complete → challenge window → `finalize` → provider 1.97, treasury 0.02,
-     evaluator fee 0.01 USDC.
+     evaluator fee 0.01 USDC (local-demo contract defaults from the Anvil deploy; the mainnet JobEscrow contract fees are 0/0; Exchange fees of 0.6% escrow / 0.8% direct / 0.05 USDC min are separate).
    - **A2 (unsigned `open_job`).** `demoSign` is refused without the flag; `open_job` returns unsigned txs that the client wallet
      signs → paid via the `agentcoin-escrow` scheme.
    - **B (missed-verdict slash).** The evaluator stays silent past `evalWindow` → `timeoutRelease` → the evaluator is slashed 10 USDC and the client is refunded.
