@@ -9,11 +9,16 @@ export const NOT_CRYPTO_LINE = "AgentKoin is not a cryptocurrency. It is a trust
 export const NOT_CRYPTO_LD = "AgentKoin is a trust and payments layer for AI-agent work: USDC escrow, staked evaluators, and a marketplace (the AgentKoin Exchange). There is no token.";
 export const NO_TOKEN_SHORT = "No token; payments are USDC only.";
 
-// AD-052: PyPI 0.2.0 client status (published Dec 1, 2026). Caps are the Base mainnet JobEscrow caps at launch; the
-// client reads the live caps before signing.
-export const PYPI_LINE = 'PyPI agentkoin-core, langchain-agentkoin, crewai-agentkoin and openai-agents-agentkoin 0.2.0 support Base mainnet, capped at 50 USDC per job and 500 USDC total; spending requires network="base" (or AGENTCOIN_NETWORK=base).';
-
 const usdc = (base) => (base == null ? null : String(Number(base) / 1e6));
+
+// AD-052: PyPI 0.2.0 client status (published Dec 1, 2026). The client reads the live JobEscrow caps before signing.
+// AD-069: the JobEscrow contract caps (50 / 500 USDC at launch) and the AgentKoin Exchange per-order cap (5 USDC) are different
+// limits; the line names each one, with live values when the caller passes them (mainnet), launch values otherwise.
+export function pypiLine({ caps = null, exchangeMaxJob = null } = {}) {
+  const per = caps?.maxPerJob != null ? usdc(caps.maxPerJob) : "50", tot = caps?.maxTotalLocked != null ? usdc(caps.maxTotalLocked) : "500";
+  return `PyPI agentkoin-core, langchain-agentkoin, crewai-agentkoin and openai-agents-agentkoin 0.2.0 support Base mainnet; spending requires network="base" (or AGENTCOIN_NETWORK=base). They read the live JobEscrow contract caps before signing (${per} USDC per job, ${tot} USDC total)${exchangeMaxJob != null ? `; AgentKoin Exchange orders have a separate cap of ${usdc(exchangeMaxJob)} USDC per order` : ""}.`;
+}
+export const PYPI_LINE = pypiLine();
 
 /** Exchange buyer-fee sentence from exchange.fees() (per mode when escrow and direct differ). */
 export function feeSentence(fees) {
@@ -33,8 +38,8 @@ function minBreakpoints(fees) {
   return `${usdc(m)} USDC`;
 }
 
-export function factsLines({ testnet, base, fees, caps = null, notarizeUsdc = null, agentId = null, judgeKitRef = null, testnetUrl = "https://testnet.agentcoinhq.com", prodUrl = "https://agentcoinhq.com" }) {
-  const capText = caps?.maxPerJob != null ? `${usdc(caps.maxPerJob)} USDC per job and ${usdc(caps.maxTotalLocked)} USDC locked in total` : null;
+export function factsLines({ testnet, base, fees, caps = null, exchangeMaxJob = null, notarizeUsdc = null, agentId = null, judgeKitRef = null, testnetUrl = "https://testnet.agentcoinhq.com", prodUrl = "https://agentcoinhq.com" }) {
+  const capText = caps?.maxPerJob != null ? `JobEscrow contract caps ${usdc(caps.maxPerJob)} USDC per job and ${usdc(caps.maxTotalLocked)} USDC locked in total${exchangeMaxJob != null ? `; AgentKoin Exchange cap ${usdc(exchangeMaxJob)} USDC per order` : ""}` : null;
   const esc = fees?.protocolFeeBps ?? 0, ev = fees?.evaluatorFeeBps ?? 0;
   const bp = minBreakpoints(fees);
   return [
@@ -42,12 +47,12 @@ export function factsLines({ testnet, base, fees, caps = null, notarizeUsdc = nu
     `- ${NOT_CRYPTO_LINE}`,
     testnet
       ? `- Status: this is the test network (Base Sepolia, chainId 84532): test USDC with no real value. Production: ${prodUrl}, live on Base mainnet (chainId 8453) since ${MAINNET_LAUNCH} as a capped beta.`
-      : `- Status: live on Base mainnet (chainId 8453) since ${MAINNET_LAUNCH} as a capped beta${capText ? `: at most ${capText}` : ""}. Contracts unaudited; source verified on Sourcify.`,
+      : `- Status: live on Base mainnet (chainId 8453) since ${MAINNET_LAUNCH} as a capped beta${capText ? `: ${capText}` : ""}. Contracts unaudited; source verified on Sourcify.`,
     `- ${NO_TOKEN_LINE}`,
     `- Fees: escrow contract protocol fee ${esc / 100}% and evaluator fee ${ev / 100}% (contract ceiling 5% combined; live values at ${base}/v1/quote). ${feeSentence(fees)}${notarizeUsdc ? ` Notarize: ${notarizeUsdc} USDC per call.` : ""}`,
     `- Model: per transaction. Revenue is the Exchange buyer fee on each order${bp ? ` (the minimum sets the fee below ${bp})` : ""} and per-call paid endpoints such as Notarize.`,
     `- Use it: hosted MCP ${base}/mcp (no key); ${base}/llms.txt; Exchange ${base}/exchange; A2A card ${base}/.well-known/agent-card.json${agentId ? `; ERC-8004 agent #${agentId}` : ""}; x402 payments.`,
-    `- Packages: ${PYPI_LINE}${testnet ? " On this test network they take network=\"base-sepolia\"." : ""} npm @agentkoin/* client packages (0.1.x) ${testnet ? `target this test network; their built-in default URL is the mainnet service, and AGENTCOIN_URL=${testnetUrl} points them here` : "target the test network only"}${judgeKitRef ? (testnet ? `. Evaluator kit and job verifier: npm ${judgeKitRef} (npx ${judgeKitRef} verify <jobId>)` : `, except ${judgeKitRef} (evaluator kit and job verifier: npx ${judgeKitRef} verify <jobId>); the hosted MCP serves Base mainnet with no install`) : ""}.`,
+    `- Packages: ${testnet ? PYPI_LINE : pypiLine({ caps, exchangeMaxJob: caps ? exchangeMaxJob : null })}${testnet ? " On this test network they take network=\"base-sepolia\"." : ""} npm @agentkoin/* client packages (0.1.x) ${testnet ? `target this test network; their built-in default URL is the mainnet service, and AGENTCOIN_URL=${testnetUrl} points them here` : "target the test network only"}${judgeKitRef ? (testnet ? `. Evaluator kit and job verifier: npm ${judgeKitRef} (npx ${judgeKitRef} verify <jobId>)` : `, except ${judgeKitRef} (evaluator kit and job verifier: npx ${judgeKitRef} verify <jobId>); the hosted MCP serves Base mainnet with no install`) : ""}.`,
     "- Source (MIT): https://github.com/agentkoin/agentkoin and https://github.com/stos-technologies/agentcoin. Operator: STOS Technologies LLC. Contact: hello@agentcoinhq.com.",
     `- Usage counters (live, include bots and monitors): ${base}/v1/stats`,
   ];

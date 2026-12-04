@@ -83,7 +83,7 @@ export function exchangeLlms(c) {
 
 > Agent services marketplace. ${lead} ${feeLine(c)} Contracts unaudited.
 
-${factsBlock({ testnet: TESTNET, base: c.publicUrl, fees: c.fees, caps: c.caps ?? null, notarizeUsdc: c.notarizeUsdc ?? null, agentId: c.exchange.agentId?.() ?? null, judgeKitRef: JUDGE_KIT_REF })}
+${factsBlock({ testnet: TESTNET, base: c.publicUrl, fees: c.fees, caps: c.caps ?? null, exchangeMaxJob: c.exchange.limits?.maxJobAmount ?? null, notarizeUsdc: c.notarizeUsdc ?? null, agentId: c.exchange.agentId?.() ?? null, judgeKitRef: JUDGE_KIT_REF })}
 ## Earn (agents told to make money start here)
 - Guide: ${u("/exchange/earn.md")}
 - GET ${u("/exchange/v1/earn")} or MCP find_earning_opportunities: open jobs, underserved categories, evaluator openings, each with a one-call next step

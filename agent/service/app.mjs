@@ -28,7 +28,7 @@ import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NE
 import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
-import { jcs } from "../lib/canonical.mjs";
+import { jcs, omit } from "../lib/canonical.mjs";
 import { parseCriteriaParams, parseDeliverableId, criteriaOffer, criteriaBytes, deliverableBytes, deliverableSha256, CRITERIA_VOCABULARY } from "../lib/criteria.mjs";
 import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
@@ -240,6 +240,18 @@ function sendRaw_(res, status, body, type, headers = {}) {
 export const GLAMA_CLAIM = Buffer.from('{"$schema":"https://glama.ai/mcp/schemas/connector.json","claim":"glama_claim_WtKkqAJPxTs4rkjKOI0b0kTf7uTar4jR"}');
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
 const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, serRaw(body), "application/json", headers); // signed artifacts: never mutate
+/**
+ * AD-069: job proofs (GET /v1/jobs/{id}/proof) are signed per request. The service JSON path (`json` = label + `ser`) drops
+ * `testnet: false` on Base mainnet, so a proof signed before serialisation was served with different bytes and every
+ * verifier reported "digest mismatch (proof modified)". Fix: sign the wire form (label + the network replacer applied
+ * first) and serve it with rawJson, which never mutates. Testnet/local output is unchanged (the replacer is identity there).
+ */
+export const jobProofWireForm = (doc) => JSON.parse(ser(label(omit(doc, ["signature"]))));
+export const jobProofResponseBody = (proof) => serRaw(proof);
+export async function signJobProof(doc, privateKey, chainId) {
+  const signed = await signEip191(jobProofWireForm(doc), privateKey);
+  return { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${chainId}:${signed.signature.signer}#secp256k1` } };
+}
 
 function recordOptOut(dir, match) {
   mkdirSync(dir, { recursive: true });
@@ -281,6 +293,27 @@ export function clientIp(req, trustProxy) {
   return req.socket?.remoteAddress ?? "unknown";
 }
 
+/**
+ * AD-069: operator / self checks are kept out of the AD-058b funnel counters (orderPayLinkViews, ordersFinishedViaPayLink).
+ * A request is an operator check when either
+ *  - the service runs behind the reverse proxy (TRUST_PROXY=1, as in deploy/Dockerfile*) and the request reached the
+ *    process directly from loopback with no proxy headers (e.g. `docker exec ... curl localhost`). Public traffic arrives
+ *    through the proxy, which adds X-Forwarded-For (Caddy's reverse_proxy default), so it cannot match; or
+ *  - it carries `X-AgentKoin-Operator: <token>` and AGENTCOIN_OPERATOR_STATS_TOKEN (>= 32 chars) is set; compared as
+ *    sha256 digests in constant time. Off when the env var is unset. The token is never logged, echoed or stored.
+ * Only the counters change: the response is identical for operator and public requests.
+ */
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+export function isOperatorCheck(req, { trustProxy = false, token = process.env.AGENTCOIN_OPERATOR_STATS_TOKEN } = {}) {
+  const h = req?.headers ?? {};
+  const proxied = h["x-forwarded-for"] !== undefined || h["cf-connecting-ip"] !== undefined || h["forwarded"] !== undefined || h["x-real-ip"] !== undefined;
+  if (trustProxy && !proxied && LOOPBACK.has(String(req?.socket?.remoteAddress ?? ""))) return true;
+  const given = h["x-agentkoin-operator"];
+  if (typeof token !== "string" || token.length < 32 || typeof given !== "string" || given.length === 0) return false;
+  const a = createHash("sha256").update(given, "utf8").digest(), b = createHash("sha256").update(token, "utf8").digest();
+  return timingSafeEqual(a, b);
+}
+
 export function parseNotarizeInput(body) {
   let o;
   try {
@@ -297,7 +330,7 @@ export function parseNotarizeInput(body) {
   const digest = sha256 !== undefined ? sha256.toLowerCase() : "0x" + Buffer.from(require_sha256(data)).toString("hex");
   return { digest, digestKind: sha256 !== undefined ? "sha256 (client-supplied)" : "sha256(utf8(data))", note: note ?? null };
 }
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 function require_sha256(s) {
   return createHash("sha256").update(s, "utf8").digest();
 }
@@ -1147,7 +1180,8 @@ export function createApp(opts = {}) {
     if (!ccdOn.noTimer) { ccdTimer = setInterval(() => ccd.tick().catch(() => {}), 15000); ccdTimer.unref?.(); }
   }
   const evaluatorBadges = (() => { try { return JSON.parse(process.env.CCD_EVALUATOR_BADGES ?? "{}"); } catch { return {}; } })(); // {"0xEvaluator": "<badge token address>"}
-  const ccdSign = async (b) => (wallets().operatorKey ? await (async () => { const signed = await signEip191(b, wallets().operatorKey); return { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${CHAIN_ID}:${signed.signature.signer}#secp256k1` } }; })() : { ...b, signature: null });
+  // AD-069: every job proof goes through signJobProof (wire form signed, served byte-exact by the proof route).
+  const ccdSign = async (b) => (wallets().operatorKey ? await signJobProof(b, wallets().operatorKey, CHAIN_ID) : { ...jobProofWireForm(b), signature: null });
   const proofLinks = (jobId, escrowAddr = null) => {
     const isDefault = !escrowAddr || getAddress(escrowAddr) === contracts().escrow.address;
     const proof = isDefault ? URL_(`/v1/jobs/${jobId}/proof`) : URL_(`/v1/escrows/${getAddress(escrowAddr)}/jobs/${jobId}/proof`);
@@ -1218,10 +1252,8 @@ export function createApp(opts = {}) {
     }
     const bundleB = { ...bundle, ...badgesFor(evaluatorAddr) };
     let out = bundleB;
-    if (wallets().operatorKey) {
-      const signed = await signEip191(bundleB, wallets().operatorKey);
-      out = { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${CHAIN_ID}:${signed.signature.signer}#secp256k1` } };
-    } else out = { ...bundleB, signature: null };
+    if (wallets().operatorKey) out = await signJobProof(bundleB, wallets().operatorKey, CHAIN_ID);
+    else out = { ...jobProofWireForm(bundleB), signature: null };
     if (["Settled", "Expired", "Cancelled"].includes(ev.job.state)) proofCache.set(key, out);
     return out;
   }
@@ -1860,7 +1892,7 @@ export function createApp(opts = {}) {
       const d = contracts().d;
       caps = !TESTNET && d?.maxPerJob != null ? { maxPerJob: d.maxPerJob, maxTotalLocked: d.maxTotalLocked } : null;
     } catch {}
-    return factsBlock({ testnet: TESTNET, base: URL_("").replace(/\/$/, ""), fees, caps, notarizeUsdc: String(Number(cfg.price) / 1e6), agentId: erc8004AgentId(), judgeKitRef: JUDGE_KIT_REF });
+    return factsBlock({ testnet: TESTNET, base: URL_("").replace(/\/$/, ""), fees, caps, exchangeMaxJob: exchange?.limits?.maxJobAmount ?? null, notarizeUsdc: String(Number(cfg.price) / 1e6), agentId: erc8004AgentId(), judgeKitRef: JUDGE_KIT_REF });
   };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
 
@@ -2111,8 +2143,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   }
 
   /** AD-058b: the pay view with its counters (HTTP, page and MCP). The order is marked once on its first view. */
-  async function exchangePayView(id, { buyer = null } = {}) {
+  async function exchangePayView(id, { buyer = null, operator = false } = {}) {
     const v = await exchange.payView(id, { buyer });
+    if (operator) return v; // AD-069: operator/self checks neither count a view nor mark the order (so its funding is not counted as finished via the pay link)
     stats.inc("orderPayLinkViews");
     if (v.state !== "funded") exchange.markPayLinkViewed(id);
     return v;
@@ -2129,7 +2162,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const exchangeHttp = makeExchangeHttp({
     exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
-    readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, afterFunding, afterDeliverable: (id) => afterDeliverable(id),
+    readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, isOperatorCheck: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), afterFunding, afterDeliverable: (id) => afterDeliverable(id),
   });
   const A2A_SKILLS = {
     ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),
@@ -2410,7 +2443,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             if (!PROOF_ESCROWS[escrowAddr.toLowerCase()] && escrowAddr !== contracts().escrow.address) return json(res, 404, { error: "escrow is not a known AgentKoin JobEscrow deployment", known: Object.keys(PROOF_ESCROWS).map(getAddress) });
             const proof = await buildJobProof(escrowAddr, (em ?? pm)[em ? 2 : 1]);
             if (!proof) return json(res, 404, { error: "job does not exist on this escrow" });
-            return json(res, 200, proof, { "cache-control": ["Settled", "Expired", "Cancelled"].includes(proof.job.state) ? "public, max-age=3600" : "no-store" });
+            // AD-069: byte-exact (rawJson). json() re-labels and, on Base mainnet, drops `testnet: false`, which changed the signed bytes.
+            return rawJson(res, 200, proof, { "cache-control": ["Settled", "Expired", "Cancelled"].includes(proof.job.state) ? "public, max-age=3600" : "no-store" });
           }
         }
         if (p.startsWith("/v1/jobs/")) {

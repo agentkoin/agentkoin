@@ -21,8 +21,19 @@ export function headerCopy(pr, agc = null) {
   }
   const hasAgc = pr.accepts.some((a) => isAgcExact(a, agc));
   const bodyOnlySchemes = hasAgc ? [...BODY_ONLY_SCHEMES, "agentcoin-escrow"] : BODY_ONLY_SCHEMES;
-  const accepts = pr.accepts.filter((a) => !bodyOnlySchemes.includes(a.scheme)).map((a) => (isAgcExact(a, agc) ? slimAgcForHeader(a) : a));
+  // AD-069: the AD-030 `pricing` breakdown (base price + gas fee lines; informational, `amount` already carries the total) is
+  // body-only. With it the local 402 headers measured 6,096 B, over HEADER_LIMIT_BYTES (5,888 B).
+  let pricingDropped = false;
+  const noPricing = (a) => {
+    const ex = a.extra;
+    if (!ex || (ex.pricing === undefined && ex.agentcoin?.pricing === undefined)) return a;
+    pricingDropped = true;
+    const { pricing: _p, ...rest } = ex;
+    if (rest.agentcoin?.pricing !== undefined) { const { pricing: _q, ...ag } = rest.agentcoin; rest.agentcoin = ag; }
+    return { ...a, extra: rest };
+  };
+  const accepts = pr.accepts.filter((a) => !bodyOnlySchemes.includes(a.scheme)).map((a) => (isAgcExact(a, agc) ? slimAgcForHeader(a) : a)).map(noPricing);
   const omitted = bodyOnlySchemes.filter((s) => pr.accepts.some((a) => a.scheme === s)).map((s) => `accepts.${s}`);
   const { evaluators, ...rest } = pr; // AD-011 evaluator listing: body only
-  return { ...rest, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", ...omitted, ...(evaluators ? ["evaluators"] : [])] };
+  return { ...rest, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", ...omitted, ...(evaluators ? ["evaluators"] : []), ...(pricingDropped ? ["accepts[].extra.pricing"] : [])] };
 }
