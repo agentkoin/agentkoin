@@ -16,16 +16,16 @@ const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
 const OLD_FEES = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
 const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 const OMITTED = {
-  "2026-11-30": ["- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
-  "2026-12-01": [],
-  "2026-12-02": ["- This report page is not yet published on agentcoinhq.com/reports."],
+  "2026-11-30": [OLD_FEES, "- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
+  "2026-12-01": [OLD_FEES],
+  "2026-12-02": [OLD_FEES, "- This report page is not yet published on agentcoinhq.com/reports."],
   "2026-12-03": [OLD_FEES, "- Some site links to /trust return 404; a fix is queued."],
   "2026-12-04": [OLD_FEES],
 };
-const ADDED = {
-  "2026-11-30": [],
-  "2026-12-01": [],
-  "2026-12-02": [],
+const ADDED = { // AD-069: the approved fees rewording on all five reports
+  "2026-11-30": [NEW_FEES],
+  "2026-12-01": [NEW_FEES],
+  "2026-12-02": [NEW_FEES],
   "2026-12-03": [NEW_FEES],
   "2026-12-04": [NEW_FEES],
 };
