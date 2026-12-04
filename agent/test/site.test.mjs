@@ -74,7 +74,7 @@ test("every local link on every site page resolves (earn-mvp-only paths tolerate
         const r = await fetch(base + pp, { headers: pp === "/" ? HTML : { accept: "*/*" } });
         if (r.status === 200) continue;
         if (r.status === 404 && !earnMerged && EARN_ONLY.has(pp.split("?")[0])) continue;
-        if (pp === "/openapi.json" && r.status === 500) continue; // builds from live chain reads; the test app has no RPC (verified 200 on the live site)
+        if (pp === "/openapi.json" && (r.status === 500 || r.status === 503)) continue; // builds from live chain reads; the test app has no RPC (503 chain_rpc_unavailable since AD-069b; verified 200 on the live site)
         if (pp === "/trust" || pp === "/trust/jobs.json") continue; // served from the state dir once the trust page is generated
         bad.push(`${p} -> ${pp}: ${r.status}`);
       }

@@ -60,6 +60,7 @@ import { factsBlock, NO_TOKEN_SHORT } from "../lib/facts.mjs";
 import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, EXPLORER, ESCROW_DEFAULT, ESCROW_FEE_BPS, X402_NETWORK, jsonReplacerFor } from "../lib/network.mjs";
 import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
+import { makeChainCache, FRESH_MS_DEFAULT, STALE_MS_DEFAULT } from "../lib/chain-cache.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
@@ -420,6 +421,15 @@ export function createApp(opts = {}) {
   refreshEscrowArbitrator().catch(() => {}); // envelope() reports the live JobEscrow.arbitrator()
   const caps = opts.capsInstance ?? new Caps(cfg.caps);
   const stats = opts.statsInstance ?? new Stats({ file: path.join(cfg.stateDir, "stats.json") });
+  // AD-069b: last-known-good chain values for /openapi.json and the 402s (lib/chain-cache.mjs); 503 + Retry-After when the RPC is down and nothing is cached
+  const chainCache = makeChainCache({
+    now: opts.chainNow ?? Date.now, backoffMs: opts.chainBackoffMs ?? undefined,
+    freshMs: Number(opts.chainFreshMs ?? env.AGENTCOIN_CHAIN_FRESH_MS ?? FRESH_MS_DEFAULT),
+    staleMs: Number(opts.chainStaleMs ?? env.AGENTCOIN_CHAIN_STALE_MS ?? STALE_MS_DEFAULT),
+    onEvent: (ev) => { stats.inc(ev.evt === "chain-stale-served" ? "chainRpcStaleServed" : "chainRpcUnavailable"); if (!ev.backoff) (opts.log ?? ((x) => console.log(JSON.stringify({ t: new Date().toISOString(), ...x }))))(ev); /* one log line per live RPC attempt, every answer is counted */ },
+  });
+  const offerKey = (o) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+  const routeForCached = (o) => chainCache.get(`route:${offerKey(o)}`, () => read(contracts().routeFactory, "routeFor", [o]), "chain values");
   const jobs = new JobStore(path.join(cfg.stateDir, "jobs.json"));
   const reservations = new Map(); // jobId -> remaining reserved gas for that admitted paid call (in memory)
   const URL_ = (p) => cfg.publicUrl + p;
@@ -668,7 +678,7 @@ export function createApp(opts = {}) {
           return contracts().identity?.address ?? null;
         },
         readJob: readJobFull,
-        routeFor: (o) => read(contracts().routeFactory, "routeFor", [o]),
+        routeFor: routeForCached,
         verifyFeeTransfer: async (hash, { from, to, min }) => {
           const rc = await publicClient.getTransactionReceipt({ hash }).catch(() => null);
           if (!rc || rc.status !== "success") return false;
@@ -957,9 +967,9 @@ export function createApp(opts = {}) {
 
   // criteria mode (opt-in): the default entries above, re-bound to the sha256 criteria specHash (payTo is offer-bound)
   async function exactRequirementsCrit(ev, crit) {
-    const base = await exactRequirements(ev);
+    const base = await exactReq(ev);
     const o = notaryOffer(ev, crit.specHash);
-    const payTo = await read(contracts().routeFactory, "routeFor", [o]);
+    const payTo = await routeForCached(o);
     return { ...base, payTo, extra: { ...base.extra, agentcoin: { ...base.extra.agentcoin, offer: offerJson(o), criteria: crit.metadata } } };
   }
   async function escrowRequirementsCrit(ev, crit) {
@@ -1012,6 +1022,10 @@ export function createApp(opts = {}) {
       maxTimeoutSeconds: 300,
       extra: { responseSchemaHash: NOTARY_RESPONSE_SCHEMA_HASH, responseSchemaUrl: links.notarizeSchema, escrowContract: c.escrow.address, evaluator: o.evaluator, specHash: SPEC_HASH, spec: SPEC_TEXT, deadlineSeconds: cfg.deadlineSeconds, pricing: priceLines(cfg.basePrice, cfg.gasFee), schemeSpec: "payer calls escrowContract.createAndFund(provider=payTo, evaluator, amount>=price, deadline, specHash) itself (pays own gas); PAYMENT-SIGNATURE payload = {jobId, txHash}" },
     };
+  }
+  // AD-069b: every caller goes through the last-known-good cache (exactRequirements itself stays byte-identical to v0.5.12: test/multiasset.test.mjs pins its source).
+  function exactReq(chosen = null) {
+    return chainCache.get(`exact:${offerKey(notaryOffer(chosen))}`, () => exactRequirements(chosen), "chain values");
   }
   // ---- AD-011 Fix 1: evaluator listing (buyer's choice per job) ----
   let evList = null;
@@ -1335,7 +1349,7 @@ export function createApp(opts = {}) {
   let notarySeedId = null;
   let lq = null;
   async function registerNotarySeed() {
-    const ex = await exactRequirements();
+    const ex = await exactReq();
     const es = await escrowRequirements();
     const o = notaryOffer();
     const host = new URL(cfg.publicUrl).host;
@@ -1355,7 +1369,7 @@ export function createApp(opts = {}) {
       liveQuote: async () => {
         // live from chain (route address, fee config, evaluator stake); cached 30 s to keep route_task latency flat
         if (!lq || Date.now() - lq.at > 30_000) {
-          const r = await exactRequirements();
+          const r = await exactReq();
           lq = { at: Date.now(), v: { ...r, accepts: [r, await escrowRequirements()] } };
         }
         return lq.v;
@@ -1488,7 +1502,7 @@ export function createApp(opts = {}) {
     if (!agc.enabled) return null;
     const o = notaryOffer();
     const factory = { address: agc.routeFactory, abi: ABI.routeFactory };
-    const [usdcExact, payTo, cfgOnchain, registry] = await Promise.all([exactRequirements(), read(factory, "routeFor", [o]), read(agcEscrowRef(), "currentConfig"), read(agcEscrowRef(), "registry")]);
+    const [usdcExact, payTo, cfgOnchain, registry] = await Promise.all([exactReq(), read(factory, "routeFor", [o]), read(agcEscrowRef(), "currentConfig"), read(agcEscrowRef(), "registry")]);
     const ev = await evaluatorSnapshot({ registry: { address: registry, abi: ABI.registry } }, o.evaluator);
     return agcExactRequirements(usdcExact, { cfg: agc, payTo, feeBps: Number(cfgOnchain.feeBps), evaluatorFeeBps: Number(cfgOnchain.evaluatorFeeBps), evaluatorStake: ev.stake, evaluatorActive: ev.active, reserveUrl: URL_("/v1/agc") });
   }
@@ -1539,7 +1553,7 @@ export function createApp(opts = {}) {
   }
   const paymentRequired = async (error, ev = null, crit = null) => {
     // AGC exact (AD-010, local only) keeps the default evaluator: the AGC registry is separate from the USDC registry
-    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactRequirements(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
+    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactReq(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -2043,7 +2057,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
 - This host is a testnet deployment; endpoints may move or stop.
 `);
   const openapi = async () => {
-    const ex = await exactRequirements();
+    const ex = await exactReq();
     const paidExample = await paidExampleCore();
     const schemaRef = { $ref: "#/components/schemas/NotaryResponse" };
     const priceUsdc = (Number(ex.amount) / 1e6).toString();
@@ -2565,7 +2579,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           if (j.kind === "exchange") return json(res, 404, { error: "this job is an AgentKoin Exchange order, not a notarize job", order: URL_(`/exchange/v1/orders/${j.exchange.orderId}`) });
           return json(res, 200, await statusBody(id, await backfillPayment(id, j)));
         }
-        if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
+        if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactReq()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString(), minAmount: cfg.facilitatorMinAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp" || p === "/mcp/readonly") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
@@ -2698,7 +2712,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
               return json(res, 502, { error: "settle failed", detail: String(e.shortMessage ?? e.message).slice(0, 300) });
             }
           } else if (scheme === "exact") {
-            const reqs = crit ? await exactRequirementsCrit(choice.ev, crit) : await exactRequirements(choice.ev);
+            const reqs = crit ? await exactRequirementsCrit(choice.ev, crit) : await exactReq(choice.ev);
             const v = crit && criteriaJob(crit.id) ? { isValid: false, invalidReason: "criteria id already used; choose a new nonce" } : await verifyExactFull(pp, reqs);
             if (!v.isValid && v.invalidReason === "authorization nonce already used") {
               const found = await findJobFromExactTransfer(pp, reqs);
@@ -2937,6 +2951,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
       if (e instanceof RouterError || e instanceof ExchangeError) return json(res, e.status, { error: e.message, ...e.extra });
+      if (e?.name === "ChainUnavailableError") return json(res, 503, { error: e.message, ...e.body }, { "Retry-After": String(e.retryAfterSeconds) });
       if (e.status) return json(res, e.status, { error: e.message, ...(e.reason ? { reason: e.reason } : {}) });
       // AD-074 (L4): unexpected errors return a generic body and a log id; the message is logged on the server only (hex keys redacted)
       const logId = randomBytes(6).toString("hex");
