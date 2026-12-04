@@ -1882,16 +1882,21 @@ export function createApp(opts = {}) {
     return `${TESTNET ? "testnet " : ""}agent marketplace; ${modes}; ${fee}`;
   };
   // AD-048: canonical facts block (no token, USDC only, status, per-mode fees, model, links), from live config
+  // JobEscrow contract caps from the deployment record (Base mainnet only); shared by /llms.txt and /exchange/llms.txt
+  const contractCaps = () => {
+    try {
+      const d = contracts().d;
+      return !TESTNET && d?.maxPerJob != null ? { maxPerJob: d.maxPerJob, maxTotalLocked: d.maxTotalLocked } : null;
+    } catch {
+      return null;
+    }
+  };
   const agentFacts = () => {
     let fees = null;
     try {
       fees = exchange?.fees?.() ?? null;
     } catch {}
-    let caps = null;
-    try {
-      const d = contracts().d;
-      caps = !TESTNET && d?.maxPerJob != null ? { maxPerJob: d.maxPerJob, maxTotalLocked: d.maxTotalLocked } : null;
-    } catch {}
+    const caps = contractCaps();
     return factsBlock({ testnet: TESTNET, base: URL_("").replace(/\/$/, ""), fees, caps, exchangeMaxJob: exchange?.limits?.maxJobAmount ?? null, notarizeUsdc: String(Number(cfg.price) / 1e6), agentId: erc8004AgentId(), judgeKitRef: JUDGE_KIT_REF });
   };
   const llms = () => netHide(`# AgentKoin (Base Sepolia testnet)
@@ -2162,7 +2167,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const exchangeHttp = makeExchangeHttp({
     exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
-    readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, isOperatorCheck: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), afterFunding, afterDeliverable: (id) => afterDeliverable(id),
+    readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, caps: contractCaps, isOperatorCheck: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), afterFunding, afterDeliverable: (id) => afterDeliverable(id),
   });
   const A2A_SKILLS = {
     ...Object.fromEntries(RTOOLS.map((t) => [t.name, (i) => t.handler(i ?? {})])),

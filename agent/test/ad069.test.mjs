@@ -138,6 +138,11 @@ test("AD-069: llms facts keep the JobEscrow contract caps (50 / 500) and the Exc
   const app = readFileSync(path.join(AGENT, "service/app.mjs"), "utf8"), disc = readFileSync(path.join(AGENT, "exchange/discovery.mjs"), "utf8");
   assert.match(app, /exchangeMaxJob: exchange\?\.limits\?\.maxJobAmount \?\? null/);
   assert.match(disc, /exchangeMaxJob: c\.exchange\.limits\?\.maxJobAmount \?\? null/);
+  // /exchange/llms.txt gets the contract caps too (ctx.caps from the same deployment record)
+  assert.match(app, /payView: exchangePayView, caps: contractCaps,/);
+  assert.match(readFileSync(path.join(AGENT, "exchange/http.mjs"), "utf8"), /caps: d\.caps\?\.\(\) \?\? null/);
+  // Exchange cap known but contract caps unreadable: the Exchange clause is still stated
+  assert.match(pypiLine({ exchangeMaxJob: 5_000_000n }), /\(50 USDC per job, 500 USDC total\); AgentKoin Exchange orders have a separate cap of 5 USDC per order\.$/);
 });
 
 // 3/4. 402 header budget: the AD-030 pricing breakdown is body-only in the PAYMENT-REQUIRED header copy.

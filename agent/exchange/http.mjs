@@ -29,7 +29,7 @@ export function makeExchangeHttp(d) {
     if (typeof b !== "object" || b === null || Array.isArray(b)) throw new ExchangeError(400, "body must be a JSON object");
     return b;
   };
-  const ctx = () => ({ exchange: ex, publicUrl: ex.publicUrl, version: d.version, tools: d.mcpTools(), contracts: ex.contracts(), fees: ex.fees(), probeRule: PROBE_OK, freeJudgingThrough: FREE_JUDGING_THROUGH, untrustedFields: UNTRUSTED_FIELDS, links: d.links });
+  const ctx = () => ({ exchange: ex, publicUrl: ex.publicUrl, version: d.version, tools: d.mcpTools(), contracts: ex.contracts(), fees: ex.fees(), probeRule: PROBE_OK, freeJudgingThrough: FREE_JUDGING_THROUGH, untrustedFields: UNTRUSTED_FIELDS, links: d.links, caps: d.caps?.() ?? null });
   const cors = { "access-control-allow-origin": "*", "access-control-expose-headers": `PAYMENT-REQUIRED, PAYMENT-RESPONSE, ${TESTNET ? "X-AgentCoin-Testnet" : "X-AgentCoin-Network"}` };
 
   async function hireOut(res, r) {
