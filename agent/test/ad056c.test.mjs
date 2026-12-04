@@ -13,12 +13,21 @@ const TESTNET_LINE = "Public beta on Base Sepolia testnet. Unaudited. No token."
 const MAINNET_LINE = "Live on Base mainnet. Capped, unaudited beta. No token.";
 const OLD = "0xB647158dE59588E1070d616BdB31459D610CE885";
 const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
+const OLD_FEES = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
+const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 const OMITTED = {
   "2026-11-30": ["- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
   "2026-12-01": [],
   "2026-12-02": ["- This report page is not yet published on agentcoinhq.com/reports."],
-  "2026-12-03": ["- Some site links to /trust return 404; a fix is queued."],
-  "2026-12-04": [],
+  "2026-12-03": [OLD_FEES, "- Some site links to /trust return 404; a fix is queued."],
+  "2026-12-04": [OLD_FEES],
+};
+const ADDED = {
+  "2026-11-30": [],
+  "2026-12-01": [],
+  "2026-12-02": [],
+  "2026-12-03": [NEW_FEES],
+  "2026-12-04": [NEW_FEES],
 };
 
 test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites it exactly on mainnet", () => {
@@ -32,7 +41,7 @@ test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites
   assert.doesNotMatch(MAINNET_LINE, /50 USDC|500 USDC/);
 });
 
-test("AD-056c: five reports use the checksummed JobEscrow address; only the prior omitted bullets differ from Research's source", () => {
+test("AD-056c: five reports use the checksummed JobEscrow address; only the prior omitted bullets and the approved fees rewording on Dec 3–4 differ from Research's source", () => {
   const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
   assert.deepEqual(loadReports().map((r) => r.date), dates.slice().reverse());
   for (const d of dates) {
@@ -45,7 +54,7 @@ test("AD-056c: five reports use the checksummed JobEscrow address; only the prio
       const a = readFileSync(srcPath, "utf8").split("\n");
       const b = md.split("\n");
       assert.deepEqual(a.filter((l) => !b.includes(l)), OMITTED[d], d);
-      assert.deepEqual(b.filter((l) => !a.includes(l)), [], d);
+      assert.deepEqual(b.filter((l) => !a.includes(l)), ADDED[d], d);
     }
     const h = reportHtml(d, { base: "https://agentcoinhq.com", version: "x" });
     assert.ok(h.includes(NEW));
