@@ -48,7 +48,7 @@ test("AD-063: signed/pinned inputs untouched: manifest dispute-rule pins still e
 const NEW_FEES_BODY = "Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free.";
 
 test("AD-063b: Dec 3 and Dec 4 reports use the approved fees wording in HTML, JSON and Markdown; no \"escrow is free\"", () => {
-  for (const date of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]) { // AD-069: Nov 30 - Dec 2 reworded too
+  for (const date of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]) { // AD-069: Nov 30 - Dec 2 reworded too; AD-070: Dec 5
     const md = reportMarkdown(date);
     const html = reportHtml(date, { base: "https://agentcoinhq.com", version: "x" });
     const json = JSON.parse(reportJson(date, "https://agentcoinhq.com"));

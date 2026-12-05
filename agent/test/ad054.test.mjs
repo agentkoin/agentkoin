@@ -16,8 +16,8 @@ const FORBIDDEN = /\bAgentCoin\b|\bAGK\b|\bAGC\b|formerly|escrow fee|\b(?:\d{1,3
 
 test("AD-054: reports bundled, newest first, files match their dates", () => {
   const rs = loadReports();
-  assert.deepEqual(rs.map((r) => r.date), ["2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01", "2026-11-30"]); // AD-063 added 2026-12-04
-  assert.deepEqual(readdirSync(DIR).sort(), ["2026-11-30.md", "2026-12-01.md", "2026-12-02.md", "2026-12-03.md", "2026-12-04.md"]);
+  assert.deepEqual(rs.map((r) => r.date), ["2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01", "2026-11-30"]); // AD-063 added 2026-12-04, AD-070 2026-12-05
+  assert.deepEqual(readdirSync(DIR).sort(), ["2026-11-30.md", "2026-12-01.md", "2026-12-02.md", "2026-12-03.md", "2026-12-04.md", "2026-12-05.md"]);
   for (const r of rs) assert.match(r.title, /^AgentKoin daily trust report: \w+day, /);
 });
 
@@ -39,10 +39,10 @@ test("AD-054: JSON feed: index lists every report with absolute URLs; per-day JS
   const idx = JSON.parse(reportsIndexJson(BASE));
   assert.equal(idx.v, "agentkoin-reports/v1");
   assert.equal(idx.chainId, 8453);
-  assert.equal(idx.count, 5);
-  assert.equal(idx.latest, "2026-12-04");
-  assert.equal(idx.reports[0].url, `${BASE}/reports/2026-12-04`);
-  assert.equal(idx.reports[0].json, `${BASE}/reports/2026-12-04.json`);
+  assert.equal(idx.count, 6);
+  assert.equal(idx.latest, "2026-12-05");
+  assert.equal(idx.reports[0].url, `${BASE}/reports/2026-12-05`);
+  assert.equal(idx.reports[0].json, `${BASE}/reports/2026-12-05.json`);
   const d = JSON.parse(reportJson("2026-11-30", BASE));
   assert.equal(d.v, "agentkoin-report/v1");
   assert.equal(d.markdownText, readFileSync(path.join(DIR, "2026-11-30.md"), "utf8"));
@@ -52,7 +52,7 @@ test("AD-054: JSON feed: index lists every report with absolute URLs; per-day JS
 test("AD-054: no forbidden wording, droplet IPs, or X drafts in any output (HTML, Markdown, JSON)", () => {
   const outs = [reportsIndexJson(BASE), reportsIndexMarkdown(BASE), reportsIndexHtml({ base: BASE, version: "x" })];
   for (const r of loadReports()) outs.push(reportJson(r.date, BASE), reportMarkdown(r.date), reportHtml(r.date, { base: BASE, version: "x" }));
-  for (const t of outs) assert.doesNotMatch(t, FORBIDDEN);
+  for (const t of outs) assert.doesNotMatch(t.replaceAll("stos-technologies/agentcoin", "stos-technologies/<repo>"), FORBIDDEN); // AD-070: the lowercase GitHub repo slug is an identifier (also served in /llms.txt), not the former name
   for (const f of readdirSync(DIR)) assert.doesNotMatch(f, /-x\.md$/);
   assert.doesNotMatch(readFileSync(path.join(DIR, "2026-11-30.md"), "utf8"), /former name and ticker/);
 });
@@ -67,7 +67,8 @@ test("AD-054: HTML escapes content, shows the footer badge, is static (no script
   assert.ok(reportHtml("2026-12-01", { base: BASE, version: "x" }).includes("<td>MCP sessions</td><td>8,947 (+1,287 in 24 hours)</td>"));
   assert.equal(isReportDate("2026-12-02"), true);
   assert.equal(isReportDate("2026-12-04"), true);
-  assert.equal(isReportDate("2026-12-05"), false);
+  assert.equal(isReportDate("2026-12-05"), true); // AD-070
+  assert.equal(isReportDate("2026-12-06"), false);
   assert.equal(isReportDate("../../etc/passwd"), false);
 });
 
@@ -111,7 +112,7 @@ test("AD-054: mainnet app serves /reports (HTML, JSON, Markdown), 404s unknown d
   for (const k of ["idx", "idxslash", "day"]) { assert.equal(o[k].s, 200, k); assert.match(o[k].ct, /text\/html/); }
   assert.ok(o.idx.t.includes("/reports/2026-12-02") && o.idx.t.includes("/reports/index.json"));
   assert.equal(o.idxjson.s, 200); assert.match(o.idxjson.ct, /application\/json/);
-  assert.equal(JSON.parse(o.idxjson.t).count, 5);
+  assert.equal(JSON.parse(o.idxjson.t).count, 6);
   assert.equal(JSON.parse(o.dayjson.t).date, "2026-12-02");
   assert.equal(o.daymd.s, 200); assert.match(o.daymd.ct, /text\/markdown/);
   assert.equal(o.daymd.t, readFileSync(path.join(DIR, "2026-12-01.md"), "utf8"));
