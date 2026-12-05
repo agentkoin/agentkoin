@@ -200,4 +200,5 @@ AGENTCOIN_NETWORK=base-sepolia node scripts/verify-artifacts.mjs
   Every response is labelled `testnet: true, realValue: false`.
 - Protocol fee and evaluator fee are 0 (escrow config v2).
 - ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry.
+- Hosted at https://testnet.agentcoinhq.com (Base Sepolia testnet); `docs/DEPLOY-TESTNET.md`. The Base mainnet service is at https://agentcoinhq.com.
 - `agent/doorknock/` is the outreach crawler and dry-run knocker. Nothing is sent (`KILL` file).
