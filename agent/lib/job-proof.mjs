@@ -159,11 +159,20 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   ev.escrowCodeHash = ev.escrowHasCode ? keccakBytes(code) : null;
   if (!ev.escrowHasCode) return ev;
   let j;
-  try {
-    j = await client.readContract({ address: escrow, abi: ESCROW_ABI, functionName: "getJob", args: [id], blockNumber: head.number });
-  } catch (e) {
-    note("getJob: " + (e.shortMessage ?? e.message));
-    return ev;
+  // a load-balanced RPC can answer getBlock from a backend that is ahead of the one answering eth_call ("resource not found"
+  // for the head block, more often with 200 ms blocks): retry, then read at latest. Still failing -> ev.readError (exists stays
+  // undefined, which callers must not report as "job does not exist").
+  for (let attempt = 0; ; attempt++) {
+    try {
+      j = await client.readContract({ address: escrow, abi: ESCROW_ABI, functionName: "getJob", args: [id], ...(attempt < 2 ? { blockNumber: head.number } : {}) });
+      if (attempt) note(`getJob at block ${head.number} needed ${attempt + 1} attempts${attempt >= 2 ? " (read at latest)" : ""}`);
+      break;
+    } catch (e) {
+      if (attempt < 2) { await new Promise((r) => setTimeout(r, 400 * (attempt + 1))); continue; }
+      note("getJob: " + (e.shortMessage ?? e.message));
+      ev.readError = true;
+      return ev;
+    }
   }
   ev.job = {
     state: STATES[j.state], outcome: OUTCOMES[j.outcome], client: j.client, provider: j.provider, evaluator: j.evaluator, amount: String(j.amount), instant: j.instant,
@@ -304,10 +313,18 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   try {
     const registry = await client.readContract({ address: escrow, abi: ESCROW_ABI, functionName: "registry" });
     const bn = verdict ? BigInt(verdict.tx.blockNumber) : head.number;
-    const [stake, min] = await Promise.all([
-      client.readContract({ address: registry, abi: REGISTRY_STAKE_ABI, functionName: "evaluatorInfo", args: [ev.job.evaluator], blockNumber: bn }),
-      client.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "minStake", blockNumber: bn }),
+    const reads = (at) => Promise.all([
+      client.readContract({ address: registry, abi: REGISTRY_STAKE_ABI, functionName: "evaluatorInfo", args: [ev.job.evaluator], ...(at != null ? { blockNumber: at } : {}) }),
+      client.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "minStake", ...(at != null ? { blockNumber: at } : {}) }),
     ]);
+    let stake, min;
+    try {
+      [stake, min] = await reads(bn);
+    } catch (e) {
+      // same backend skew as getJob above: retry once at the same block, then (head reads only) at latest
+      await new Promise((r) => setTimeout(r, 400));
+      [stake, min] = await reads(bn).catch((e2) => (bn === head.number ? reads(null) : Promise.reject(e2)));
+    }
     ev.evaluator = { address: getAddress(ev.job.evaluator), registry, stake: String(stake[0]), minStake: String(min), atBlock: String(bn) };
   } catch (e) {
     ev.evaluator = { address: getAddress(ev.job.evaluator), error: String(e.shortMessage ?? e.message).slice(0, 160) };

@@ -136,6 +136,42 @@ test("collect logs:true with a refusing RPC: the refusal is noted, history marke
   assert.equal(ev.historyUnavailable, true);
 });
 
+test("collect: head-block skew on a load-balanced RPC (resource not found) is retried, then read at latest", async () => {
+  const client = mockClient();
+  const base = client.readContract;
+  let pinned = 0;
+  client.readContract = async (a) => {
+    if (a.functionName === "getJob" && a.blockNumber != null) { pinned++; throw new Error("Requested resource not found."); }
+    return base(a);
+  };
+  const ev = await collect({ client, escrow: ESCROW, jobId: 2, sourcify: false, logs: false, fetchBytes: async () => null });
+  assert.equal(pinned, 2);
+  assert.equal(ev.exists, true);
+  assert.equal(ev.readError, undefined);
+  assert.ok(ev.errors.some((e) => /needed 3 attempts \(read at latest\)/.test(e)), JSON.stringify(ev.errors));
+});
+
+test("collect: getJob failing on every attempt sets readError and leaves exists undefined (never 'no such job')", async () => {
+  const client = mockClient();
+  const base = client.readContract;
+  client.readContract = async (a) => { if (a.functionName === "getJob") throw new Error("Requested resource not found."); return base(a); };
+  const ev = await collect({ client, escrow: ESCROW, jobId: 2, sourcify: false, logs: false, fetchBytes: async () => null });
+  assert.equal(ev.readError, true);
+  assert.equal(ev.exists, undefined);
+  assert.ok(ev.errors.some((e) => /getJob: Requested resource not found/.test(e)));
+});
+
+test("verify-job + proof route: a failed chain read is PROOF_READ_FAILED (reject/refund; 503), only exists===false is 'job does not exist'", () => {
+  const app = readFileSync(new URL("../service/app.mjs", import.meta.url), "utf8");
+  const vj = app.slice(app.indexOf("let ev;\n              try {"), app.indexOf("const results = evaluateChecks(ev);"));
+  const iRead = vj.indexOf("if (ev.readError || ev.exists === undefined || ev.evaluator?.error) return { unavailable: true, reason_code: \"PROOF_READ_FAILED\"");
+  const iNo = vj.indexOf("if (ev.exists === false) return { ok: false");
+  assert.ok(iRead > 0 && iNo > iRead, "read failure handled before the definitive 'job-exists' answer");
+  assert.doesNotMatch(vj, /if \(!ev\.exists\) return/);
+  assert.match(app, /if \(ev\.readError\) return \{ readError: true/);
+  assert.match(app, /if \(proof\.readError\) return json\(res, 503, \{[^}]*reason_code: "PROOF_READ_FAILED", retryable: true/);
+});
+
 test("job-proof: service and judge-kit copies stay identical", () => {
   assert.equal(readFileSync(new URL("../lib/job-proof.mjs", import.meta.url), "utf8"), readFileSync(new URL("../../judge-kit/src/verify/job-proof.mjs", import.meta.url), "utf8"));
 });

@@ -827,7 +827,11 @@ export function createApp(opts = {}) {
               } catch (e) {
                 return { unavailable: true, reason_code: "PROOF_READ_FAILED", detail: String(e?.shortMessage ?? e?.message ?? e).slice(0, 120) };
               }
-              if (!ev.exists) return { ok: false, passed: 0, failed: 1, skipped: 0, results: [{ id: "job-exists", status: "fail" }] };
+              // only a definitive answer is delivered: no code at the escrow address / getJob says no such job. A failed chain read
+              // (exists undefined, readError, evaluator stake unread) is PROOF_READ_FAILED -> reject + refund, never a paid "fail".
+              if (!ev.escrowHasCode) return { ok: false, passed: 0, failed: 1, skipped: 0, results: [{ id: "job-onchain", status: "fail" }] };
+              if (ev.readError || ev.exists === undefined || ev.evaluator?.error) return { unavailable: true, reason_code: "PROOF_READ_FAILED", detail: String(ev.errors?.slice(-1)[0] ?? ev.evaluator?.error ?? "chain read failed").slice(0, 120) };
+              if (ev.exists === false) return { ok: false, passed: 0, failed: 1, skipped: 0, results: [{ id: "job-exists", status: "fail" }] };
               if (ev.historyUnavailable) return { unavailable: true, reason_code: "PROOF_HISTORY_UNAVAILABLE", detail: `escrow events not locatable without log reads: ${ev.historyMissing.join(",")}`, missing: ev.historyMissing };
               const results = evaluateChecks(ev);
               const failed = results.filter((r) => r.status === "fail").length;
@@ -1378,6 +1382,7 @@ export function createApp(opts = {}) {
       return fetchBytesDefault(url);
     };
     const ev = await collectProof({ client: publicClient, escrow, jobId, hints, window: NET.maxLogRange || 50000, maxCalls: 40, fetchBytes, logs: LOG_READS });
+    if (ev.readError) return { readError: true, detail: String(ev.errors?.slice(-1)[0] ?? "").slice(0, 120) }; // AD-077: not a 404
     if (!ev.exists) return null;
     const stos = new Set(internalAddrs().map((a) => a.toLowerCase()));
     const evaluatorAddr = getAddress(ev.job.evaluator);
@@ -2609,6 +2614,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             if (!PROOF_ESCROWS[escrowAddr.toLowerCase()] && escrowAddr !== contracts().escrow.address) return json(res, 404, { error: "escrow is not a known AgentKoin JobEscrow deployment", known: Object.keys(PROOF_ESCROWS).map(getAddress) });
             const proof = await buildJobProof(escrowAddr, (em ?? pm)[em ? 2 : 1]);
             if (!proof) return json(res, 404, { error: "job does not exist on this escrow" });
+            if (proof.readError) return json(res, 503, { error: "chain read failed while building the proof; retry", reason_code: "PROOF_READ_FAILED", retryable: true });
             // AD-069: byte-exact (rawJson). json() re-labels and, on Base mainnet, drops `testnet: false`, which changed the signed bytes.
             return rawJson(res, 200, proof, { "cache-control": ["Settled", "Expired", "Cancelled"].includes(proof.job.state) ? "public, max-age=3600" : "no-store" });
           }
