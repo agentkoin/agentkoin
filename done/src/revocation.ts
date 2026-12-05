@@ -102,10 +102,11 @@ export interface RevocationList extends RevocationListBody { signature: Eip191Si
  * Builds and signs a revocation list from principal-signed revocations. Every input must verify; unsigned entries are
  * refused so the issuer can only relay revocations, never invent them.
  */
-export async function buildRevocationList(revs: Revocation[], signer: Signer, opts: { chainId: number; issuedAt: number; maxAgeSeconds?: number }): Promise<RevocationList> {
+export async function buildRevocationList(revs: Revocation[], signer: Signer, opts: { chainId: number; issuedAt: number; maxAgeSeconds?: number; verifier?: TypedDataVerifier }): Promise<RevocationList> {
   const items: RevocationEntry[] = [];
   for (const r of revs) {
-    const v = await verifyRevocation(r);
+    // M2a: an injected verifier (server: viem publicClient.verifyTypedData) lets erc1271/6492 wallet revocations be relayed too
+    const v = await verifyRevocation(r, { verifier: opts.verifier });
     if (!v.valid) throw new Error(`revocation does not verify: ${v.reasons.join("; ")}`);
     if (r.chainId !== opts.chainId) throw new Error("revocation is for another chain");
     items.push({ scope: r.scope, principal: getAddress(r.principal), mandateId: r.mandateId, revokedAt: r.revokedAt, chainId: r.chainId });

@@ -6,6 +6,7 @@
   "description": "AgentKoin Done: done-checklist/v1 schema, a keyless local deterministic checker, EIP-191 signed proofs with offline verify, and EIP-712 permission objects (mandate, sign-off, revocation) with check_mandate and agent-drafted setup. Local only; nothing is uploaded. Not published.",
   "license": "MIT",
   "main": "src/index.ts",
+  "bin": { "agentkoin-done": "bin/done.ts" },
   "engines": { "node": ">=22.18" },
   "scripts": {
     "build": "tsc -p tsconfig.json",

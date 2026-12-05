@@ -53,6 +53,7 @@ import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Beta } from "../exchange/beta.mjs";
 import { OrderIntents } from "../exchange/orderintent.mjs";
 import { makeExchangeHttp } from "../exchange/http.mjs";
+import { createDone, doneConfig } from "../done/index.mjs";
 import { seedListings, runSeed, deliverableBytesOf } from "../exchange/seeds.mjs";
 import { buildService } from "../router/parse.mjs";
 import { OUTCOMES, NET } from "../lib/config.mjs";
@@ -2255,7 +2256,17 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     },
     router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation,
     callerIp: () => mcpCaller.getStore()?.ip ?? null };
-  const RTOOLS = routerTools(toolCtx);
+  // AD-068 M2a: AgentKoin Done (permission slips + sign-offs), OFF unless AGENTCOIN_DONE_ENABLED=1. Off = no route, no tool,
+  // no table, and done/src (TypeScript, Node >= 22.18) is never imported.
+  const doneCfg = { ...doneConfig(env), ...(opts.done ?? {}) };
+  const done = doneCfg.enabled
+    ? createDone({
+        db: router.db, chainId: CHAIN_ID, publicUrl: cfg.publicUrl, publicClient: opts.donePublicClient ?? publicClient, issuerKeyFile: doneCfg.issuerKeyFile, now: opts.doneNow,
+        json, rawJson, readBody: readBodyBuf, isOperator: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), callerIp: () => mcpCaller.getStore()?.ip ?? null,
+        log: (o) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o })),
+      })
+    : null;
+  const RTOOLS = [...routerTools(toolCtx), ...(done?.tools ?? [])];
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const exchangeHttp = makeExchangeHttp({
     exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
@@ -2451,6 +2462,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
     }
     try {
+      if (done && p.startsWith("/done/") && (await done.http(req, res, { p, ip }))) return;
       if (/^\/exchange(\/|$)|^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p)) {
         await registerExchangeSeeds();
         if (await exchangeHttp(req, res, { u, p, ip, ref })) return;
@@ -2977,6 +2989,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     links,
     router,
     tools: RTOOLS,
+    done,
     registerNotarySeed,
     probeSeeds,
     exchange,
@@ -3002,7 +3015,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       // AD-049: first retention run shortly after boot, then daily; rate-limit IP maps pruned hourly
       const safeRun = () => { try { runRetentionNow(); } catch (e) { console.log(JSON.stringify({ t: new Date().toISOString(), evt: "retention-error", error: String(e.message).slice(0, 200) })); } };
       const first = Number(env.AGENTCOIN_RETENTION_FIRST_RUN_MS ?? 120_000);
-      retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(optOutHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); }, RETENTION.rateLimitWindowMs)];
+      retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(optOutHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); pruneHitMap(done?.hits, n); if (done) done.service().then((s) => s.prune()).catch(() => {}); }, RETENTION.rateLimitWindowMs)];
       for (const t of retentionTimers) t.unref?.();
     },
     ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script
