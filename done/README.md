@@ -59,6 +59,39 @@ const v = await verifyProof(proof, { expectedSigner, checklist }); // { valid, p
 - Opt-in: `createPublishEnvelope(proof, { privateKey }, { visibility: "unlisted" | "public" })` returns `{v, proofId, visibility, publishedAt, proof, signature}`, signed by the proof signer (consent to share). It is built locally and not sent.
 - `verifyPublishEnvelope(envelope)` checks the inner proof, recomputes proofId, and requires the envelope signer to equal the proof signer.
 
+## Permissions (M1, local only): mandate, sign-off, revocation, presentation
+
+Objects (JSON Schema 2020-12 in `schemas/`, examples in `examples/`, signed with throwaway test keys):
+
+| object | signed by | id |
+|---|---|---|
+| `agentkoin-done-mandate/v1` | principal (EIP-712 `DoneMandate`) | `mandateId` = EIP-712 digest |
+| `agentkoin-done-signoff/v1` | principal (EIP-712 `DoneSignoff`) | `signoffId` = EIP-712 digest |
+| `agentkoin-done-revocation/v1` | principal (EIP-712 `DoneRevocation`) | EIP-712 digest |
+| `agentkoin-done-revocation-list/v1` | list issuer (EIP-191, RFC 8785) | none; issuer key not chosen |
+| `agentkoin-done-presentation/v1` | agent (EIP-191, RFC 8785) | none; nonce for replay |
+| `agentkoin-done-draft/v1` | not signed | `draftHash` = sha256 RFC 8785 |
+| `agentkoin-done-check/v1` | not signed (check_mandate result) | none |
+
+- EIP-712 domain: `{ name: "AgentKoin Done", version: "1", chainId }`, no verifyingContract (same pattern as the Exchange `Listing` domain). Chains: 8453, 84532, 31337.
+- The mandate points to a done-checklist/v1 by `checklistHash` (null = permission only). The sign-off binds `mandateId`, `checklistHash` and the done-proof/v1 `proofId`.
+- Amounts: USDC base units (6 decimals) as decimal strings. Times: unix seconds.
+- Signer types (`signature.scheme`): `eip712` (EOA, verified offline, high-s rejected); `erc1271` (smart-contract wallet, verified only through an injected verifier such as viem `publicClient.verifyTypedData`, which also covers ERC-6492); `webauthn-es256` and `passkeyId` are reserved and refused in M1.
+- Rails (`rails`): `agentkoin` and `base-spend-permission` have adapters; `ap2`, `stripe`, `card-network` are reserved slots returning `not-implemented`.
+- Hard limits (`DEFAULT_LIMITS`): maxPerOrder <= 5 USDC, maxTotal <= 25 USDC, validity <= 30 d, maxOpenOrders 1..10, sign-off window 600 s..7 d and <= validity.
+
+```ts
+import { buildDraft, finalizeDraft, signMandate, checkMandate, exportBaseSpendPermission } from "@agentkoin/done";
+const draft = buildDraft({ task, agent: { address }, chainId: 84532, now, checklist, context: { wallet } });
+// principal reviews draft.sentence, draft.body, draft.fieldSources, draft.warnings, draft.questions
+const mandate = await signMandate(finalizeDraft(draft, { principal }), { account: principalAccount });
+const r = await checkMandate(mandate, { type: "open-order", amount: "1000000", payee }, { spent, open, revocations, knownPayees }, { now });
+// r.decision: "allowed" | "needs-human" | "denied"; r.reasons: machine codes; r.nextStep: "proceed" | "ask-user" | "stop"
+const sp = exportBaseSpendPermission(mandate); // unsigned SpendPermission typed data; nothing is sent
+```
+
+check_mandate order (first denial wins): `invalid` / `wrong-chain`, `not-yet-valid`, `expired`, `revoked`, `presentation:*`, `unresolved:action-type`, `wrong-agent`, `rail-not-allowed`, `no-checklist` / `checklist-mismatch`, `unresolved:amount`, `over-per-order`, `over-total`, `too-many-open`, `payee-not-allowed`, `skill-not-allowed`. Then all needs-human reasons: `new-payee`, `anything-not-listed:payee|skill`, `payment-over-half-total`, `publish`, `human-signoff-required`, `any-release`.
+
 ## Tests
 
 ```

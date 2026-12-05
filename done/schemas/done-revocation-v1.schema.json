@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentcoinhq.com/schemas/done-revocation-v1.schema.json",
+  "title": "agentkoin-done-revocation/v1",
+  "description": "Principal-signed revocation. scope one: the mandate with mandateId. scope all: every mandate of the principal with notBefore <= revokedAt. EIP-712 primary type DoneRevocation.",
+  "type": "object",
+  "required": [
+    "v",
+    "chainId",
+    "principal",
+    "scope",
+    "mandateId",
+    "revokedAt",
+    "nonce"
+  ],
+  "properties": {
+    "v": {
+      "const": "agentkoin-done-revocation/v1"
+    },
+    "chainId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "scope": {
+      "enum": [
+        "one",
+        "all"
+      ]
+    },
+    "mandateId": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revokedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "signer",
+        "digest",
+        "value"
+      ],
+      "properties": {
+        "scheme": {
+          "enum": [
+            "eip712",
+            "erc1271",
+            "webauthn-es256"
+          ]
+        },
+        "signer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]+$",
+          "maxLength": 20000
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "authenticatorData": {
+          "type": "string"
+        },
+        "clientDataJSON": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

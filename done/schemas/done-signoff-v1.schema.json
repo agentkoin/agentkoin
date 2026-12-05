@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentcoinhq.com/schemas/done-signoff-v1.schema.json",
+  "title": "agentkoin-done-signoff/v1",
+  "description": "Principal-signed decision on finished work under a mandate, bound to the checklist hash and the done-proof/v1 proofId. signoffId = EIP-712 digest (primary type DoneSignoff).",
+  "type": "object",
+  "required": [
+    "v",
+    "chainId",
+    "principal",
+    "mandateId",
+    "checklistHash",
+    "proofId",
+    "orderId",
+    "jobId",
+    "escrow",
+    "decision",
+    "payoutBps",
+    "note",
+    "requestedAt",
+    "decidedAt",
+    "nonce"
+  ],
+  "properties": {
+    "v": {
+      "const": "agentkoin-done-signoff/v1"
+    },
+    "chainId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "mandateId": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "checklistHash": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "proofId": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "orderId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "jobId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(0|[1-9][0-9]{0,77})$"
+    },
+    "escrow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision": {
+      "enum": [
+        "approve",
+        "reject",
+        "partial"
+      ]
+    },
+    "payoutBps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "requestedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "decidedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "signer",
+        "digest",
+        "value"
+      ],
+      "properties": {
+        "scheme": {
+          "enum": [
+            "eip712",
+            "erc1271",
+            "webauthn-es256"
+          ]
+        },
+        "signer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]+$",
+          "maxLength": 20000
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "authenticatorData": {
+          "type": "string"
+        },
+        "clientDataJSON": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

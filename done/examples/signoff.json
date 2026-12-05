@@ -1,0 +1,23 @@
+{
+  "v": "agentkoin-done-signoff/v1",
+  "chainId": 84532,
+  "principal": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+  "mandateId": "0x695749eaf421c7c4e0ca8fd41b4f32c7739b38c11bc596dc76bab8a567a1dc62",
+  "checklistHash": "0x5c625365fbb40be5cc81540c642dc21aff1b6e055b5e6c3a3e745b801f4734fd",
+  "proofId": "0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+  "orderId": "ord_example",
+  "jobId": null,
+  "escrow": null,
+  "decision": "approve",
+  "payoutBps": null,
+  "note": "",
+  "requestedAt": 1780003600,
+  "decidedAt": 1780004000,
+  "nonce": "0x0505050505050505050505050505050505050505050505050505050505050505",
+  "signature": {
+    "scheme": "eip712",
+    "signer": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+    "digest": "0x198082ba6b5174541b268849c35ba57d8109747ae0cfdb7e53301109c886983e",
+    "value": "0xcb27a827e0d54c340be6ffcbedbc821090a6dd2dd74099fab93b7ce702263ce61b451a21d7c313640d39432155d09ae0426d074c996d7a6609a52acc333fb4e11c"
+  }
+}

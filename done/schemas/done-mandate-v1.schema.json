@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentcoinhq.com/schemas/done-mandate-v1.schema.json",
+  "title": "agentkoin-done-mandate/v1",
+  "description": "Principal-signed permission slip for one agent: USDC limits, always-ask list, rails, and a done-checklist/v1 hash. mandateId = EIP-712 digest (domain AgentKoin Done v1, primary type DoneMandate).",
+  "type": "object",
+  "required": [
+    "v",
+    "chainId",
+    "principal",
+    "passkeyId",
+    "agent",
+    "agentErc8004Id",
+    "intent",
+    "checklistHash",
+    "asset",
+    "maxPerOrder",
+    "maxTotal",
+    "maxOpenOrders",
+    "allowedPayees",
+    "allowedSkills",
+    "alwaysAsk",
+    "rails",
+    "humanSignoff",
+    "signoffWindowSeconds",
+    "onNoResponse",
+    "notBefore",
+    "expiresAt",
+    "nonce"
+  ],
+  "properties": {
+    "v": {
+      "const": "agentkoin-done-mandate/v1"
+    },
+    "chainId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "passkeyId": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Reserved signer-type slot for a raw passkey principal; must be null in M1."
+    },
+    "agent": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "agentErc8004Id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 100
+    },
+    "intent": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "checklistHash": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asset": {
+      "const": "USDC"
+    },
+    "maxPerOrder": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,77})$",
+      "description": "USDC base units (6 decimals)"
+    },
+    "maxTotal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,77})$",
+      "description": "USDC base units (6 decimals)"
+    },
+    "maxOpenOrders": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "allowedPayees": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^0x[0-9a-fA-F]{40}$"
+      },
+      "maxItems": 50
+    },
+    "allowedSkills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "maxItems": 50
+    },
+    "alwaysAsk": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "new-payee",
+          "payment-over-half-total",
+          "publish",
+          "any-release",
+          "anything-not-listed"
+        ]
+      },
+      "maxItems": 5
+    },
+    "rails": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "agentkoin",
+          "base-spend-permission",
+          "ap2",
+          "stripe",
+          "card-network"
+        ]
+      },
+      "maxItems": 5
+    },
+    "humanSignoff": {
+      "type": "boolean"
+    },
+    "signoffWindowSeconds": {
+      "type": "integer",
+      "minimum": 600,
+      "maximum": 604800
+    },
+    "onNoResponse": {
+      "const": "reject"
+    },
+    "notBefore": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "signer",
+        "digest",
+        "value"
+      ],
+      "properties": {
+        "scheme": {
+          "enum": [
+            "eip712",
+            "erc1271",
+            "webauthn-es256"
+          ]
+        },
+        "signer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]+$",
+          "maxLength": 20000
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "authenticatorData": {
+          "type": "string"
+        },
+        "clientDataJSON": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

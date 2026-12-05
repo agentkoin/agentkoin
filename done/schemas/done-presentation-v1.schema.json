@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentcoinhq.com/schemas/done-presentation-v1.schema.json",
+  "title": "agentkoin-done-presentation/v1",
+  "description": "Agent-signed statement that this agent takes this action under this mandate. agentSig = EIP-191 over keccak256(RFC 8785({v, mandateId, action, nonce, issuedAt})).",
+  "type": "object",
+  "required": [
+    "v",
+    "mandateId",
+    "action",
+    "nonce",
+    "issuedAt",
+    "agentSig"
+  ],
+  "properties": {
+    "v": {
+      "const": "agentkoin-done-presentation/v1"
+    },
+    "mandateId": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "rail": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,77})$"
+        },
+        "payee": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "listingId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "skill": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "checklistHash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "agent": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$"
+    },
+    "issuedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 281474976710655
+    },
+    "agentSig": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "canonicalization",
+        "digest",
+        "signer",
+        "signedDigest",
+        "value"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "eip191"
+        },
+        "canonicalization": {
+          "const": "RFC8785"
+        },
+        "digest": {
+          "const": "keccak256"
+        },
+        "signer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "signedDigest": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{130}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

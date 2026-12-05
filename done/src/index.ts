@@ -15,3 +15,14 @@ export {
   type VerifyResult,
   type PublishOptions,
 } from "./proof.ts";
+// Done permissions (M1): mandate, sign-off, revocation, presentation, check_mandate, agent-drafted setup, rail adapters.
+export * from "./eip712.ts";
+export * from "./mandate.ts";
+export * from "./signoff.ts";
+export * from "./revocation.ts";
+export * from "./presentation.ts";
+export * from "./check.ts";
+export * from "./draft.ts";
+export * from "./sentence.ts";
+export * from "./adapters.ts";
+export { PERMISSION_SCHEMAS } from "./permschema.ts";
