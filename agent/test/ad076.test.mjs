@@ -15,7 +15,7 @@ import { Exchange, ExchangeError } from "../exchange/exchange.mjs";
 import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Router, RouterError, NETWORK_ID } from "../router/router.mjs";
 import { buildService, x402Skills } from "../router/parse.mjs";
-import { ExposureAlert, makeExposureWatcher, WATCH_ABI, RULES } from "../service/exposure-alert.mjs";
+import { ExposureAlert, makeExposureWatcher, RULES } from "../service/exposure-alert.mjs";
 import { planJobs } from "../doorknock/v2/jobs.mjs";
 import { ABI } from "../lib/config.mjs";
 import { jcs } from "../lib/canonical.mjs";
@@ -204,13 +204,14 @@ test("AD-076 facilitator verify/settle: an offer with deadlineSeconds 30 d + 1 s
 
 test("AD-076 /v1/stats: deadlineTooFarRefusals + exposureWatch counts only (no addresses, no job ids)", async () => {
   const d = tmp();
-  const alert = new ExposureAlert({ file: path.join(d, "a.jsonl"), stateFile: null, isKnown: () => false, getJob: async () => ({ deadline: 2_000_000_000n, evaluator: acct().address }), exposureCap: async () => 50_000_000n });
+  const alert = new ExposureAlert({ file: path.join(d, "a.jsonl"), stateFile: null, isKnown: () => false });
   const client = acct().address;
-  await alert.onJobFunded({ jobId: 7n, client, amount: 50_000_000n, blockTimestamp: 1_800_000_000, txHash: "0x" + "aa".repeat(32), logIndex: 1 });
+  alert.onJob({ jobId: 7n, job: { client, evaluator: acct().address, state: 2, deadline: 2_000_000_000n, amount: 50_000_000n }, nowS: 1_800_000_000 });
   await withApp({ exposureAlertInstance: alert, exposureWatch: false }, async ({ base }) => {
     const s = await (await fetch(base + "/v1/stats")).json();
     assert.equal(typeof s.deadlineTooFarRefusals, "number");
     assert.equal(s.exposureWatch.enabled, false);
+    assert.equal(s.exposureWatch.mode, "poll");
     assert.equal(s.exposureWatch.alerts, 1);
     assert.equal(s.exposureWatch.farDeadlineUnknownClient, 1);
     const txt = JSON.stringify(s.exposureWatch);
@@ -219,33 +220,27 @@ test("AD-076 /v1/stats: deadlineTooFarRefusals + exposureWatch counts only (no a
   });
 });
 
-// ---------------------------------------------------------------- exposure alert (simulated events) ----------------------------------------------------------------
+// ---------------------------------------------------------------- exposure alert (simulated reads, no logs) ----------------------------------------------------------------
 function mkAlert(o = {}) {
   const d = tmp();
-  const jobs = new Map();
-  const caps = new Map();
   const known = new Set((o.known ?? []).map((a) => a.toLowerCase()));
-  const alert = new ExposureAlert({
-    file: path.join(d, "exposure-alerts.jsonl"), stateFile: path.join(d, "exposure-watch.json"),
-    isKnown: (a) => known.has(a), getJob: async (id) => jobs.get(String(id)), exposureCap: async (ev) => caps.get(ev.toLowerCase()) ?? 0n, now: () => Date.parse("2026-12-05T20:00:00Z"),
-  });
-  return { alert, jobs, caps, d };
+  const alert = new ExposureAlert({ file: path.join(d, "exposure-alerts.jsonl"), stateFile: path.join(d, "exposure-watch.json"), isKnown: (a) => known.has(a), now: () => Date.parse("2026-12-05T20:00:00Z") });
+  return { alert, d };
 }
-const H = (n) => "0x" + n.toString(16).padStart(64, "0");
+const job = (client, evaluator, deadline, state = 2, amount = 50_000_000n) => ({ client, evaluator, state, deadline: BigInt(deadline), amount });
 
-test("AD-076 alert R1: unknown client with deadline > 7 d after funding is flagged; exactly 7 d, known clients and repeats are not", async () => {
+test("AD-076 alert R1: funded job of an unknown client with deadline > 7 d after first seen funded is flagged; exactly 7 d, known clients, unfunded/terminal jobs and repeats are not", () => {
   const ours = acct().address, stranger = acct().address, ev = acct().address;
-  const { alert, jobs, d } = mkAlert({ known: [ours] });
+  const { alert, d } = mkAlert({ known: [ours] });
   const T = 1_800_000_000;
-  jobs.set("1", { deadline: BigInt(T + 7 * 86400), evaluator: ev });
-  jobs.set("2", { deadline: BigInt(T + 7 * 86400 + 1), evaluator: ev });
-  jobs.set("3", { deadline: BigInt(T + 365 * 86400), evaluator: ev });
-  assert.equal(await alert.onJobFunded({ jobId: 1n, client: stranger, amount: 1n, blockTimestamp: T, txHash: H(1), logIndex: 0 }), null, "exactly 7 d: no alert");
-  const a2 = await alert.onJobFunded({ jobId: 2n, client: stranger, amount: 50_000_000n, blockTimestamp: T, txHash: H(2), logIndex: 0 });
+  assert.equal(alert.onJob({ jobId: 1n, job: job(stranger, ev, T + 7 * 86400), nowS: T }), null, "exactly 7 d: no alert");
+  const a2 = alert.onJob({ jobId: 2n, job: job(stranger, ev, T + 7 * 86400 + 1), nowS: T });
   assert.equal(a2.rule, RULES.far);
-  assert.equal(a2.secondsAfterFunding, 7 * 86400 + 1);
-  assert.equal(await alert.onJobFunded({ jobId: 2n, client: stranger, amount: 50_000_000n, blockTimestamp: T, txHash: H(2), logIndex: 0 }), null, "same log twice: counted once");
-  assert.equal(await alert.onJobFunded({ jobId: 3n, client: ours, amount: 1n, blockTimestamp: T, txHash: H(3), logIndex: 0 }), null, "our own wallet: no alert");
+  assert.equal(a2.secondsAheadWhenSeen, 7 * 86400 + 1);
+  assert.equal(alert.onJob({ jobId: 2n, job: job(stranger, ev, T + 7 * 86400 + 1, 3), nowS: T + 60 }), null, "same job again (next poll): counted once");
+  assert.equal(alert.onJob({ jobId: 3n, job: job(ours, ev, T + 365 * 86400), nowS: T }), null, "our own wallet: no alert");
+  assert.equal(alert.onJob({ jobId: 4n, job: job(stranger, ev, T + 365 * 86400, 1), nowS: T }), null, "Open (unfunded): not counted yet");
+  assert.equal(alert.onJob({ jobId: 5n, job: job(stranger, ev, T + 365 * 86400, 9), nowS: T }), null, "Expired (terminal): no funds held");
   const s = alert.snapshot();
   assert.equal(s.jobFundedSeen, 3);
   assert.equal(s.alerts, 1);
@@ -256,62 +251,101 @@ test("AD-076 alert R1: unknown client with deadline > 7 d after funding is flagg
   assert.equal(lines[0].jobId, "2");
 });
 
-test("AD-076 alert R2: a lock that takes an evaluator above 50% of its stake-covered exposure is flagged; exactly 50% is not", async () => {
+test("AD-076 alert R2: evaluator exposure above 50% of stake * multiplier fires on the crossing only; exactly 50% does not; re-arms after dropping back", () => {
   const ev = acct().address;
-  const { alert, caps } = mkAlert();
-  caps.set(ev.toLowerCase(), 50_000_000n); // 10 USDC stake x 5
-  assert.equal(await alert.onExposureLocked({ evaluator: ev, jobId: 1n, amount: 25_000_000n, totalExposure: 25_000_000n, txHash: H(10), logIndex: 0 }), null, "exactly 50%: no alert");
-  const a = await alert.onExposureLocked({ evaluator: ev, jobId: 2n, amount: 1n, totalExposure: 25_000_001n, txHash: H(11), logIndex: 0 });
+  const { alert } = mkAlert();
+  const info = (exposure) => ({ stake: 10_000_000n, exposure: BigInt(exposure), openJobs: 1 });
+  assert.equal(alert.onEvaluator({ evaluator: ev, info: info(25_000_000n), exposureMultiplier: 5n }), null, "exactly 50%: no alert");
+  const a = alert.onEvaluator({ evaluator: ev, info: info(25_000_001n), exposureMultiplier: 5n, jobId: 9n });
   assert.equal(a.rule, RULES.half);
-  assert.equal(a.exposureBefore, "25000000");
   assert.equal(a.stakeCoveredExposure, "50000000");
-  assert.equal(alert.snapshot().evaluatorExposureOverHalf, 1);
-  // cap read failure: counted as a read error, no alert, no throw
-  const { alert: a2 } = mkAlert();
-  a2.exposureCap = async () => { throw new Error("rpc down"); };
-  assert.equal(await a2.onExposureLocked({ evaluator: ev, jobId: 3n, amount: 1n, totalExposure: 49_000_000n, txHash: H(12), logIndex: 0 }), null);
-  assert.equal(a2.snapshot().readErrors, 1);
+  assert.equal(a.jobId, "9");
+  assert.equal(alert.onEvaluator({ evaluator: ev, info: info(40_000_000n), exposureMultiplier: 5n }), null, "still above: no repeat");
+  assert.equal(alert.onEvaluator({ evaluator: ev, info: info(10_000_000n), exposureMultiplier: 5n }), null, "back below: re-armed");
+  assert.equal(alert.onEvaluator({ evaluator: ev, info: info(30_000_000n), exposureMultiplier: 5n }).rule, RULES.half, "crosses again: alerts again");
+  assert.equal(alert.onEvaluator({ evaluator: acct().address, info: { stake: 0n, exposure: 5n, openJobs: 0 }, exposureMultiplier: 5n }), null, "no stake: no alert");
+  const s = alert.snapshot();
+  assert.equal(s.evaluatorExposureOverHalf, 2);
+  assert.equal(s.evaluatorChecks, 6);
 });
 
-function rawLog(eventName, args, data, { address, blockNumber, logIndex, txHash }) {
-  const topics = encodeEventTopics({ abi: WATCH_ABI, eventName, args });
-  return { address, topics, data, blockNumber: BigInt(blockNumber), logIndex, transactionHash: txHash, blockHash: H(blockNumber), transactionIndex: 0, removed: false };
+function fakeChain() {
+  const c = { head: 1000n, time: 1_800_000_000, count: 0n, jobs: new Map(), infos: new Map(), mult: 5n, calls: [], fail: null };
+  const rec = (k, f) => async (...a) => { c.calls.push(k); if (c.fail === k) throw new Error("RPC Request failed."); return f(...a); };
+  c.reads = {
+    getHead: rec("head", () => ({ number: c.head, timestamp: BigInt(c.time) })),
+    getJobCount: rec("jobCount", () => c.count),
+    getJob: rec("getJob", (id) => c.jobs.get(String(id))),
+    getEvaluatorInfo: rec("evaluatorInfo", (ev) => c.infos.get(ev.toLowerCase()) ?? { stake: 0n, exposure: 0n, openJobs: 0 }),
+    getExposureMultiplier: rec("config", () => c.mult),
+  };
+  return c;
 }
 
-test("AD-076 watcher: simulated JobFunded + ExposureLocked logs -> both rules fire once, cursor advances and persists, no writes anywhere else", async () => {
-  const stranger = acct().address, ev = acct().address;
-  const ESC = acct().address, REG = acct().address;
-  const { alert, jobs, caps, d } = mkAlert();
-  caps.set(ev.toLowerCase(), 50_000_000n);
-  const T = 1_800_000_000;
-  jobs.set("5", { deadline: BigInt(T + 10 * 365 * 86400), evaluator: ev });
-  const logs = {
-    [ESC]: [rawLog("JobFunded", { jobId: 5n, client: stranger }, encodeAbiParameters([{ type: "uint256" }], [50_000_000n]), { address: ESC, blockNumber: 105, logIndex: 3, txHash: H(500) })],
-    [REG]: [rawLog("ExposureLocked", { evaluator: ev, jobId: 5n }, encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [50_000_000n, 50_000_000n]), { address: REG, blockNumber: 105, logIndex: 2, txHash: H(500) })],
-  };
-  const calls = [];
-  const w = makeExposureWatcher({
-    alert, escrow: ESC, registry: REG, confirmations: 2n, lookbackBlocks: 10n, maxBlocksPerTick: 100n,
-    getBlockNumber: async () => 112n, getBlockTimestamp: async () => BigInt(T),
-    getLogs: async (a, from, to) => { calls.push([a, from, to]); return (logs[a] ?? []).filter((l) => l.blockNumber >= from && l.blockNumber <= to); },
-  });
+test("AD-076c watcher (log-free): jobCount + getJob + evaluatorInfo only; backfill, both rules, Open job re-read until funded, last job id + block cursor persist, failed read keeps the cursor", async () => {
+  const stranger = acct().address, ev = acct().address, ref = acct().address;
+  const { alert, d } = mkAlert();
+  const c = fakeChain();
+  for (let i = 1; i <= 25; i++) c.jobs.set(String(i), job(acct().address, ref, c.time + 3600, 8));
+  c.jobs.set("25", job(stranger, ev, c.time + 10 * 86400, 2));
+  c.count = 25n;
+  c.infos.set(ev.toLowerCase(), { stake: 10_000_000n, exposure: 50_000_000n, openJobs: 1 });
+  const w = makeExposureWatcher({ alert, ...c.reads, evaluators: () => [ref], backfillJobs: 20 });
   const r1 = await w.tick();
-  assert.deepEqual([r1.from, r1.to, r1.events, r1.alerts], ["101", "110", 2, 2]);
-  assert.deepEqual(calls.map((c) => c[0]).sort(), [ESC, REG].sort(), "reads only the escrow and registry logs");
-  const s = alert.snapshot();
+  assert.equal(r1.newJobs, 20, "first start reads the last 20 job ids");
+  assert.equal(r1.lastJobId, "25");
+  assert.deepEqual([...new Set(c.calls)].sort(), ["config", "evaluatorInfo", "getJob", "head", "jobCount"], "plain reads only, no logs");
+  let s = alert.snapshot();
   assert.equal(s.farDeadlineUnknownClient, 1);
   assert.equal(s.evaluatorExposureOverHalf, 1);
-  assert.equal(s.cursorBlock, "110");
-  const st = JSON.parse(readFileSync(path.join(d, "exposure-watch.json"), "utf8"));
-  assert.equal(st.cursor, "110");
-  // next tick: nothing new below head - confirmations
+  assert.equal(s.cursorBlock, "1000");
+  assert.equal(s.lastJobId, "25");
+  assert.equal(s.readErrors, 0);
+  // job 26 created (Open), then funded with a far deadline on the next poll
+  c.count = 26n; c.head = 1030n; c.time += 60;
+  c.jobs.set("26", job(stranger, ev, c.time + 20 * 86400, 1));
   const r2 = await w.tick();
-  assert.equal(r2.events, 0);
-  // restart from the state file: same cursor, counters kept, old logs not re-alerted
-  const again = new ExposureAlert({ file: alert.file, stateFile: path.join(d, "exposure-watch.json"), isKnown: () => false, getJob: async (id) => jobs.get(String(id)), exposureCap: async () => 50_000_000n });
-  assert.equal(again.snapshot().alerts, 2);
-  assert.equal(again.state.cursor, "110");
+  assert.equal(r2.newJobs, 1);
+  assert.equal(alert.snapshot().pendingUnfunded, 1);
+  assert.equal(alert.snapshot().farDeadlineUnknownClient, 1, "unfunded: no alert yet");
+  c.head = 1060n; c.time += 60;
+  c.jobs.set("26", job(stranger, ev, c.time + 20 * 86400, 2));
+  const r3 = await w.tick();
+  assert.equal(r3.newJobs, 0);
+  assert.equal(r3.rechecked, 1);
+  s = alert.snapshot();
+  assert.equal(s.farDeadlineUnknownClient, 2, "funded on a later poll: flagged");
+  assert.equal(s.pendingUnfunded, 0);
+  assert.equal(s.evaluatorExposureOverHalf, 1, "still above 50%: not repeated");
+  assert.equal(s.cursorBlock, "1060", "block cursor advances every tick");
+  // a failed read throws; cursor and last job id stay
+  c.count = 27n; c.head = 1090n; c.fail = "getJob";
+  c.jobs.set("27", job(stranger, ev, c.time + 3600, 2));
+  await assert.rejects(w.tick(), /RPC Request failed/);
+  assert.equal(alert.snapshot().lastJobId, "26");
+  assert.equal(alert.snapshot().cursorBlock, "1060");
+  c.fail = null;
+  assert.equal((await w.tick()).lastJobId, "27");
+  // restart from the state file: counters, last job id, watched evaluators and the over-50% flag survive (no re-alert)
+  const again = new ExposureAlert({ file: alert.file, stateFile: path.join(d, "exposure-watch.json"), isKnown: () => false });
+  assert.equal(again.snapshot().alerts, 3);
+  assert.equal(again.snapshot().lastJobId, "27");
+  const w2 = makeExposureWatcher({ alert: again, ...c.reads, evaluators: () => [ref] });
+  assert.equal((await w2.tick()).newJobs, 0);
+  assert.equal(again.snapshot().alerts, 3);
   assert.ok(existsSync(alert.file));
+  assert.doesNotMatch(JSON.stringify(again.snapshot()), /0x[0-9a-fA-F]{40}/);
+});
+
+test("AD-076c app wiring: the exposure watcher block uses no log reads, and the interval starts after the first tick (no extra early tick)", () => {
+  const src = readFileSync(new URL("../service/app.mjs", import.meta.url), "utf8");
+  const blk = src.slice(src.indexOf("if (exposureWatchOn) {"), src.indexOf("exposureTimers = [first];"));
+  assert.ok(blk.length > 200);
+  assert.doesNotMatch(blk.replace(/\/\/.*$/gm, ""), /getLogs|rawLogs|watchEvent|getContractEvents/);
+  const mod = readFileSync(new URL("../service/exposure-alert.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(mod.replace(/^\/\/.*$/gm, ""), /getLogs|rawLogs|watchEvent|getContractEvents|parseEventLogs/);
+  const ti = blk.indexOf("const first = setTimeout(");
+  assert.ok(ti > 0 && blk.indexOf("setInterval(run") > ti, "setInterval is created inside the first timeout");
 });
 
 // ---------------------------------------------------------------- our own job creators ----------------------------------------------------------------
@@ -365,4 +399,33 @@ ta("AD-076 notary agentcoin-escrow (Anvil): a self-opened job with deadline now 
   } finally {
     await app.stop();
   }
+});
+
+ta("AD-076c watcher (Anvil): the app's log-free reads (jobCount, getJob, evaluatorInfo, config) work against the deployed contracts", async () => {
+  const chain = await import("../lib/chain.mjs");
+  const c = chain.contracts();
+  const { alert } = mkAlert();
+  const seen = [];
+  const w = makeExposureWatcher({
+    alert,
+    getHead: async () => { const b = await chain.publicClient.getBlock({ blockTag: "latest" }); return { number: b.number, timestamp: b.timestamp }; },
+    getJobCount: () => chain.read(c.escrow, "jobCount", []),
+    getJob: async (id) => { const j = await chain.read(c.escrow, "getJob", [id]); const o = { client: j.client, evaluator: j.evaluator, state: Number(j.state), deadline: j.deadline, amount: j.amount }; seen.push(o); return o; },
+    getEvaluatorInfo: (ev) => chain.read(c.registry, "evaluatorInfo", [ev]),
+    getExposureMultiplier: async () => (await chain.read(c.registry, "config", [])).exposureMultiplier,
+    evaluators: () => [chain.wallet(cfgmod.ANVIL_KEYS.evaluator).account.address],
+  });
+  const r = await w.tick();
+  const count = await chain.read(c.escrow, "jobCount", []);
+  assert.equal(r.lastJobId, String(count));
+  assert.ok(r.evaluators >= 1);
+  for (const j of seen) {
+    assert.match(j.client, /^0x[0-9a-fA-F]{40}$/);
+    assert.ok(Number.isInteger(j.state) && j.state >= 0 && j.state <= 10);
+    assert.equal(typeof j.deadline, "bigint");
+  }
+  const s = alert.snapshot();
+  assert.equal(s.readErrors, 0);
+  assert.equal(s.evaluatorChecks, r.evaluators);
+  assert.ok(Number(s.cursorBlock) > 0);
 });

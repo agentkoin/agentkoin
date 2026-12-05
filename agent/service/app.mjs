@@ -555,8 +555,6 @@ export function createApp(opts = {}) {
     file: path.join(cfg.stateDir, "exposure-alerts.jsonl"),
     stateFile: path.join(cfg.stateDir, "exposure-watch.json"),
     isKnown: isKnownClient,
-    getJob: async (id) => { const j = await read(contracts().escrow, "getJob", [id]); return { deadline: j.deadline, evaluator: j.evaluator }; },
-    exposureCap: async (ev) => { const c = contracts(); const [info, rc] = await Promise.all([read(c.registry, "evaluatorInfo", [ev]), read(c.registry, "config", [])]); return BigInt(info.stake) * BigInt(rc.exposureMultiplier); },
     log: (x) => console.log(JSON.stringify({ t: x.t, evt: x.evt, rule: x.rule, jobId: x.jobId })), // addresses stay in the JSONL file
   });
   let exposureTimers = [];
@@ -3049,15 +3047,32 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(optOutHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); pruneHitMap(done?.hits, n); if (done) done.service().then((s) => s.prune()).catch(() => {}); }, RETENTION.rateLimitWindowMs)];
       for (const t of retentionTimers) t.unref?.();
       if (exposureWatchOn) {
+        // AD-076c: log-free poller (plain eth_call reads; no eth_getLogs). First tick after FIRST_MS, then every WATCH_MS.
         const c = contracts();
+        const watchEvaluators = () => {
+          const out = [];
+          try { out.push(referenceEvaluator()); } catch {}
+          try { for (const e of knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env })) out.push(e.address); } catch {}
+          return out;
+        };
         const watcher = makeExposureWatcher({
-          alert: exposureAlert, escrow: c.escrow.address, registry: c.registry.address, getLogs: rawLogsChunked,
-          getBlockNumber: () => publicClient.getBlockNumber(),
-          getBlockTimestamp: async (n) => (await publicClient.getBlock({ blockNumber: n })).timestamp,
+          alert: exposureAlert,
+          getHead: async () => { const b = await publicClient.getBlock({ blockTag: "latest" }); return { number: b.number, timestamp: b.timestamp }; },
+          getJobCount: () => read(c.escrow, "jobCount", []),
+          getJob: async (id) => { const j = await read(c.escrow, "getJob", [id]); return { client: j.client, evaluator: j.evaluator, state: Number(j.state), deadline: j.deadline, amount: j.amount }; },
+          getEvaluatorInfo: (ev) => read(c.registry, "evaluatorInfo", [ev]),
+          getExposureMultiplier: async () => (await read(c.registry, "config", [])).exposureMultiplier,
+          evaluators: watchEvaluators,
         });
         const run = () => watcher.tick().catch((e) => { exposureAlert.state.counters.readErrors += 1; console.log(JSON.stringify({ t: new Date().toISOString(), evt: "exposure-watch-error", error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 200) })); });
-        exposureTimers = [setTimeout(run, Number(env.AGENTCOIN_EXPOSURE_WATCH_FIRST_MS ?? 30_000)), setInterval(run, Number(env.AGENTCOIN_EXPOSURE_WATCH_MS ?? 60_000))];
-        for (const t of exposureTimers) t.unref?.();
+        const first = setTimeout(() => {
+          run();
+          const iv = setInterval(run, Number(env.AGENTCOIN_EXPOSURE_WATCH_MS ?? 60_000));
+          iv.unref?.();
+          exposureTimers.push(iv);
+        }, Number(env.AGENTCOIN_EXPOSURE_WATCH_FIRST_MS ?? 30_000));
+        first.unref?.();
+        exposureTimers = [first];
       }
     },
     ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script
