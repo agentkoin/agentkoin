@@ -10,7 +10,7 @@ COPY src ./src
 COPY script ./script
 RUN forge build --skip test
 
-FROM node:20-slim
+FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 WORKDIR /app
 COPY agent/package.json agent/package-lock.json ./agent/
 RUN cd agent && npm ci --omit=dev
