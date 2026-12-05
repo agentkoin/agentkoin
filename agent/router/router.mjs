@@ -502,7 +502,8 @@ export class Router {
     }
     let fromBlock;
     if (o.mode === "escrow" && o.job_id && o.payment_tx && this.o.chain?.getReceipt) fromBlock = (await this.o.chain.getReceipt(o.payment_tx).catch(() => null))?.blockNumber;
-    const job = o.mode === "escrow" && o.job_id && this.o.chain?.jobStatus ? await this.o.chain.jobStatus(o.job_id, { fromBlock }).catch(() => null) : null;
+    // AD-077: a failed chain read is reported, not turned into a silent null
+    const job = o.mode === "escrow" && o.job_id && this.o.chain?.jobStatus ? await this.o.chain.jobStatus(o.job_id, { fromBlock }).catch((e) => ({ jobId: String(o.job_id), state: null, state_unavailable: true, history_unavailable: true, error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 120) })) : null;
     const view = { ...this.orderView(o), jobState: o.mode === "escrow" ? job?.state ?? o.receipt?.jobState ?? null : undefined, job };
     return { ...view, agentcoin: await this._orderFooter(view, { job, payment: o.receipt?.payment }) };
   }

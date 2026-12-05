@@ -146,7 +146,7 @@ function eventIn(facts, escrow, name, jobId) {
  * Gather every fact a proof needs. `hints` = { fundTx, submitTx, verdictTx, settleTx, criteriaUrls[], deliverableUrls[] } (all optional).
  * Returns evidence; never throws for a missing optional part (the matching check reports it).
  */
-export async function collect({ client, escrow, jobId, hints = {}, window = 200, fetchBytes = fetchBytesDefault, fetchJson = null, sourcify = true, maxCalls = 60, sourcifyUrl = "https://sourcify.dev/server/v2/contract" }) {
+export async function collect({ client, escrow, jobId, hints = {}, window = 200, fetchBytes = fetchBytesDefault, fetchJson = null, sourcify = true, maxCalls = 60, sourcifyUrl = "https://sourcify.dev/server/v2/contract", logs = true }) {
   escrow = getAddress(escrow);
   const id = BigInt(jobId);
   const ev = { schema: PROOF_SCHEMA, escrow, jobId: String(id), chainId: await client.getChainId(), errors: [] };
@@ -181,6 +181,13 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     try { return (facts[h] ??= await txFacts(client, h)); } catch (e) { note(`tx ${h}: ${e.shortMessage ?? e.message}`); return null; }
   };
   const dep = ESCROWS[lc(escrow)]?.deployBlock ? BigInt(ESCROWS[lc(escrow)].deployBlock) : 1n;
+  // logs: false = no eth_getLogs at all (history only from the hinted tx hashes, read with eth_getTransactionReceipt);
+  // a refused or failed log query is noted and treated like "not found". Either way ev.historyUnavailable says
+  // whether an event the job state implies could not be located.
+  const findLogs = async (o) => {
+    if (!logs) return { logs: [], calls: 0 };
+    try { return await findJobLogs(client, o); } catch (e) { ev.logReadError = true; note("eth_getLogs: " + (e.shortMessage ?? e.message)); return { logs: [], calls: 0 }; }
+  };
 
   // --- verdict (its block timestamp equals job.verdictAt) ---
   let verdict = null;
@@ -188,10 +195,10 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   if (ev.job.verdictAt > 0) {
     let f = await getFacts(hints.verdictTx);
     let e = eventIn(f, escrow, "Verdict", id);
-    if (!e) {
+    if (!e && logs) {
       const b = await blockAtOrAfter(client, ev.job.verdictAt, { lo: dep });
       const end = (await blockAtOrAfter(client, ev.job.verdictAt + 1, { lo: b })) - 1n; // several blocks can share one timestamp
-      const r = await findJobLogs(client, { address: escrow, event: "Verdict", jobId: id, from: b, to: end < b ? b : end, window: W, maxCalls });
+      const r = await findLogs({ address: escrow, event: "Verdict", jobId: id, from: b, to: end < b ? b : end, window: W, maxCalls });
       const lg = r.logs[0];
       if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Verdict", id); }
     }
@@ -204,7 +211,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     let e = eventIn(f, escrow, "JobCreated", id);
     if (!e) {
       const anchor = verdictBlock ?? head.number;
-      const r = await findJobLogs(client, { address: escrow, event: "JobCreated", jobId: id, from: dep, to: anchor, window: W, dir: "backward", maxCalls });
+      const r = await findLogs({ address: escrow, event: "JobCreated", jobId: id, from: dep, to: anchor, window: W, dir: "backward", maxCalls });
       const lg = r.logs[0];
       if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "JobCreated", id); }
     }
@@ -216,7 +223,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     let f = await getFacts(hints.submitTx);
     let e = eventIn(f, escrow, "JobSubmitted", id);
     if (!e && created) {
-      const r = await findJobLogs(client, { address: escrow, event: "JobSubmitted", jobId: id, from: created.tx.blockNumber, to: verdictBlock ?? head.number, window: W, maxCalls });
+      const r = await findLogs({ address: escrow, event: "JobSubmitted", jobId: id, from: created.tx.blockNumber, to: verdictBlock ?? head.number, window: W, maxCalls });
       const lg = r.logs[0];
       if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "JobSubmitted", id); }
     }
@@ -228,14 +235,14 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   if (ev.job.state === "Settled" || ev.job.state === "Expired") {
     let f = await getFacts(hints.settleTx);
     let e = eventIn(f, escrow, "Settled", id);
-    if (!e && verdict) {
+    if (!e && verdict && logs) {
       const b = await blockAtOrAfter(client, ev.job.verdictAt + challengeWindow, { lo: verdict.tx.blockNumber });
       if (b > verdict.tx.blockNumber) {
-        const early = await findJobLogs(client, { address: escrow, event: "Settled", jobId: id, from: verdict.tx.blockNumber, to: b - 1n, window: W, maxCalls });
+        const early = await findLogs({ address: escrow, event: "Settled", jobId: id, from: verdict.tx.blockNumber, to: b - 1n, window: W, maxCalls });
         if (early.logs[0]) { f = await getFacts(early.logs[0].transactionHash); e = eventIn(f, escrow, "Settled", id); }
       }
       if (!e) {
-        const r = await findJobLogs(client, { address: escrow, event: "Settled", jobId: id, from: b, to: head.number, window: W, maxCalls });
+        const r = await findLogs({ address: escrow, event: "Settled", jobId: id, from: b, to: head.number, window: W, maxCalls });
         const lg = r.logs[0];
         if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Settled", id); }
       }
@@ -285,6 +292,13 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       toProvider: String(sum(ev.job.provider)), toClient: String(sum(ev.job.client)), jobAmount: ev.job.amount };
   }
   ev.payment = payment;
+  const missing = [];
+  if (!created) missing.push("fund");
+  if ((ev.job.submittedAt > 0 || ev.job.state === "Submitted") && !submit) missing.push("submit");
+  if (ev.job.verdictAt > 0 && !verdict) missing.push("verdict");
+  if (ev.job.state === "Settled" && !settled) missing.push("settle");
+  ev.historyUnavailable = missing.length > 0 && (!logs || !!ev.logReadError);
+  if (ev.historyUnavailable) ev.historyMissing = missing;
 
   // --- evaluator stake at the verdict block ---
   try {

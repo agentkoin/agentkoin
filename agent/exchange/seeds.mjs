@@ -87,6 +87,8 @@ export async function runSeed(skillId, input, ctx) {
   if (skillId === "verify-job") {
     const escrow = input?.escrow ?? ctx.escrow;
     const r = await ctx.verifyJob(escrow, String(input?.jobId));
+    // AD-077: proof could not be built -> an explicit failure output without `checks` (fails the deliverable schema -> rejected, refund)
+    if (r?.unavailable) return { jobId, output: { v: "agentkoin-exchange-verify/v1", escrow, jobId: String(input?.jobId), ok: false, error: { reason_code: r.reason_code, detail: r.detail ?? null, ...(r.missing ? { missing: r.missing } : {}) } } };
     return { jobId, output: { v: "agentkoin-exchange-verify/v1", escrow, jobId: String(input?.jobId), ok: !!r.ok, passed: r.passed ?? 0, failed: r.failed ?? 0, skipped: r.skipped ?? 0, checks: (r.results ?? []).map((c) => ({ id: c.id, status: c.status })) } };
   }
   if (skillId === "criteria-review") {

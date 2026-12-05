@@ -28,6 +28,10 @@ export const CHAIN_ID = NET.chainId;
 export const LOCAL_CHAIN_ID = CHAIN_ID;
 export const RPC_URL = process.env.RPC_URL ?? NET.rpc;
 export const MAX_LOG_RANGE = Number(process.env.AGENTCOIN_MAX_LOG_RANGE ?? NET.maxLogRange);
+// AD-077: eth_getLogs use. Off by default on Base mainnet (the service RPC refuses log queries); job status, proofs,
+// reputation and the evaluator list then use eth_call reads (jobCount/getJob/evaluatorInfo) + tx receipts of locally saved hashes.
+// AGENTCOIN_LOG_READS=1 / 0 overrides.
+export const LOG_READS = process.env.AGENTCOIN_LOG_READS != null ? process.env.AGENTCOIN_LOG_READS === "1" : NETWORK !== "base";
 
 const LOOPBACK = ["127.0.0.1", "localhost", "::1", "[::1]"];
 export const isLoopback = (url) => LOOPBACK.includes(new URL(url).hostname);

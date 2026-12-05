@@ -2,6 +2,7 @@
 // Returns raw counts plus the tx hashes each count was derived from. No scores, no weighting.
 import { getAddress } from "viem";
 import { publicClient, contracts, read, contractEvents } from "./chain.mjs";
+import { LOG_READS, STATES, OUTCOMES } from "./config.mjs";
 import { envelope } from "./protocol.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
@@ -52,7 +53,88 @@ export async function evaluatorReputation(evaluatorAddr, { timeoutMs = REP_TIMEO
 }
 export const _reputationCache = { clear: () => { repCache.clear(); repInflight.clear(); } };
 
-export async function evaluatorReputationScan(evaluatorAddr) {
+/** AD-077: reputation scan entry point. Log scan where the RPC allows eth_getLogs (LOG_READS); otherwise, or when the
+ *  log scan fails, the log-free reads scan below. */
+export async function evaluatorReputationScan(evaluatorAddr, { logs = LOG_READS, readsScan = evaluatorReputationReadsScan, logScan = evaluatorReputationLogScan } = {}) {
+  if (!logs) return readsScan(evaluatorAddr);
+  try {
+    return await logScan(evaluatorAddr);
+  } catch (e) {
+    return { ...(await readsScan(evaluatorAddr)), logReadError: String(e?.shortMessage ?? e?.message ?? e).slice(0, 120) };
+  }
+}
+
+/**
+ * AD-077: log-free reputation from eth_call reads only: JobEscrow.jobCount + getJob(i) for every job (jobs naming this
+ * evaluator), EvaluatorRegistry.evaluatorInfo/isActive. Counts derivable from job state: assigned, verdicts (by outcome),
+ * completed (Settled), disputed, missed verdicts (Expired after submission without a verdict), volume, verdict latency.
+ * Not derivable without logs (null, listed in countsUnavailable): overturned verdicts / disputes lost, ERC-8183 adapter
+ * counts, slash events (slashedTotal from evaluatorInfo is still exact). Evidence lists job ids (tx hashes are not
+ * readable without logs).
+ */
+export async function evaluatorReputationReadsScan(evaluatorAddr, { maxJobs = 5000 } = {}) {
+  const c = contracts();
+  const evaluator = getAddress(evaluatorAddr);
+  const toBlock = await publicClient.getBlockNumber();
+  const count = BigInt(await read(c.escrow, "jobCount", []));
+  const from = count > BigInt(maxJobs) ? count - BigInt(maxJobs) + 1n : 1n;
+  const ids = [];
+  for (let i = from; i <= count; i++) ids.push(i);
+  const jobs = [];
+  for (let k = 0; k < ids.length; k += 8) {
+    const part = await Promise.all(ids.slice(k, k + 8).map(async (id) => ({ id, j: await read(c.escrow, "getJob", [id]) })));
+    for (const x of part) if (getAddress(x.j.evaluator) === evaluator) jobs.push(x);
+  }
+  const jref = (x, event) => ({ event, jobId: s(x.id), txHash: null, blockNumber: null });
+  const evidence = { jobsAssigned: [], verdicts: [], jobsCompleted: [], jobsDisputed: [], verdictsOverturned: [], missedVerdicts: [], slashes: [], arbitrationFeeReimbursements: [] };
+  const outcomeCounts = { Complete: 0, Reject: 0, Partial: 0 };
+  let totalVolume = 0n, latSum = 0n, latN = 0n;
+  for (const x of jobs) {
+    const st = STATES[x.j.state];
+    evidence.jobsAssigned.push(jref(x, "JobCreated"));
+    if (Number(x.j.state) >= 2 && st !== "Cancelled") totalVolume += BigInt(x.j.amount);
+    if (BigInt(x.j.verdictAt) > 0n) {
+      const out = OUTCOMES[x.j.outcome];
+      evidence.verdicts.push({ ...jref(x, "Verdict"), outcome: out, payoutBps: Number(x.j.payoutBps) });
+      if (out in outcomeCounts) outcomeCounts[out]++;
+      if (BigInt(x.j.submittedAt) > 0n) { latSum += BigInt(x.j.verdictAt) - BigInt(x.j.submittedAt); latN++; }
+    }
+    if (st === "Settled") evidence.jobsCompleted.push({ ...jref(x, "Settled"), payoutBps: Number(x.j.payoutBps) });
+    if (st === "Disputed" || BigInt(x.j.disputedAt) > 0n) evidence.jobsDisputed.push(jref(x, "Challenged"));
+    if (st === "Expired" && BigInt(x.j.submittedAt) > 0n && BigInt(x.j.verdictAt) === 0n) evidence.missedVerdicts.push(jref(x, "VerdictTimedOut"));
+  }
+  evidence.adapter = null;
+  const [info, active] = await Promise.all([read(c.registry, "evaluatorInfo", [evaluator]), read(c.registry, "isActive", [evaluator])]);
+  return {
+    ...envelope(c, toBlock),
+    evaluator,
+    source: "reads",
+    indexedJobs: { from: s(from), to: s(count) },
+    indexedFromBlock: null,
+    indexedToBlock: s(toBlock),
+    unit: "USDC base units (6 decimals); seconds",
+    counts: {
+      jobsAssigned: evidence.jobsAssigned.length,
+      verdicts: evidence.verdicts.length,
+      verdictsByOutcome: outcomeCounts,
+      jobsCompleted: evidence.jobsCompleted.length,
+      jobsDisputed: evidence.jobsDisputed.length,
+      disputesLost: null,
+      verdictsOverturned: null,
+      missedVerdicts: evidence.missedVerdicts.length,
+      adapter: null,
+    },
+    countsUnavailable: ["disputesLost", "verdictsOverturned", "adapter", "slashes (events; slashedTotal is exact)"],
+    totalVolume: s(totalVolume),
+    currentStake: s(info.stake),
+    active,
+    slashedTotal: s(info.slashedTotal),
+    avgTimeToVerdictSeconds: latN > 0n ? s(latSum / latN) : null,
+    evidence,
+  };
+}
+
+async function evaluatorReputationLogScan(evaluatorAddr) {
   const c = contracts();
   const evaluator = getAddress(evaluatorAddr);
   const toBlock = await publicClient.getBlockNumber();

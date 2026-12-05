@@ -26,8 +26,8 @@ import { zhTwText, zhTwHtml, zhTwJson } from "./zh-tw.mjs";
 import { earnLlmsBlock, skillMd, sitemapXml } from "./earn.mjs";
 import { isReportDate, loadReports, reportsIndexJson, reportsIndexMarkdown, reportsIndexHtml, reportJson, reportMarkdown, reportHtml } from "./reports.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
-import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey } from "../lib/config.mjs";
-import { quote, evaluatorSnapshot, jobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
+import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey, LOG_READS } from "../lib/config.mjs";
+import { quote, evaluatorSnapshot, jobStatus as protocolJobStatus, refreshEscrowArbitrator } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { jcs, omit } from "../lib/canonical.mjs";
@@ -558,6 +558,12 @@ export function createApp(opts = {}) {
     log: (x) => console.log(JSON.stringify({ t: x.t, evt: x.evt, rule: x.rule, jobId: x.jobId })), // addresses stay in the JSONL file
   });
   let exposureTimers = [];
+  // AD-077: job status from getJob + the tx hashes we hold (receipts), logs only where the RPC allows them (LOG_READS)
+  const jobStatus = (id, o = {}) => {
+    let hints = {};
+    try { if (/^[0-9]{1,78}$/.test(String(id))) hints = jobTxHints(contracts().escrow.address, String(BigInt(id))); } catch {}
+    return protocolJobStatus(id, { ...o, hints });
+  };
   const chainCtx = {
     get usdc() {
       return contracts().usdc.address;
@@ -811,8 +817,18 @@ export function createApp(opts = {}) {
             await runSeed(o.skill_id, o.input, { jobId: o.job_id, client: o.buyer, blockTimestamp: blk.timestamp, escrow: c.escrow.address, chainId: CHAIN_ID === 31337 ? 84532 : CHAIN_ID, verifyJob: async (escrow, jobId) => {
               // same evidence collection + checks as the judge-kit verifier (lib/job-proof.mjs is byte-identical to judge-kit/src/verify/job-proof.mjs)
               const { evaluateChecks } = await import("../lib/job-proof.mjs");
-              const ev = await collectProof({ client: publicClient, escrow: getAddress(escrow), jobId: String(jobId), hints: {}, window: NET.maxLogRange || 50000, maxCalls: 40, sourcify: false });
+              // AD-077: tx hashes we hold for the job (receipts are plain reads); no eth_getLogs on Base mainnet (LOG_READS off).
+              // If the proof cannot be built, return a reason code: the seed then delivers an output that fails the listing's
+              // deliverable schema, the reference evaluator rejects it (payout 0) and the escrow refunds the buyer after the
+              // challenge window, instead of the order waiting for its deadline.
+              let ev;
+              try {
+                ev = await collectProof({ client: publicClient, escrow: getAddress(escrow), jobId: String(jobId), hints: /^[0-9]{1,78}$/.test(String(jobId)) ? jobTxHints(escrow, String(jobId)) : {}, window: NET.maxLogRange || 50000, maxCalls: 40, sourcify: false, logs: LOG_READS });
+              } catch (e) {
+                return { unavailable: true, reason_code: "PROOF_READ_FAILED", detail: String(e?.shortMessage ?? e?.message ?? e).slice(0, 120) };
+              }
               if (!ev.exists) return { ok: false, passed: 0, failed: 1, skipped: 0, results: [{ id: "job-exists", status: "fail" }] };
+              if (ev.historyUnavailable) return { unavailable: true, reason_code: "PROOF_HISTORY_UNAVAILABLE", detail: `escrow events not locatable without log reads: ${ev.historyMissing.join(",")}`, missing: ev.historyMissing };
               const results = evaluateChecks(ev);
               const failed = results.filter((r) => r.status === "fail").length;
               return { ok: failed === 0, failed, passed: results.filter((r) => r.status === "pass").length, skipped: results.filter((r) => r.status === "skip").length, results };
@@ -1104,9 +1120,11 @@ export function createApp(opts = {}) {
           try {
             // permissionless stakers: Staked events from AGENTCOIN_EVALUATOR_INDEX_FROM (Base Sepolia default: AD-011 start
             // block; earlier stakers = the reference evaluator, always listed) to head, incrementally
-            const head = await publicClient.getBlockNumber();
+            // AD-077: no Staked-log scan when log reads are off (Base mainnet RPC refuses eth_getLogs); evaluators are then
+            // discovered from jobs (getJob below), the reference evaluator and the configured list
+            const head = LOG_READS ? await publicClient.getBlockNumber() : -1n;
             const from = stakerCursor ?? BigInt(env.AGENTCOIN_EVALUATOR_INDEX_FROM ?? (CHAIN_ID === 84532 ? 59182000 : (c.d.deployBlock ?? 0)));
-            if (head >= from) {
+            if (LOG_READS && head >= from) {
               const logs = parseEventLogs({ abi: c.registry.abi, logs: await rawLogsChunked(c.registry.address, from, head), eventName: "Staked", strict: false });
               for (const l of logs) if (l.args?.evaluator) stakers.add(getAddress(l.args.evaluator));
               foldStakeEvents(stakeEvents, logs.filter((l) => l.args?.evaluator).map((l) => ({ evaluator: l.args.evaluator, txHash: l.transactionHash, blockNumber: l.blockNumber })));
@@ -1121,6 +1139,7 @@ export function createApp(opts = {}) {
               const j = await read(c.escrow, "getJob", [i]);
               jobIndex.set(k, { evaluator: getAddress(j.evaluator), state: STATES[j.state], outcome: OUTCOMES[j.outcome], submittedAt: Number(j.submittedAt), verdictAt: Number(j.verdictAt), instant: j.instant });
             }
+            for (const v of jobIndex.values()) if (v.evaluator && v.evaluator !== "0x0000000000000000000000000000000000000000") stakers.add(getAddress(v.evaluator)); // AD-077: evaluators named on jobs
             const next = accumulateTrackRecords([...jobIndex.values()], n);
             repCache.clear();
             for (const [addr, r] of next) repCache.set(addr, r);
@@ -1214,7 +1233,7 @@ export function createApp(opts = {}) {
     try {
       provider = wallets().provider.account.address;
     } catch {}
-    const cands = evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...events.keys()] }).filter((k) => k.address !== provider);
+    const cands = evaluatorCandidates({ known: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), reference: referenceEvaluator(), referenceLabel: REFERENCE_EVALUATOR_LABEL, stakers: [...new Set([...events.keys(), ...stakers])] }).filter((k) => k.address !== provider);
     const snaps = new Map(await Promise.all(cands.map(async (k) => [k.address, await registryReader.snapshot(k.address)])));
     fullCache = { at: Date.now(), minStake: String(minStake), events, cands, snaps };
     return fullCache;
@@ -1231,7 +1250,10 @@ export function createApp(opts = {}) {
   async function evaluatorStatus(address) {
     const [minStake, events, snapshot] = await Promise.all([registryReader.minStake(), registryReader.stakeEvents(), registryReader.snapshot(address)]);
     const st = stakeStatus(snapshot, minStake);
-    return { everStaked: events.has(getAddress(address)), stake: String(snapshot.stake), minStake: String(minStake), ...st };
+    // AD-077: without log reads a Staked event is not readable; registry state still proves a past stake when non-zero
+    const seen = events.has(getAddress(address));
+    const everStaked = seen || LOG_READS ? seen : [snapshot.stake, snapshot.slashedTotal, snapshot.unbondingEndsAt].some((v) => BigInt(v ?? 0) > 0n) ? true : null;
+    return { everStaked, stake: String(snapshot.stake), minStake: String(minStake), ...st };
   }
   const onboardingDeps = () => ({ chainId: CHAIN_ID, registry: contracts().registry.address, now: opts.now ?? (() => Math.floor(Date.now() / 1000)), status: evaluatorStatus, profiles, queue: canaryQueue });
   const onboarding = async () => onboardingBlock({ links, registry: contracts().registry.address, token: contracts().usdc.address, minStake: String(await registryReader.minStake().catch(() => "unknown")), chainId: CHAIN_ID });
@@ -1300,14 +1322,9 @@ export function createApp(opts = {}) {
   };
   // Badges live OUTSIDE the anchored core (like `anchors`): proofCore() drops `badges`, so adding one never changes a frozen core or its hash.
   const badgesFor = (addr) => { const b = addr && (evaluatorBadges[addr] ?? evaluatorBadges[String(addr).toLowerCase()] ?? Object.entries(evaluatorBadges).find(([k]) => k.toLowerCase() === String(addr).toLowerCase())?.[1]); return b ? { badges: { concordium: { [addr]: b } } } : {}; };
-  async function buildJobProof(escrowAddr, jobId) {
+  /** AD-077: tx hashes + URLs we hold locally for a job (notary job store, Exchange orders, legacy table). No chain reads. */
+  function jobTxHints(escrowAddr, jobId) {
     const escrow = getAddress(escrowAddr);
-    const key = `${escrow}:${jobId}`;
-    if (proofCache.has(key)) return proofCache.get(key);
-    if (ccd) { // frozen core: serve it byte-identical plus the current anchors, re-signed (the signature covers core + anchors)
-      const fc = ccd.frozenCore(escrow, jobId);
-      if (fc) return ccdSign({ ...fc, anchors: ccd.anchorsFor(escrow, jobId), ...badgesFor(fc.evaluator?.address) });
-    }
     const isDefault = escrow === contracts().escrow.address;
     const st = isDefault ? jobs.get(String(jobId)) : null;
     const hints = { deliverableUrls: [], criteriaUrls: [] };
@@ -1330,6 +1347,17 @@ export function createApp(opts = {}) {
     } else if (isDefault) { hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId)); // default-mode notarize jobs: receipt at the status URL
       if (NETWORK === "base-sepolia") Object.assign(hints, LEGACY_JOB_HINTS[escrow]?.[String(jobId)] ?? {}); // jobs 1-4 predate local job state: chain tx hashes found by an event scan
     }
+    return hints;
+  }
+  async function buildJobProof(escrowAddr, jobId) {
+    const escrow = getAddress(escrowAddr);
+    const key = `${escrow}:${jobId}`;
+    if (proofCache.has(key)) return proofCache.get(key);
+    if (ccd) { // frozen core: serve it byte-identical plus the current anchors, re-signed (the signature covers core + anchors)
+      const fc = ccd.frozenCore(escrow, jobId);
+      if (fc) return ccdSign({ ...fc, anchors: ccd.anchorsFor(escrow, jobId), ...badgesFor(fc.evaluator?.address) });
+    }
+    const hints = jobTxHints(escrow, jobId);
     // our own URLs are answered from local state (no self-HTTP); everything else is fetched
     const fetchBytes = async (url) => {
       const xb = exchange.localBytes(url);
@@ -1349,15 +1377,16 @@ export function createApp(opts = {}) {
       if (nm && jobs.get(nm[0])?.receipt) return { bytes: Buffer.from(JSON.stringify({ receipt: jobs.get(nm[0]).receipt })) };
       return fetchBytesDefault(url);
     };
-    const ev = await collectProof({ client: publicClient, escrow, jobId, hints, window: NET.maxLogRange || 50000, maxCalls: 40, fetchBytes });
+    const ev = await collectProof({ client: publicClient, escrow, jobId, hints, window: NET.maxLogRange || 50000, maxCalls: 40, fetchBytes, logs: LOG_READS });
     if (!ev.exists) return null;
     const stos = new Set(internalAddrs().map((a) => a.toLowerCase()));
     const evaluatorAddr = getAddress(ev.job.evaluator);
     const bundle = proofBundle(ev, { links: { job: URL_(`/v1/jobs/${jobId}`), ...proofLinks(jobId, escrow), agentCard: links.agentCard, jwks: URL_("/.well-known/jwks.json") }, generatedAt: new Date().toISOString(), ...VALUE_LABEL });
     bundle.deliverable.candidateUrls = hints.deliverableUrls;
     bundle.criteria.candidateUrls = hints.criteriaUrls;
+    if (ev.historyUnavailable) Object.assign(bundle, { history_unavailable: true, history_missing: ev.historyMissing }); // AD-077: not frozen, not cached
     bundle.evaluator = { ...(bundle.evaluator ?? { address: evaluatorAddr }), stosOperated: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator(), operator: stos.has(evaluatorAddr.toLowerCase()) || evaluatorAddr === referenceEvaluator() ? "STOS Technologies LLC" : null, trackRecordUrl: URL_("/v1/evaluators/" + evaluatorAddr) };
-    if (ccd && ev.job.state === "Settled") {
+    if (ccd && ev.job.state === "Settled" && !ev.historyUnavailable) {
       ccd.freeze({ escrow, jobId, chainId: CHAIN_ID, bundle });
       { const fc2 = ccd.frozenCore(escrow, jobId); return ccdSign({ ...fc2, anchors: ccd.anchorsFor(escrow, jobId), ...badgesFor(fc2.evaluator?.address) }); }
     }
@@ -1365,7 +1394,7 @@ export function createApp(opts = {}) {
     let out = bundleB;
     if (wallets().operatorKey) out = await signJobProof(bundleB, wallets().operatorKey, CHAIN_ID);
     else out = { ...jobProofWireForm(bundleB), signature: null };
-    if (["Settled", "Expired", "Cancelled"].includes(ev.job.state)) proofCache.set(key, out);
+    if (["Settled", "Expired", "Cancelled"].includes(ev.job.state) && !ev.historyUnavailable) proofCache.set(key, out);
     return out;
   }
 
@@ -2516,7 +2545,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         }
         if (p === "/v1/evaluators") {
           const [block, full, ob] = await Promise.all([evaluatorsBlock(), evaluatorFullList().catch((e) => ({ minStake: null, statusCounts: null, all: null, allError: String(e.shortMessage ?? e.message).slice(0, 200) })), onboarding()]);
-          return json(res, 200, { ...block, reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL }, listSemantics: "list = active evaluators selectable per job; all = every address that staked since the index start block plus labeled evaluators, with status", ...full, onboarding: ob, ...scanFreshness() });
+          return json(res, 200, { ...block, reference: { address: referenceEvaluator(), label: REFERENCE_EVALUATOR_LABEL }, discovery: LOG_READS ? "EvaluatorRegistry Staked events since the index start block, evaluators named on jobs, the reference evaluator and labeled evaluators" : "evaluators named on jobs (JobEscrow.jobCount + getJob), the reference evaluator and labeled evaluators, each read with EvaluatorRegistry.evaluatorInfo; no event log reads on this network, so a staker that has not been named on a job is not listed", listSemantics: "list = active evaluators selectable per job; all = every address that staked since the index start block plus labeled evaluators, with status", ...full, onboarding: ob, ...scanFreshness() });
         }
         if (p === "/v1/evaluators/onboarding") return json(res, 200, await onboarding());
         const evm = p.match(/^\/v1\/evaluators\/(0x[0-9a-fA-F]{40})$/);

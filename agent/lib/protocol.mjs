@@ -7,7 +7,7 @@ import { parseEventLogs } from "viem";
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { AGENT_DIR, MAX_LOG_RANGE } from "./config.mjs";
+import { AGENT_DIR, MAX_LOG_RANGE, LOG_READS } from "./config.mjs";
 import { STATES, OUTCOMES, CHAIN_ID, NETWORK, VALUE_LABEL } from "./config.mjs";
 
 const s = (v) => (typeof v === "bigint" ? v.toString() : v);
@@ -174,7 +174,65 @@ export async function jobEvidence(c, id, state, head, fromBlock, getLogs = rawLo
   return ev;
 }
 
-export async function jobStatus(jobId, { fromBlock, maxEvidenceBlocks } = {}) {
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+/**
+ * AD-077: a job's event history without depending on eth_getLogs.
+ * logs on (testnet default): the cached incremental log scan (jobEvidence); a refused/failed log query falls back below.
+ * logs off (Base mainnet default) or failed: cached evidence from earlier scans + the escrow events inside the receipts of the
+ * tx hashes we saved locally (hints.fundTx/submitTx/verdictTx/settleTx; eth_getTransactionReceipt is a plain read).
+ * Returns { evidence, sources[], logReadError }.
+ */
+export async function jobHistory(c, id, state, head, fromBlock, { logs = LOG_READS, getLogs = rawLogsChunked, maxBlocks, hints = {}, getReceipt = (hash) => publicClient.getTransactionReceipt({ hash }) } = {}) {
+  const sources = [];
+  let evidence = [];
+  let logReadError = null;
+  if (logs) {
+    try {
+      evidence = await jobEvidence(c, id, state, head, fromBlock, getLogs, { maxBlocks });
+      sources.push("logs");
+      return { evidence, sources, logReadError };
+    } catch (e) {
+      logReadError = String(e?.shortMessage ?? e?.message ?? e).slice(0, 120);
+    }
+  }
+  const row = jobCache().prepare("SELECT evidence FROM job_cache WHERE escrow = ? AND job_id = ?").get(c.escrow.address.toLowerCase(), String(id));
+  if (row) {
+    try { evidence = JSON.parse(row.evidence); } catch { evidence = []; }
+    if (evidence.length) sources.push("cache");
+  }
+  const seen = new Set(evidence.map((e) => `${String(e.txHash).toLowerCase()}:${e.logIndex}`));
+  const hashes = [...new Set(["fundTx", "submitTx", "verdictTx", "settleTx"].map((k) => hints?.[k]).filter((h) => TX_HASH.test(String(h ?? ""))).map((h) => h.toLowerCase()))];
+  for (const h of hashes) {
+    let rc;
+    try { rc = await getReceipt(h); } catch { continue; }
+    if (!rc || rc.status !== "success") continue;
+    const own = (rc.logs ?? []).filter((l) => String(l.address).toLowerCase() === c.escrow.address.toLowerCase());
+    const parsed = parseEventLogs({ abi: c.escrow.abi, logs: own, strict: false }).filter((l) => l.args?.jobId === id);
+    for (const l of parsed) {
+      const k = `${h}:${Number(l.logIndex)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      evidence.push({ event: l.eventName, txHash: rc.transactionHash ?? h, blockNumber: s(rc.blockNumber), logIndex: Number(l.logIndex) });
+    }
+    if (parsed.length && !sources.includes("tx-receipts")) sources.push("tx-receipts");
+  }
+  evidence.sort((a, b) => (BigInt(a.blockNumber) === BigInt(b.blockNumber) ? a.logIndex - b.logIndex : BigInt(a.blockNumber) < BigInt(b.blockNumber) ? -1 : 1));
+  return { evidence, sources, logReadError };
+}
+
+/** Escrow events the on-chain job state implies (used to say whether a log-free history is complete). */
+export function expectedEvents(j) {
+  const st = Number(j.state);
+  const out = [];
+  if (st >= 1) out.push("JobCreated");
+  if (st >= 2 && st !== 10) out.push("JobFunded");
+  if (BigInt(j.submittedAt ?? 0) > 0n) out.push("JobSubmitted");
+  if (BigInt(j.verdictAt ?? 0) > 0n) out.push("Verdict");
+  if (st === 8) out.push("Settled");
+  return out;
+}
+
+export async function jobStatus(jobId, { fromBlock, maxEvidenceBlocks, hints = {}, logs = LOG_READS, getReceipt } = {}) {
   const c = contracts();
   const blockNumber = await publicClient.getBlockNumber();
   const id = BigInt(jobId);
@@ -182,7 +240,15 @@ export async function jobStatus(jobId, { fromBlock, maxEvidenceBlocks } = {}) {
   if (id === 0n || id > count) return { ...envelope(c, blockNumber), jobId: s(id), exists: false };
   const [j, d] = await Promise.all([read(c.escrow, "getJob", [id]), read(c.escrow, "getDispute", [id])]);
   const cfg = await read(c.escrow, "config", [j.configVersion]);
-  const evidence = await jobEvidence(c, id, STATES[j.state], blockNumber, fromBlock, rawLogsChunked, { maxBlocks: maxEvidenceBlocks });
+  const h = await jobHistory(c, id, STATES[j.state], blockNumber, fromBlock, { logs, maxBlocks: maxEvidenceBlocks, hints, ...(getReceipt ? { getReceipt } : {}) });
+  const evidence = h.evidence;
+  const historyMeta = {};
+  if (!h.sources.includes("logs")) {
+    const have = new Set(evidence.map((e) => e.event));
+    const missing = expectedEvents(j).filter((e) => !have.has(e));
+    historyMeta.history_source = h.sources.length ? h.sources : ["none"];
+    if (missing.length) Object.assign(historyMeta, { history_unavailable: true, history_missing: missing });
+  }
   const job = {
     jobId: s(id),
     exists: true,
@@ -216,6 +282,7 @@ export async function jobStatus(jobId, { fromBlock, maxEvidenceBlocks } = {}) {
     ...envelope(c, blockNumber),
     ...job,
     evidence,
+    ...historyMeta,
   };
 }
 
