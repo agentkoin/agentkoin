@@ -11,6 +11,7 @@
 //  - /v1/faucets (pointers only), /v1/stats (anonymous), /v1/caps
 // Every JSON object response carries the VALUE_LABEL fields (testnet/realValue) and an X-AgentCoin-Testnet header.
 import http from "node:http";
+import { isIP } from "node:net";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { keccak256, toBytes, getAddress, parseEventLogs, isHex, erc20Abi as erc20AbiViem } from "viem";
@@ -283,12 +284,21 @@ async function readBodyBuf(req, max) {
   return Buffer.concat(chunks);
 }
 
+/**
+ * AD-073: client IP used for the free-request limit, the paid per-IP caps and the Exchange per-IP caps.
+ * Without TRUST_PROXY it is the socket address. With TRUST_PROXY=1 (behind Caddy, which overwrites X-Forwarded-For with the
+ * address it saw) it is the LAST X-Forwarded-For entry, i.e. the one the proxy set, never the client-controlled leftmost
+ * one. CF-Connecting-IP, X-Real-IP and Forwarded are ignored entirely (the service is not behind Cloudflare, and a client
+ * can send any value in them). An entry that is not a valid IP address is ignored and the socket address is used.
+ */
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
-    const cf = req.headers["cf-connecting-ip"];
-    if (cf) return String(cf).trim();
     const xff = req.headers["x-forwarded-for"];
-    if (xff) return String(xff).split(",")[0].trim();
+    if (xff) {
+      const parts = String(Array.isArray(xff) ? xff.join(",") : xff).split(",");
+      const last = parts[parts.length - 1].trim();
+      if (isIP(last)) return last;
+    }
   }
   return req.socket?.remoteAddress ?? "unknown";
 }

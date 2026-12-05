@@ -119,8 +119,8 @@ test("notarize input validation and receipt hash determinism", () => {
 test("clientIp honours proxy headers only when TRUST_PROXY", () => {
   const req = { headers: { "x-forwarded-for": "5.5.5.5, 10.0.0.1" }, socket: { remoteAddress: "127.0.0.1" } };
   assert.equal(clientIp(req, false), "127.0.0.1");
-  assert.equal(clientIp(req, true), "5.5.5.5");
-  assert.equal(clientIp({ headers: { "cf-connecting-ip": "6.6.6.6", "x-forwarded-for": "5.5.5.5" }, socket: {} }, true), "6.6.6.6");
+  assert.equal(clientIp(req, true), "10.0.0.1"); // AD-073: the LAST entry (set by the proxy), never the client-controlled leftmost one
+  assert.equal(clientIp({ headers: { "cf-connecting-ip": "6.6.6.6", "x-forwarded-for": "5.5.5.5" }, socket: { remoteAddress: "127.0.0.1" } }, true), "5.5.5.5"); // AD-073: CF-Connecting-IP is ignored
 });
 
 test("HTTP: stats endpoint counts requests, value label on every JSON, free-rate cap returns 429, stats store no IPs", { skip: NEEDS_CHAIN }, async () => {
