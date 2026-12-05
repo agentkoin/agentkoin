@@ -113,7 +113,7 @@ export class OrderIntents {
     const ver = args.intent_version ?? h.intent_version;
     delete h.intent_version;
     if (!signature) {
-      if (this.require) throw new ExchangeError(400, "signature required: EIP-712 OrderIntent signed by buyer", this.suggestion(base));
+      if (this.require) throw new ExchangeError(400, "signature required: EIP-712 OrderIntent signed by buyer", { code: "ORDER_INTENT_REQUIRED", ...this.suggestion(base), next_step: "sign eip712_v2 (when present) or eip712 with the buyer key; resend the same request with signature, expiresAt and nonce from the signed message (and intent_version: 2 for eip712_v2)" });
       const v = await ex.hire(h);
       return { ...v, deprecated: { code: "unsigned_order_deprecated", message: "Unsigned orders are accepted for this release only and will be refused later. Sign an EIP-712 OrderIntent with the buyer key.", orderIntent: this.suggestion(base) }, agentVerification: { orderIntent: "absent", badge: null, caveat: CAVEAT } };
     }

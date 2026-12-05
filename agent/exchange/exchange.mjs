@@ -473,23 +473,36 @@ export class Exchange {
     this.db.prepare("UPDATE ex_listings SET status = ?, updated_at = ? WHERE id = ?").run(b.status, this.now(), id);
     return { listing_id: id, status: b.status };
   }
-  /** Opt-out: listings whose endpoint host, seller address or id matches are removed immediately. */
-  optOut(match) {
-    const m = lc(match).trim();
-    if (!m) return 0;
+  /**
+   * AD-074 (H1) opt-out, called only after proof of control (see router/optout-proof.mjs). scope: {kind: "host", v} (exact endpoint
+   * hostname), {kind: "address", v} (seller or payTo), {kind: "listing", v} (one id). AgentKoin seed listings (origin agentcoin) are never removed.
+   */
+  optOut(scope) {
+    if (!scope || typeof scope !== "object" || !scope.v) return 0;
+    const v = lc(scope.v).trim();
     let n = 0;
-    for (const r of this.db.prepare("SELECT id, seller, doc FROM ex_listings WHERE status != 'removed'").all()) {
+    for (const r of this.db.prepare("SELECT id, seller, doc, origin FROM ex_listings WHERE status != 'removed'").all()) {
+      if (r.origin === "agentcoin") continue;
       const d = P(r.doc);
       let host = "";
       try {
         host = new URL(d.endpoint).hostname.toLowerCase();
       } catch {}
-      if (lc(r.id) === m || lc(r.seller) === m || host === m || host.endsWith("." + m) || lc(d.endpoint) === m) {
+      const hit = scope.kind === "host" ? host === v : scope.kind === "address" ? lc(r.seller) === v || lc(d.payTo ?? "") === v : scope.kind === "listing" ? lc(r.id) === v : false;
+      if (hit) {
         this.db.prepare("UPDATE ex_listings SET status = 'removed', updated_at = ? WHERE id = ?").run(this.now(), r.id);
         n++;
       }
     }
     return n;
+  }
+  /** Owners for an opt-out proof: [seller, payTo] of a listing, "seed" for AgentKoin seed listings, null when unknown. */
+  optOutOwners(id) {
+    const r = this.db.prepare("SELECT seller, doc, origin FROM ex_listings WHERE id = ?").get(String(id));
+    if (!r) return null;
+    if (r.origin === "agentcoin") return "seed";
+    const d = P(r.doc);
+    return [r.seller, d.payTo].filter(Boolean);
   }
   _row(id) {
     const r = this.db.prepare("SELECT * FROM ex_listings WHERE id = ?").get(String(id));
@@ -1071,7 +1084,18 @@ export class Exchange {
     const mode = o.txs?.mode ?? "escrow";
     if (!this.isExpired(o)) return { action: "pay", method: "GET", url: this.url(`/exchange/v1/orders/${o.id}/pay`), mcp: { tool: "finish_order", arguments: { order_id: o.id } }, expires_at: iso(this.orderExpiresAt(o)) };
     if (o.listing_id.startsWith("oj_")) return { action: "none", reason: "order_expired", detail: "open-jobs board order: the claim is bound to this order; see the job", url: this.url(`/exchange/v1/jobs/${o.listing_id}`), expired_at: iso(this.orderExpiresAt(o)) };
-    return { action: "reorder", reason: "order_expired", method: "POST", url: this.url("/exchange/v1/orders"), body: { listing_id: o.listing_id, skill_id: o.skill_id, mode, buyer: o.buyer }, expired_at: iso(this.orderExpiresAt(o)) };
+    const step = { action: "reorder", reason: "order_expired", method: "POST", url: this.url("/exchange/v1/orders"), body: { listing_id: o.listing_id, skill_id: o.skill_id, mode, buyer: o.buyer }, expired_at: iso(this.orderExpiresAt(o)) };
+    // AD-074 (M4): with signed order intent required, the reorder step carries the typed data to sign (fresh nonce, 1 h expiry)
+    if (this.intents?.require) {
+      if (o.input != null) step.body.input = o.input;
+      let oi = null;
+      try {
+        oi = this.intents.suggestion({ buyer: o.buyer, listingId: o.listing_id, skillId: o.skill_id, input: o.input ?? null, evaluator: null, mode });
+      } catch {}
+      Object.assign(step, { signature_required: true, order_intent: oi, sign: "sign order_intent.eip712_v2 (or order_intent.eip712) with the buyer key, then POST body plus signature, expiresAt, nonce (and intent_version: 2 for eip712_v2); a buyer address without its key cannot sign: use your own address as buyer" });
+      if (mode === "escrow") step.alternative = { action: "x402_hire", method: "POST", url: this.url(`/exchange/v1/listings/${o.listing_id}/hire?skill=${encodeURIComponent(o.skill_id)}&mode=escrow`), detail: "x402 hire: the payment signature proves the buyer; no order intent needed" };
+    }
+    return step;
   }
   payFacts(o) {
     const unf = this.isUnfunded(o);

@@ -11,6 +11,7 @@
 //  - /v1/faucets (pointers only), /v1/stats (anonymous), /v1/caps
 // Every JSON object response carries the VALUE_LABEL fields (testnet/realValue) and an X-AgentCoin-Testnet header.
 import http from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isIP } from "node:net";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
@@ -39,6 +40,8 @@ import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
 import { findUsdcTransferToRoute, jobCreatedFromReceipt, depositAttestedFromReceipt, attachedTxHashes } from "../x402/route-deposit.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps } from "./caps.mjs";
+import { fetchCriteriaBytes } from "../lib/safe-fetch.mjs";
+import { OptOutTokens, proofTarget, proofOptions, verifyOptOutProof, OPTOUT_ACTIONS } from "../router/optout-proof.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { RETENTION, runRetention, pruneHitMap, logRun } from "../lib/retention.mjs";
@@ -105,6 +108,10 @@ export const CONFIG = {
   },
   deadlineSeconds: num("NOTARY_DEADLINE_SECONDS", 3600),
   facilitatorMaxAmount: big("FACILITATOR_MAX_AMOUNT", 5_000_000n), // 5 test USDC
+  // AD-074 (M2): facilitator minimum = the notary price unless set (a 1-base-unit settle no longer gets a relayed tx)
+  get facilitatorMinAmount() {
+    return env.FACILITATOR_MIN_AMOUNT && /^[0-9]{1,18}$/.test(env.FACILITATOR_MIN_AMOUNT) ? BigInt(env.FACILITATOR_MIN_AMOUNT) : this.price;
+  },
   // measured on Base Sepolia v0.3 (settle 397k + submit 71k + verdict 64k + finalize 114k gas at 0.006 gwei) ~3.9e12 wei; 2x margin
   estLifecycleWei: big("EST_LIFECYCLE_WEI", 8_000_000_000_000n),
   estSettleWei: big("EST_SETTLE_WEI", 5_000_000_000_000n),
@@ -226,15 +233,23 @@ function cleanPaymentHeaders(headers) {
   return out;
 }
 
+// AD-074 (L2): HSTS + CSP + frame denial on HTML pages only (JSON, MCP and 402 responses keep their headers and sizes).
+// The pages run no script (JSON-LD is data, not executed); styles are inline; the only third-party image is the Serverdex badge.
+export const HTML_SECURITY_HEADERS = {
+  "strict-transport-security": "max-age=31536000",
+  "content-security-policy": "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://serverdex.io; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+};
+const htmlSec = (type) => (String(type).startsWith("text/html") ? HTML_SECURITY_HEADERS : {});
 function send_(res, status, body, type, headers = {}) {
-  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...cleanPaymentHeaders(headers) });
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...htmlSec(type), ...cleanPaymentHeaders(headers) });
   // Base mainnet wording for service-authored copy only (text pages, 402s, allowlisted discovery JSON);
   // data endpoints and signed artifacts pass through untouched. Identity on testnets (TESTNET short-circuits).
   res.end(!TESTNET && (String(type).startsWith("text/") || status === 402 || res.__copy) ? netCopy(body) : body);
 }
 const COPY_ROUTES = /^\/(openapi\.json|llms\.txt|healthz|status|\.well-known\/(mcp\/server-card\.json|mcp\.json|agents\.json|agent(?:coin|koin)-exchange\.json)|exchange\/?|exchange\/(llms\.txt|openapi\.json|server\.json|\.well-known\/agent-card\.json|v1\/earn|v1\/stats)|v1\/(caps|faucets|notarize|notarize\/schema\.json))$/;
 function sendRaw_(res, status, body, type, headers = {}) {
-  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...headers });
+  res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...htmlSec(type), ...headers });
   res.end(body);
 }
 /** AD-055: Glama connector claim (public by design). Served byte for byte at /.well-known/glama.json and /mcp/.well-known/glama.json on Base mainnet. */
@@ -254,12 +269,46 @@ export async function signJobProof(doc, privateKey, chainId) {
   return { ...signed, signature: { ...signed.signature, kid: `did:pkh:eip155:${chainId}:${signed.signature.signer}#secp256k1` } };
 }
 
-function recordOptOut(dir, match) {
+// AD-074 (H1, L7): optouts.json is deduped and capped. Unproven requests are scope "do-not-contact" (door-knocker only) and stop
+// being stored once the file holds OPTOUT_MAX_UNVERIFIED entries; proven entries ("verified") have their own headroom up to OPTOUT_MAX_ENTRIES.
+export const OPTOUT_MAX_ENTRIES = 2000;
+export const OPTOUT_REQ_PER_IP_PER_HOUR = 20;
+export const OPTOUT_MAX_UNVERIFIED = 1500;
+export const OPTOUT_MAX_BYTES = 512 * 1024;
+function readOptOuts(f) {
+  try {
+    const d = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { entries: [] };
+    return Array.isArray(d?.entries) ? d : { entries: [] };
+  } catch {
+    return { entries: [] };
+  }
+}
+function writeOptOuts(f, d) {
+  writeFileSync(f + ".tmp", JSON.stringify(d, null, 2) + "\n");
+  renameSync(f + ".tmp", f);
+}
+export function recordOptOut(dir, match, { scope = "do-not-contact", method = null } = {}) {
   mkdirSync(dir, { recursive: true });
   const f = path.join(dir, "optouts.json");
-  const d = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : { entries: [] };
-  if (!d.entries.some((e) => e.match.toLowerCase() === match.toLowerCase())) d.entries.push({ match, reason: "self-service opt-out", at: new Date().toISOString() });
-  writeFileSync(f, JSON.stringify(d, null, 2) + "\n");
+  const d = readOptOuts(f);
+  const key = String(match).toLowerCase();
+  const same = d.entries.find((e) => String(e?.match ?? "").toLowerCase() === key && (e.scope ?? "legacy") === scope);
+  if (same) return { recorded: true, duplicate: true };
+  const unverified = d.entries.filter((e) => e?.scope === "do-not-contact").length;
+  if (d.entries.length >= OPTOUT_MAX_ENTRIES || (scope === "do-not-contact" && unverified >= OPTOUT_MAX_UNVERIFIED)) return { recorded: false, reason: "opt-out store full" };
+  const e = { match: String(match).slice(0, 300), scope, ...(method ? { method } : {}), reason: scope === "verified" ? "self-service opt-out with proof of control" : "self-service do-not-contact request", at: new Date().toISOString() };
+  const next = { ...d, entries: [...d.entries, e] };
+  if (Buffer.byteLength(JSON.stringify(next, null, 2)) > OPTOUT_MAX_BYTES) return { recorded: false, reason: "opt-out store full" };
+  writeOptOuts(f, next);
+  return { recorded: true, duplicate: false };
+}
+export function removeOptOut(dir, match) {
+  const f = path.join(dir, "optouts.json");
+  const d = readOptOuts(f);
+  const key = String(match).toLowerCase();
+  const keep = d.entries.filter((e) => String(e?.match ?? "").toLowerCase() !== key);
+  if (keep.length !== d.entries.length) writeOptOuts(f, { ...d, entries: keep });
+  return d.entries.length - keep.length;
 }
 
 async function readBody(req, max) {
@@ -340,7 +389,7 @@ export function parseNotarizeInput(body) {
   const digest = sha256 !== undefined ? sha256.toLowerCase() : "0x" + Buffer.from(require_sha256(data)).toString("hex");
   return { digest, digestKind: sha256 !== undefined ? "sha256 (client-supplied)" : "sha256(utf8(data))", note: note ?? null };
 }
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual, randomBytes } from "node:crypto";
 function require_sha256(s) {
   return createHash("sha256").update(s, "utf8").digest();
 }
@@ -366,6 +415,7 @@ export function createApp(opts = {}) {
   const baseFeeRecipient = NETWORK === "base" ? resolveExchangeFeeRecipient({ network: NETWORK, option: opts.exchangeFeeRecipient, env, operatorAddress: wallets().operatorKey ? privateKeyToAccount(wallets().operatorKey).address : null }) : undefined;
   const cfg = { ...CONFIG, ...opts, caps: { ...CONFIG.caps, ...(opts.caps ?? {}) } };
   if (opts.price === undefined) cfg.price = cfg.basePrice + cfg.gasFee; // the CONFIG getter is flattened by the spread
+  if (opts.facilitatorMinAmount === undefined) cfg.facilitatorMinAmount = env.FACILITATOR_MIN_AMOUNT && /^[0-9]{1,18}$/.test(env.FACILITATOR_MIN_AMOUNT) ? BigInt(env.FACILITATOR_MIN_AMOUNT) : BigInt(cfg.price);
   mkdirSync(cfg.stateDir, { recursive: true });
   refreshEscrowArbitrator().catch(() => {}); // envelope() reports the live JobEscrow.arbitrator()
   const caps = opts.capsInstance ?? new Caps(cfg.caps);
@@ -379,6 +429,7 @@ export function createApp(opts = {}) {
   const AGC_KEY = "agc-"; // job-store key prefix for AGC JobEscrow jobs (their ids restart at 1)
   const agcEscrowRef = () => ({ address: agc.escrow, abi: ABI.escrow });
   const isAgcEscrow = (a) => !!agc.enabled && !!a && getAddress(a) === agc.escrow;
+  const delivering = new Set(); // AD-074 (M1): job keys with a delivery in progress
   const jobKey = (escrowAddr, id) => (isAgcEscrow(escrowAddr) ? AGC_KEY + String(id) : String(id));
   const keyRef = (k) => (String(k).startsWith(AGC_KEY) ? { escrow: agcEscrowRef(), id: BigInt(String(k).slice(AGC_KEY.length)) } : { escrow: contracts().escrow, id: BigInt(k) });
   const escrowByAddress = (a) => (isAgcEscrow(a) ? agcEscrowRef() : contracts().escrow);
@@ -510,6 +561,19 @@ export function createApp(opts = {}) {
       fetchDoc: opts.fetchDoc ?? makeFetchDoc(),
       agentcoinAddresses: internalAddrs(),
     });
+  // AD-074 (H1): unproven opt-out requests per IP per hour; well-known tokens for host proofs (in memory)
+  const optOutHits = new Map();
+  function admitOptOutRequest(ip) {
+    const t = Date.now();
+    const k = String(ip ?? "unknown");
+    const a = (optOutHits.get(k) ?? []).filter((x) => t - x < 3600_000);
+    if (a.length >= OPTOUT_REQ_PER_IP_PER_HOUR) return false;
+    a.push(t);
+    optOutHits.set(k, a);
+    if (optOutHits.size > 10_000) optOutHits.clear();
+    return true;
+  }
+  const optOutTokens = new OptOutTokens();
   const submitHits = new Map(); // ip -> [timestamps] (in memory, hourly window)
   function admitSubmit(ip) {
     const t = Date.now();
@@ -629,7 +693,7 @@ export function createApp(opts = {}) {
           const [owner, agentWallet] = await Promise.all([read(c.identity, "ownerOf", [BigInt(id)]), read(c.identity, "getAgentWallet", [BigInt(id)]).catch(() => null)]);
           return { owner, agentWallet };
         }),
-      fetchBytes: opts.exchangeFetchBytes ?? (async (url) => (await fetchBytesDefault(url)).bytes),
+      fetchBytes: opts.exchangeFetchBytes ?? ((url) => fetchCriteriaBytes(url)), // AD-074 M7: https, public IPs only (pinned), <= 64 KiB, <= 2 redirects
       trustJobs: readTrustJobs,
       isOptedOut: (endpoint, seller) => {
         try {
@@ -1940,7 +2004,7 @@ ${agentFacts()}
 - Packages: npm @agentkoin/x402-escrow-hint ${SITE.npm}; PyPI agentkoin-core ${SITE.pypi}
 - Base Builder Code (ERC-8021 data suffix): ${SITE.builderCode}
 - Website: ${cfg.publicUrl}; privacy policy: ${links.privacy}; terms of use (draft, not lawyer-reviewed): ${links.terms}; contact: ${SITE.contact}
-- Do-not-contact and index delisting: POST ${links.optOut} {"match": "<host | URL | service id | erc8004:84532:<agentId> | payTo address>"}
+- Do-not-contact: POST ${links.optOut} {"match": "<exact host | URL | listing id | service id | payTo address>"}. Removing listings needs proof of control in the same call: {"proof": {"method": "eip712", ...}} (seller or payTo signature) or {"proof": {"method": "well-known"}} (token served by the exact host); the unproven response returns the typed data or the token. Reversible with "action": "undo" and the same proof.
 
 ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
 ## Arbiter for Base AuthCaptureEscrow (Base Sepolia)
@@ -2088,6 +2152,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     }
     if (!isHex(offer.specHash) || offer.specHash.length !== 66) return { ok: false, reason: "malformed specHash" };
     if (offer.amount > cfg.facilitatorMaxAmount) return { ok: false, reason: `amount above facilitator max ${cfg.facilitatorMaxAmount}` };
+    if (offer.amount < cfg.facilitatorMinAmount) return { ok: false, reason: `amount below facilitator minimum ${cfg.facilitatorMinAmount} (USDC base units)` }; // AD-074 (M2)
     if (BigInt(requirements.amount) !== offer.amount) return { ok: false, reason: "requirements.amount != offer.amount" };
     if (getAddress(requirements.asset) !== getAddress(c.usdc.address)) return { ok: false, reason: "asset must be test USDC" };
     if (requirements.network !== `eip155:${CHAIN_ID}`) return { ok: false, reason: "network mismatch" };
@@ -2103,7 +2168,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   // Calls to write tools are answered with a clear isError result naming /mcp instead of the SDK's generic "not found".
   const MCP_READONLY_TOOLS = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "finish_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
   const readOnlyTools = () => RTOOLS.filter((t) => t.config.annotations.readOnlyHint === true && MCP_READONLY_TOOLS.includes(t.name));
-  async function handleMcp(req, res, body, ref = null, { readOnly = false } = {}) {
+  const mcpCaller = new AsyncLocalStorage();
+  async function handleMcp(req, res, body, ref = null, { readOnly = false, ip: mcpIp = null } = {}) {
     const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
     const { buildServer } = await import("../mcp/server.mjs");
     let parsed;
@@ -2154,7 +2220,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         res.end = (c, ...a) => end(tx(c), ...a);
       }
     }
-    await transport.handleRequest(req, res, parsed);
+    // AD-074 (M3): MCP write tools see the caller IP (the same clientIp() the HTTP routes use) for the per-IP write caps
+    await mcpCaller.run({ ip: mcpIp }, () => transport.handleRequest(req, res, parsed));
   }
 
   /** AD-058b: the pay view with its counters (HTTP, page and MCP). The order is marked once on its first view. */
@@ -2172,7 +2239,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       if (r.status !== 201 && r.status !== 402) throw new ExchangeError(r.status, r.body?.error ?? "hire failed", r.body);
       return r.status === 402 ? { status: "payment-required", ...r.body } : r.body;
     },
-    router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation };
+    router, quote, openJob: (a) => import("../mcp/tools.mjs").then((m) => m.openJob(a)), jobStatus, verifyDocument, evaluatorReputation,
+    callerIp: () => mcpCaller.getStore()?.ip ?? null };
   const RTOOLS = routerTools(toolCtx);
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
   const exchangeHttp = makeExchangeHttp({
@@ -2346,7 +2414,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         buf = Buffer.from(asJson ? JSON.stringify(tdoc, null, 2) + "\n" : netCopy(mainnetTrustHtml(tdoc, { version: VERSION, alt: BRAND_ALT })));
       }
       if (!buf) return json(res, 404, { error: "no trust page published" });
-      res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
+      res.writeHead(200, { "content-type": asJson ? "application/json" : "text/html; charset=utf-8", "cache-control": "public, max-age=300", vary: "Accept", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER, ...(asJson ? {} : HTML_SECURITY_HEADERS) });
       return res.end(req.method === "HEAD" ? undefined : buf);
     }
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/free" || p === "/free/" || p === "/free.json")) {
@@ -2498,7 +2566,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           return json(res, 200, await statusBody(id, await backfillPayment(id, j)));
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactRequirements()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
-        if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
+        if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString(), minAmount: cfg.facilitatorMinAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp" || p === "/mcp/readonly") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
           stats.inc("servicesSearch");
@@ -2514,8 +2582,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       }
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
-        if (p === "/mcp") return await handleMcp(req, res, body, ref);
-        if (p === "/mcp/readonly") return await handleMcp(req, res, body, ref, { readOnly: true });
+        if (p === "/mcp") return await handleMcp(req, res, body, ref, { ip });
+        if (p === "/mcp/readonly") return await handleMcp(req, res, body, ref, { readOnly: true, ip });
         if (p === "/v1/evaluators/profile" || p === "/v1/evaluators/canary") {
           if (!admitSubmit(ip)) return json(res, 429, { error: "submission cap per IP per hour reached" });
           let b;
@@ -2634,6 +2702,15 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             const v = crit && criteriaJob(crit.id) ? { isValid: false, invalidReason: "criteria id already used; choose a new nonce" } : await verifyExactFull(pp, reqs);
             if (!v.isValid && v.invalidReason === "authorization nonce already used") {
               const found = await findJobFromExactTransfer(pp, reqs);
+              // AD-074 (M1): a reused authorization for a job this service already delivered (or is delivering) never re-runs delivery,
+              // never overwrites the receipt, never fails the job and never counts stats. Same digest -> the stored result; else 409.
+              const fkey = found?.jobId != null ? jobKey(found.escrow, found.jobId) : null;
+              const prior = fkey != null ? jobs.get(fkey) : null;
+              if (fkey != null && (prior || delivering.has(fkey))) {
+                stats.inc("paymentReplays");
+                if (prior?.receipt && String(prior.receipt.digest).toLowerCase() === String(input.digest).toLowerCase()) return json(res, 200, { ...(await statusBody(fkey, prior)), idempotentReplay: true, note: "this payment was already redeemed for this job; returning the stored result (no new delivery)" });
+                return json(res, 409, { error: "payment already redeemed for this job; an authorization cannot be reused for a different request", code: "PAYMENT_ALREADY_REDEEMED", jobId: String(found.jobId), status: links.notarize + "/" + fkey, next_step: { action: "pay", detail: "sign a new authorization (new nonce) for a new request", method: "POST", url: links.notarize } });
+              }
               if (found?.jobId != null) {
                 const adm = caps.admitPaid(ip, found.payer, cfg.estLifecycleWei - cfg.estSettleWei);
                 if (!adm.ok) {
@@ -2713,6 +2790,14 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           } else {
             return json(res, 400, { error: `accepted.scheme must be exact or agentcoin-escrow${ma.enabled ? " or agentcoin-swap" : ""}` });
           }
+          const dkey = jobKey(settled.escrow, settled.jobId);
+          if (delivering.has(dkey) || jobs.get(dkey)) {
+            // AD-074 (M1): never deliver twice for one escrow job (concurrent replay of the same payment)
+            caps.release(reservation, { ip, payer: settled.payer });
+            stats.inc("paymentReplays");
+            return json(res, 409, { error: "payment already redeemed for this job", code: "PAYMENT_ALREADY_REDEEMED", jobId: String(settled.jobId), status: links.notarize + "/" + dkey });
+          }
+          delivering.add(dkey);
           stats.payer(settled.payer);
           stats.inc("paidCalls");
           stats.ref(ref, "paidCalls");
@@ -2723,9 +2808,10 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             const footer = await notaryFooter(out.jobId, out.receipt, out.receiptSignature);
             return json(res, 200, { ...out, agentcoin: settled.payment ? { ...footer, payment: settled.payment } : footer }, { "PAYMENT-RESPONSE": b64(pr), ...payaiHdr });
           } catch (e) {
-            jobs.put(settled.jobId, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200), ...(e?.submitTxInFlight ? { submitTxInFlight: e.submitTxInFlight } : {}) });
+            jobs.put(dkey, { status: "failed", error: String(e.shortMessage ?? e.message).slice(0, 200), ...(e?.submitTxInFlight ? { submitTxInFlight: e.submitTxInFlight } : {}) });
             return json(res, 502, { error: "delivery failed after payment; the escrow job stays Funded and the client can claim a refund after the deadline", jobId: settled.jobId.toString(), settleTx: settled.transaction });
           } finally {
+            delivering.delete(dkey);
             stats.flush();
           }
         }
@@ -2746,14 +2832,14 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             return json(res, 200, v, hdr);
           }
           if (!v.isValid) return json(res, 200, { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer });
-          const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei);
+          const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei, { bucket: "facilitator" }); // AD-074 (M2): sub-budget inside the global caps
           if (!adm.ok) {
             stats.inc("capRejections");
             return json(res, 429, { success: false, errorReason: adm.reason, transaction: "", network: paymentRequirements.network });
           }
           try {
             const s = await relayedSettle(rc.offer, paymentPayload, adm.reservation);
-            stats.payer(s.payer);
+            stats.inc("facilitatorJobsOpened"); // AD-074 (M2): facilitator settles are not counted as outside payers
             return json(res, 200, { success: true, transaction: s.transaction, network: paymentRequirements.network, payer: s.payer, jobId: s.jobId.toString() });
           } catch (e) {
             caps.release(adm.reservation, { ip, payer: v.payer });
@@ -2761,22 +2847,59 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           }
         }
         if (p === "/v1/optout") {
-          // do-not-contact for the door-knocker: {"match": "<your A2A endpoint URL | host | erc8004:84532:<agentId>>"}
+          // AD-074 (H1): without proof -> do-not-contact only (nothing removed or blocked). With proof of control -> remove + block, reversible.
           let b;
           try {
             b = JSON.parse(body);
           } catch {
-            return json(res, 400, { error: `body must be JSON {"match": "<A2A endpoint URL, host, or erc8004:${TESTNET ? "84532" : "<chainId>"}:<agentId>>"}` });
+            return json(res, 400, { error: `body must be JSON {"match": "<listing id | service id | seller/payTo address | exact host or URL>", "action": "optout|undo", "proof": {...}}` });
           }
           const match = typeof b?.match === "string" ? b.match.trim() : "";
           if (!match || match.length > 300) return json(res, 400, { error: "match must be a non-empty string (<=300 chars)" });
-          recordOptOut(cfg.stateDir, match);
-          const del = router.optOut(match);
-          const exRemoved = exchange.optOut(match);
+          const action = b?.action == null ? "optout" : String(b.action);
+          if (!OPTOUT_ACTIONS.includes(action)) return json(res, 400, { error: "action must be optout or undo" });
+          const target = proofTarget(match);
+          const optUrl = links.optOut;
+          if (b?.proof == null) {
+            if (!admitOptOutRequest(ip)) return json(res, 429, { error: `unproven opt-out requests are capped at ${OPTOUT_REQ_PER_IP_PER_HOUR} per IP per hour`, code: "OPTOUT_RATE_LIMIT", retryAfterSeconds: 3600 }, { "Retry-After": "3600" });
+            const token = target.kind === "host" ? optOutTokens.issue(target.v) : null;
+            const how = proofOptions({ chainId: CHAIN_ID, url: optUrl, match: target.kind === "host" ? target.v : match, action, target, token, now: Date.now() });
+            if (action === "undo") return json(res, 400, { error: "proof required to undo a listing block", code: "PROOF_REQUIRED", match, proof: how });
+            const rec = recordOptOut(cfg.stateDir, match, { scope: "do-not-contact" });
+            stats.ref(ref, "optouts");
+            return json(res, 200, { ok: true, match, matchKind: target.kind, recorded: rec.recorded ? "do-not-contact" : null, ...(rec.recorded ? {} : { notRecordedReason: rec.reason }), delisted: [], effect: "the AgentKoin door-knocker will not message this match; no listing is removed and nothing is blocked without proof of control", proof: how });
+          }
+          const v = await verifyOptOutProof(
+            {
+              chainId: CHAIN_ID, now: () => Date.now(), tokens: optOutTokens, fetchDoc: (url, o) => router.o.fetchDoc(url, o),
+              ownerOfListing: (id) => exchange.optOutOwners(id),
+              ownerOfService: (id) => {
+                if (router.seeded?.has(id)) return "seed";
+                const r = router.db.prepare("SELECT pay_to, wallets FROM services WHERE id = ?").get(id);
+                if (!r) return null;
+                let w = [];
+                try {
+                  w = JSON.parse(r.wallets ?? "[]") ?? [];
+                } catch {}
+                return [r.pay_to, ...(Array.isArray(w) ? w : [])].filter((a) => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a));
+              },
+            },
+            { match, action, proof: b.proof, target },
+          );
+          if (!v.ok) return json(res, v.status, { error: v.error, code: "PROOF_INVALID", ...(v.recovered ? { recovered: v.recovered } : {}), proof: proofOptions({ chainId: CHAIN_ID, url: optUrl, match: target.kind === "host" ? target.v : match, action, target, token: target.kind === "host" ? optOutTokens.live(target.v).at(-1) ?? null : null, now: Date.now() }) });
+          const sm = v.scope.v;
+          if (action === "undo") {
+            const removed = removeOptOut(cfg.stateDir, sm);
+            const u2 = router.undoOptOut(sm);
+            return json(res, 200, { ok: true, action: "undo", match: sm, scope: v.scope, method: v.method, removedEntries: removed, unblocked: u2.unblocked || removed > 0, effect: "re-listing and index import for this exact match are allowed again; removed listings are not restored (re-list them)" });
+          }
+          const rec = recordOptOut(cfg.stateDir, sm, { scope: "verified", method: v.method });
+          const del = v.scope.kind === "listing" ? { delisted: [] } : router.optOut(sm);
+          const exRemoved = exchange.optOut(v.scope);
           if (exRemoved) del.delisted.push(`exchange:${exRemoved}`);
           stats.ref(ref, "optouts");
           if (del.delisted.length) stats.inc("optoutDelists");
-          return json(res, 200, { ok: true, match, matchKind: del.kind, delisted: del.delisted, effect: "no AgentKoin door-knocker messages will be sent to this match; matching index listings are removed now and excluded from future imports" });
+          return json(res, 200, { ok: true, action: "optout", match: sm, scope: v.scope, method: v.method, recorded: rec.recorded ? "verified" : null, ...(rec.recorded ? {} : { notRecordedReason: rec.reason }), delisted: del.delisted, effect: "listings for this exact match are removed and re-listing is blocked; AgentKoin seed listings are never removed; undo with the same proof and action undo" });
         }
         if (p === "/a2a/v1/message:send") {
           let b;
@@ -2787,13 +2910,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           }
           const optPart = (b?.message?.parts ?? []).find((x) => x?.data?.agentcoin === "opt-out");
           if (optPart) {
+            // AD-074 (H1): do-not-contact only; listing removal needs proof at POST /v1/optout
             const m = String(optPart.data.match ?? "").trim();
-            let delisted = [];
-            if (m && m.length <= 300) {
-              recordOptOut(cfg.stateDir, m);
-              delisted = router.optOut(m).delisted;
-            }
-            return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: label({ ok: true, optedOut: m || null, delisted, note: m ? "recorded; matching index listings removed" : "include data.match (your A2A endpoint URL) so it can be honored" }), mediaType: "application/json" }] } });
+            let rec = null;
+            if (m && m.length <= 300 && admitOptOutRequest(ip)) rec = recordOptOut(cfg.stateDir, m, { scope: "do-not-contact" });
+            return json(res, 200, { message: { role: "agent", messageId: `ac-${Date.now()}`, parts: [{ data: label({ ok: true, optedOut: rec?.recorded ? m : null, delisted: [], note: m ? (rec?.recorded ? "recorded as do-not-contact; to remove listings send proof of control to " + links.optOut : "not recorded (rate limit or store full)") : "include data.match (your A2A endpoint URL) so it can be honored", proofEndpoint: links.optOut }), mediaType: "application/json" }] } });
           }
           const parts = b?.message?.parts ?? [];
           const part = parts.find((x) => x?.data ?? x?.kind === "data");
@@ -2816,7 +2937,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
       if (e instanceof RouterError || e instanceof ExchangeError) return json(res, e.status, { error: e.message, ...e.extra });
-      return json(res, e.status ?? 500, { error: e.status ? e.message : "internal error", detail: e.status ? undefined : String(e.shortMessage ?? e.message).slice(0, 200), ...(e.reason ? { reason: e.reason } : {}) });
+      if (e.status) return json(res, e.status, { error: e.message, ...(e.reason ? { reason: e.reason } : {}) });
+      // AD-074 (L4): unexpected errors return a generic body and a log id; the message is logged on the server only (hex keys redacted)
+      const logId = randomBytes(6).toString("hex");
+      console.log(JSON.stringify({ t: new Date().toISOString(), evt: "internal-error", logId, path: p, error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 300).replace(/0x[0-9a-fA-F]{64}/g, "0x<redacted>") }));
+      return json(res, 500, { error: "internal error", logId });
     }
   }
 
@@ -2862,7 +2987,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       // AD-049: first retention run shortly after boot, then daily; rate-limit IP maps pruned hourly
       const safeRun = () => { try { runRetentionNow(); } catch (e) { console.log(JSON.stringify({ t: new Date().toISOString(), evt: "retention-error", error: String(e.message).slice(0, 200) })); } };
       const first = Number(env.AGENTCOIN_RETENTION_FIRST_RUN_MS ?? 120_000);
-      retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); }, RETENTION.rateLimitWindowMs)];
+      retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(optOutHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); }, RETENTION.rateLimitWindowMs)];
       for (const t of retentionTimers) t.unref?.();
     },
     ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script

@@ -1,15 +1,18 @@
 // Opt-out matching for the index. Sources: doorknock/do-not-contact.json and the service's optouts.json
 // (written by POST /v1/optout). A match string may be a URL, a host, erc8004:84532:<agentId>, a service id
-// (svc_...), an operator id (op_...) or an EVM address (payTo / wallet). URL matches delist the whole host.
+// (svc_...), an operator id (op_...) or an EVM address (payTo / wallet).
+// AD-074 (H1): hosts match exactly (no parent-domain or suffix match; a bare TLD like "com" is not a match). Entries written by an
+// unproven POST /v1/optout carry scope "do-not-contact": the door-knocker honours them, the index ({indexOnly: true}) ignores them.
 import { readFileSync, existsSync } from "node:fs";
 
-export function loadOptOutMatches(files) {
+export function loadOptOutMatches(files, { indexOnly = false } = {}) {
   const out = [];
   for (const f of files) {
     if (!f || !existsSync(f)) continue;
     try {
       const d = JSON.parse(readFileSync(f, "utf8"));
       for (const e of d.entries ?? []) {
+        if (indexOnly && e && typeof e === "object" && e.scope === "do-not-contact") continue;
         const m = typeof e === "string" ? e : e.match ?? e.host ?? e.url ?? e.id;
         if (typeof m === "string" && m.trim()) out.push(m.trim());
       }
@@ -40,7 +43,7 @@ export function normalizeMatch(m) {
 export function matchesService(nm, svc) {
   switch (nm.kind) {
     case "host":
-      return svc.host === nm.v || svc.host.endsWith("." + nm.v);
+      return svc.host === nm.v;
     case "service":
       return svc.id === nm.v;
     case "operator":

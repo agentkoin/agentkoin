@@ -82,11 +82,14 @@ test("parse: x402 Bazaar item -> skill with price, Sepolia preferred, request te
   assert.equal(buildService({ protocol: "mcp", host: "h", skills: [], source: {} }).metadataHash, buildService({ protocol: "mcp", host: "h", skills: [], source: { other: 1 } }).metadataHash);
 });
 
-test("opt-out matching: host covers subdomains, erc8004 only on 84532, address, service id", () => {
+test("opt-out matching: exact host only (AD-074), erc8004 only on 84532, address, service id", () => {
   const svc = { id: "svc_0123456789abcdef", operatorId: "op_0123456789abcdef", host: "api.foo.example", erc8004AgentId: "9", payTo: seller.address, wallets: [seller.address] };
-  assert.ok(matchesService(normalizeMatch("https://foo.example/a2a"), svc));
-  assert.ok(matchesService(normalizeMatch("foo.example"), svc));
+  assert.ok(!matchesService(normalizeMatch("https://foo.example/a2a"), svc), "parent host does not cover subdomains");
+  assert.ok(!matchesService(normalizeMatch("foo.example"), svc));
+  assert.ok(matchesService(normalizeMatch("https://api.foo.example/a2a"), svc));
+  assert.ok(matchesService(normalizeMatch("api.foo.example"), svc));
   assert.ok(!matchesService(normalizeMatch("oo.example"), svc));
+  assert.equal(normalizeMatch("com").kind, "none", "a bare TLD is not a match");
   assert.ok(matchesService(normalizeMatch("erc8004:84532:9"), svc));
   assert.ok(!matchesService(normalizeMatch("erc8004:1:9"), svc));
   assert.ok(matchesService(normalizeMatch(seller.address.toLowerCase()), svc));
@@ -156,23 +159,25 @@ test("route: ranks by text match, budget filter, quote source labels, request pe
   r.close();
 });
 
-test("opt-out: one call delists every listing for the host and blocks re-import and submit", async () => {
+test("opt-out: one call delists the exact host (AD-074: not its parent or siblings) and blocks re-import and submit; undo reverses", async () => {
   const { r, d, docs } = mkRouter();
   r.importSeed();
   const before = r.stats().services;
-  const res = r.optOut("https://translate-farm.example/anything");
-  assert.equal(res.delisted.length, 30);
-  assert.equal(r.stats().services, before - 30);
-  assert.equal(r.search({ q: "Translator" }).results.filter((x) => x.host.endsWith("translate-farm.example")).length, 0);
-  // a changed seed (new hash) does not bring them back
+  assert.equal(r.optOut("https://translate-farm.example/anything").delisted.length, 0, "parent host match removes no subdomain listings");
+  const res = r.optOut("https://t1.translate-farm.example/anything");
+  assert.equal(res.delisted.length, 1);
+  assert.equal(r.stats().services, before - 1);
+  // a changed seed (new hash) does not bring it back
   const s2 = seedServices();
   s2.push(buildService({ protocol: "mcp", host: "new.example", skills: [], source: {} }));
   r.o.seedFile = writeSeed(d, s2);
   const imp = r.importSeed();
-  assert.equal(imp.skippedOptedOut, 30);
-  assert.equal(r.stats().services, before - 30 + 1);
+  assert.equal(imp.skippedOptedOut, 1);
   docs.set("https://t1.translate-farm.example/.well-known/agent-card.json", { status: 200, body: { name: "x", skills: [] } });
   await assert.rejects(r.submit({ url: "https://t1.translate-farm.example/.well-known/agent-card.json" }), /opted out/);
+  // reversible
+  assert.equal(r.undoOptOut("t1.translate-farm.example").unblocked, true);
+  assert.equal(r._optedOutHost("t1.translate-farm.example"), false);
   // by service id and by payTo address
   const tr = seedServices()[0].id;
   assert.deepEqual(r.optOut(tr).delisted, [tr]);
@@ -401,7 +406,7 @@ test("tools: exactly seven (get_order read-only, record_payment write), factual 
 
 test("HTTP: /v1/services, /v1/route, /v1/optout delists, A2A data + text fallback, MCP lists seven router + ten Exchange tools, index dump", async () => {
   const { createApp } = await import("../service/app.mjs");
-  const { r, d } = mkRouter();
+  const { r, d, docs } = mkRouter();
   r.importSeed();
   const app = createApp({ stateDir: d, publicUrl: "http://127.0.0.1:0", router: r, caps: { freePerIpPerHour: 1000 } });
   await new Promise((ok) => app.server.listen(0, "127.0.0.1", ok));
@@ -418,7 +423,13 @@ test("HTTP: /v1/services, /v1/route, /v1/optout delists, A2A data + text fallbac
     const rt = await (await post("/v1/route", { task: "summarize a web page", budget: "100000" })).json();
     assert.ok(rt.candidates?.some((c) => c.host === "agent.example"), JSON.stringify(rt).slice(0, 400));
     assert.equal((await post("/v1/route", { task: 5 })).status, 400);
-    const oo = await (await post("/v1/optout", { match: "https://agent.example/a2a" })).json();
+    // AD-074: without proof -> do-not-contact only; with the well-known token on the exact host -> delisted
+    const oo0 = await (await post("/v1/optout", { match: "https://agent.example/a2a" })).json();
+    assert.deepEqual(oo0.delisted, []);
+    assert.equal(oo0.recorded, "do-not-contact");
+    assert.equal((await fetch(base + `/v1/services/${seedServices()[2].id}`)).status, 200);
+    docs.set("https://agent.example/.well-known/agentcoin-claim", { status: 200, body: oo0.proof.wellKnown.serve.content });
+    const oo = await (await post("/v1/optout", { match: "https://agent.example/a2a", proof: { method: "well-known" } })).json();
     assert.deepEqual(oo.delisted, [seedServices()[2].id]);
     assert.equal((await fetch(base + `/v1/services/${seedServices()[2].id}`)).status, 404);
     const a2a = await (await post("/a2a/v1/message:send", { message: { role: "user", messageId: "1", parts: [{ text: "translate text to German" }] } })).json();

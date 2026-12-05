@@ -15,6 +15,7 @@ import { makeFooter } from "../lib/footer.mjs";
 import { privateKeyToAccount } from "viem/accounts";
 import { buildService, serviceFromDocument, UNTRUSTED_FIELDS, operatorId, hostOf } from "./parse.mjs";
 import { normalizeMatch, matchesService, loadOptOutMatches } from "./optout.mjs";
+import { safeFetch } from "../lib/safe-fetch.mjs";
 
 export const ROUTER_VERSION = "agentcoin-router/0.1";
 export const CHAIN_ID = 84532;
@@ -146,12 +147,8 @@ export class Router {
 
   // ---------------- writes: listings ----------------
   _optedOutHost(host) {
-    const op = this.q.getOp.get(host);
-    if (op?.opted_out) return true;
-    // parent-domain host opt-outs
-    const parts = host.split(".");
-    for (let i = 1; i < parts.length - 1; i++) if (this.q.getOp.get(parts.slice(i).join("."))?.opted_out) return true;
-    return false;
+    // AD-074: exact host only (a parent-domain opt-out no longer blocks other hosts under it)
+    return !!this.q.getOp.get(host)?.opted_out;
   }
   _isOptedOut(svc) {
     if (this._optedOutHost(svc.host)) return true;
@@ -200,7 +197,7 @@ export class Router {
 
   /** Load opt-out match files and delist matching services. */
   applyOptOutFiles(files = this.o.optOutFiles ?? []) {
-    const ms = loadOptOutMatches(files);
+    const ms = loadOptOutMatches(files, { indexOnly: true });
     this._optMatches = ms.map(normalizeMatch).filter((m) => m.kind !== "none");
     let n = 0;
     for (const m of ms) n += this.optOut(m, { record: false }).delisted.length;
@@ -213,7 +210,7 @@ export class Router {
     if (nm.kind === "none") return { delisted: [], kind: "none" };
     if (record) (this._optMatches ??= []).push(nm);
     let rows;
-    if (nm.kind === "host") rows = this.db.prepare("SELECT id, operator_id, host, erc8004_agent_id, pay_to, wallets FROM services WHERE host = ? OR host LIKE ?").all(nm.v, `%.${nm.v}`);
+    if (nm.kind === "host") rows = this.db.prepare("SELECT id, operator_id, host, erc8004_agent_id, pay_to, wallets FROM services WHERE host = ?").all(nm.v);
     else if (nm.kind === "service") rows = this.db.prepare("SELECT id, operator_id, host, erc8004_agent_id, pay_to, wallets FROM services WHERE id = ?").all(nm.v);
     else if (nm.kind === "operator") rows = this.db.prepare("SELECT id, operator_id, host, erc8004_agent_id, pay_to, wallets FROM services WHERE operator_id = ?").all(nm.v);
     else if (nm.kind === "erc8004") rows = nm.chain === "84532" ? this.db.prepare("SELECT id, operator_id, host, erc8004_agent_id, pay_to, wallets FROM services WHERE erc8004_agent_id = ?").all(nm.v) : [];
@@ -226,13 +223,22 @@ export class Router {
         this.q.delSvc.run(r.id);
         this.q.delFts.run(r.id);
       }
-      const hosts = new Set(rows.filter((r) => !this.seeded.has(r.id)).map((r) => r.host));
-      if (nm.kind === "host") hosts.add(nm.v);
-      if (nm.kind === "operator" || nm.kind === "service") for (const r of rows) hosts.add(r.host);
-      for (const h of hosts) if (!this._seededHost(h)) this.q.optOp.run(operatorId(h), h, t, String(match).slice(0, 300));
+      // AD-074: only a host match blocks a host. An address / service / operator match blocks that match only (kept in _optMatches),
+      // so one seller's opt-out never blocks other sellers on a shared host.
+      if (nm.kind === "host" && !this._seededHost(nm.v)) this.q.optOp.run(operatorId(nm.v), nm.v, t, String(match).slice(0, 300));
     });
     tx();
     return { delisted: rows.filter((r) => !this.seeded.has(r.id)).map((r) => r.id), kind: nm.kind };
+  }
+  /** AD-074: reverse a proven opt-out (same proof). Removes the in-memory match and the host block; listings are not restored (re-list). */
+  undoOptOut(match) {
+    const nm = normalizeMatch(match);
+    if (nm.kind === "none") return { kind: "none", unblocked: false };
+    const before = (this._optMatches ?? []).length;
+    this._optMatches = (this._optMatches ?? []).filter((m) => !(m.kind === nm.kind && m.v === nm.v));
+    let unblocked = before !== this._optMatches.length;
+    if (nm.kind === "host") unblocked = this.db.prepare("UPDATE operators SET opted_out = 0, opted_out_at = NULL, opt_out_match = NULL WHERE host = ? AND opted_out = 1").run(nm.v).changes > 0 || unblocked;
+    return { kind: nm.kind, unblocked };
   }
   _seededHost(h) {
     return [...this.seeded.values()].some((s) => s.host === h);
@@ -762,54 +768,36 @@ export class Router {
     return {
       v: "agentcoin-index/0.1", generatedAt: iso(this.now()), testnet: TESTNET, realValue: !TESTNET, total: st.services, count: rows.length,
       nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
-      listingPolicy: { unclaimed: "mirrors only metadata the operator publishes (A2A card, x402 catalog entry, MCP registry entry, ERC-8004 registration); unverified unless evidence is attached", optOut: { method: "POST", url: `${this.publicUrl}/v1/optout`, body: { match: `<host | URL | service id | erc8004:${TESTNET ? "84532" : "<chainId>"}:<agentId> | payTo address>` }, effect: "matching listings are removed immediately and excluded from future imports" }, untrustedFields: UNTRUSTED_FIELDS },
+      listingPolicy: { unclaimed: "mirrors only metadata the operator publishes (A2A card, x402 catalog entry, MCP registry entry, ERC-8004 registration); unverified unless evidence is attached", optOut: { method: "POST", url: `${this.publicUrl}/v1/optout`, body: { match: `<exact host | URL | service id | payTo address>`, proof: "<optional: {method: eip712|well-known, ...}>" }, effect: "without proof: do-not-contact only; with proof of control (payTo EIP-712 signature or a well-known token on the exact host): matching listings are removed and excluded from future imports; reversible with the same proof and action undo" }, untrustedFields: UNTRUSTED_FIELDS },
       sources: st.seed?.inputs ?? null,
       services: rows.map((r) => ({ ...this._compact(r), operatorId: r.operator_id, payTo: r.pay_to, erc8004AgentId: r.erc8004_agent_id, source: P(r.source), metadataHash: r.metadata_hash, lastChecked: iso(r.last_checked) })),
     };
   }
 }
 
-/** SSRF-guarded GET for public metadata: https only, public IPs only, no redirects, size + time limits. */
-export function makeFetchDoc({ timeoutMs = 8000, maxBytes = 1_000_000, userAgent = "agentcoin-index/0.1 (GET public metadata; testnet)" } = {}) {
+/** SSRF-guarded GET for public metadata: https only, public IPs only (AD-074: one DNS answer, connection pinned to it), no redirects, size + time limits. */
+export function makeFetchDoc({ timeoutMs = 8000, maxBytes = 1_000_000, userAgent = "agentcoin-index/0.1 (GET public metadata; testnet)", lookup, request } = {}) {
   return async function fetchDoc(url, { text = false } = {}) {
-    const u = new URL(url);
-    if (u.protocol !== "https:") return { status: 0, error: "https only" };
-    const dns = await import("node:dns/promises");
-    const net = await import("node:net");
-    const addrs = net.isIP(u.hostname) ? [{ address: u.hostname }] : await dns.lookup(u.hostname, { all: true }).catch(() => []);
-    if (!addrs.length) return { status: 0, error: "dns" };
-    const priv = (a) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|fc|fd|fe80|::ffff:(127|10|192\.168)\.)/i.test(a);
-    if (addrs.some((a) => priv(a.address))) return { status: 0, error: "private address" };
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    let u;
     try {
-      const r = await fetch(url, { method: "GET", headers: { "user-agent": userAgent, accept: "application/json" }, redirect: "manual", signal: ctl.signal });
-      const reader = r.body?.getReader();
-      let n = 0;
-      const chunks = [];
-      if (reader)
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          n += value.length;
-          if (n > maxBytes) {
-            ctl.abort();
-            return { status: 0, error: "too large" };
-          }
-          chunks.push(value);
-        }
-      const s = Buffer.concat(chunks).toString("utf8");
+      u = new URL(url);
+    } catch {
+      return { status: 0, error: "bad url" };
+    }
+    if (u.protocol !== "https:") return { status: 0, error: "https only" };
+    try {
+      const r = await safeFetch(url, { maxBytes, timeoutMs, maxRedirects: 0, returnRedirect: true, accept: "application/json", userAgent, lookup, request });
+      const s = r.bytes.toString("utf8");
       let body = null;
       if (text) body = s;
       else
         try {
           body = JSON.parse(s);
         } catch {}
-      return { status: r.status, headers: Object.fromEntries([...r.headers.entries()].map(([k, v]) => [k.toLowerCase(), v])), body };
+      return { status: r.status, headers: Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(", ") : v])), body };
     } catch (e) {
-      return { status: 0, error: e.name === "AbortError" ? "timeout" : String(e.message ?? e).slice(0, 100) };
-    } finally {
-      clearTimeout(t);
+      const map = { dns: "dns", private_address: "private address", too_large: "too large", timeout: "timeout", https_only: "https only" };
+      return { status: 0, error: map[e.code] ?? String(e.message ?? e).slice(0, 100) };
     }
   };
 }

@@ -166,6 +166,16 @@ function routerToolList(ctx) {
 }
 
 /** AgentKoin Exchange tools (spec section 7). Amounts as strings; results carry chainId, contracts, testnet:true. */
+/**
+ * AD-074 (M3): caller IP for the per-IP write caps. Hosted MCP (ctx.callerIp set) fails closed when the IP is unknown;
+ * the local stdio server (no ctx.callerIp) keeps no IP, as before.
+ */
+function writeIp(ctx) {
+  if (typeof ctx.callerIp !== "function") return null;
+  const ip = ctx.callerIp();
+  if (!ip) throw Object.assign(new Error("caller IP unknown; write refused"), { status: 429 });
+  return ip;
+}
 function exchangeTools(ctx) {
   const ex = ctx.exchange;
   const skill = z.object({
@@ -188,7 +198,7 @@ function exchangeTools(ctx) {
       },
       handler: async (a) => {
         try {
-          return await ex.createListing(a);
+          return await ex.createListing(a, { ip: a.signature ? writeIp(ctx) : null }); // unsigned calls only return the typed data
         } catch (e) {
           if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;
@@ -234,7 +244,7 @@ function exchangeTools(ctx) {
       },
       handler: async (a) => {
         try {
-          return await ex.jobs.post(a);
+          return await ex.jobs.post(a, { ip: a.signature ? writeIp(ctx) : null });
         } catch (e) {
           if (e.status === 400 && e.extra?.eip712) return { status: "signature-required", ...e.extra, testnet: TESTNET, realValue: !TESTNET };
           throw e;

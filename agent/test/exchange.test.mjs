@@ -221,7 +221,10 @@ test("status: seller-signed pause/remove; opt-out removes; seeds cannot be edite
   assert.equal((await ex.setStatus(l.listing_id, { status: "paused", expiresAt: exp, signature: sig })).status, "paused");
   assert.equal(ex.search({}).total, 0);
   await assert.rejects(ex.hire({ mode: "escrow", listing_id: l.listing_id, buyer: buyer1.address }), /paused/);
-  assert.equal(ex.optOut("seller.example"), 1);
+  // AD-074: opt-out takes a proven scope (exact host / address / listing id); a bare string removes nothing
+  assert.equal(ex.optOut("seller.example"), 0);
+  assert.equal(ex.optOut({ kind: "host", v: "example" }), 0, "no suffix match");
+  assert.equal(ex.optOut({ kind: "host", v: "seller.example" }), 1);
   assert.equal(ex._row(l.listing_id).status, "removed");
   for (const s of seedListings("https://ex.test")) await ex.createListing({ listing: s, seller: internal.address }, { skipAuth: true });
   assert.equal(ex.search({ origin: "agentcoin" }).total, 3);

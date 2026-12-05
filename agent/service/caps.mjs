@@ -10,8 +10,10 @@ import { createHmac, randomBytes } from "node:crypto";
 export const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 export class Caps {
-  constructor({ perIpPerDay = 10, perAddressPerDay = 5, globalGasWeiPerDay = 50_000_000_000_000n, globalPaidPerDay = 100, freePerIpPerHour = 600, now = () => Date.now() } = {}) {
-    Object.assign(this, { perIpPerDay, perAddressPerDay, globalGasWeiPerDay: BigInt(globalGasWeiPerDay), globalPaidPerDay, freePerIpPerHour, now });
+  // AD-074 (M2): bucket "facilitator" (POST /facilitator/settle) is a sub-budget inside the global caps: it may use at most
+  // facilitatorShareBps of the global paid-call count and of the global gas budget per UTC day, so it cannot drain what real buyers use.
+  constructor({ perIpPerDay = 10, perAddressPerDay = 5, globalGasWeiPerDay = 50_000_000_000_000n, globalPaidPerDay = 100, freePerIpPerHour = 600, facilitatorShareBps = 2000, now = () => Date.now() } = {}) {
+    Object.assign(this, { perIpPerDay, perAddressPerDay, globalGasWeiPerDay: BigInt(globalGasWeiPerDay), globalPaidPerDay, freePerIpPerHour, facilitatorShareBps, now });
     this._reset(utcDay(now()));
   }
 
@@ -24,6 +26,10 @@ export class Caps {
     this.paid = 0;
     this.gasSpent = 0n;
     this.gasReserved = 0n;
+    this.fac = { paid: 0, gasSpent: 0n, gasReserved: 0n };
+  }
+  facilitatorLimits() {
+    return { paidPerDay: Math.floor((this.globalPaidPerDay * this.facilitatorShareBps) / 10_000), gasWeiPerDay: (this.globalGasWeiPerDay * BigInt(this.facilitatorShareBps)) / 10_000n };
   }
 
   _roll() {
@@ -60,17 +66,26 @@ export class Caps {
     return { ok: true };
   }
 
-  /** Consume one paid-call slot and reserve gas. Returns a reservation handle or a rejection. */
-  admitPaid(ip, payer, estGasWei) {
+  /** Consume one paid-call slot and reserve gas. Returns a reservation handle or a rejection. opts.bucket "facilitator" also checks the sub-budget. */
+  admitPaid(ip, payer, estGasWei, { bucket = null } = {}) {
     const r = this.checkPaid(ip, payer, estGasWei);
     if (!r.ok) return r;
+    if (bucket === "facilitator") {
+      const L = this.facilitatorLimits();
+      if (this.fac.paid >= L.paidPerDay) return { ok: false, reason: "facilitator_daily_paid_call_cap" };
+      if (this.fac.gasSpent + this.fac.gasReserved + BigInt(estGasWei) > L.gasWeiPerDay) return { ok: false, reason: "facilitator_daily_gas_cap" };
+    }
     const k = this.ipKey(ip);
     const a = String(payer).toLowerCase();
     this.ip.set(k, (this.ip.get(k) ?? 0) + 1);
     this.addr.set(a, (this.addr.get(a) ?? 0) + 1);
     this.paid++;
-    const res = { day: this.day, reserved: BigInt(estGasWei) };
+    const res = { day: this.day, reserved: BigInt(estGasWei), ...(bucket === "facilitator" ? { bucket } : {}) };
     this.gasReserved += res.reserved;
+    if (bucket === "facilitator") {
+      this.fac.paid++;
+      this.fac.gasReserved += res.reserved;
+    }
     return { ok: true, reservation: res };
   }
 
@@ -79,6 +94,11 @@ export class Caps {
     if (!reservation || reservation.day !== this.day) return;
     this.gasReserved -= reservation.reserved;
     if (this.gasReserved < 0n) this.gasReserved = 0n;
+    if (reservation.bucket === "facilitator") {
+      this.fac.gasReserved -= reservation.reserved;
+      if (this.fac.gasReserved < 0n) this.fac.gasReserved = 0n;
+      this.fac.paid = Math.max(0, this.fac.paid - 1);
+    }
     reservation.reserved = 0n;
     if (ip !== undefined) {
       const k = this.ipKey(ip);
@@ -97,6 +117,10 @@ export class Caps {
     if (reservation.day === this.day && reservation.reserved > 0n) {
       this.gasReserved -= reservation.reserved;
       if (this.gasReserved < 0n) this.gasReserved = 0n;
+      if (reservation.bucket === "facilitator") {
+        this.fac.gasReserved -= reservation.reserved;
+        if (this.fac.gasReserved < 0n) this.fac.gasReserved = 0n;
+      }
     }
     reservation.reserved = 0n;
   }
@@ -106,10 +130,12 @@ export class Caps {
     this._roll();
     const w = BigInt(weiSpent);
     this.gasSpent += w;
+    if (reservation && reservation.day === this.day && reservation.bucket === "facilitator") this.fac.gasSpent += w;
     if (reservation && reservation.day === this.day && reservation.reserved > 0n) {
       const d = w < reservation.reserved ? w : reservation.reserved;
       reservation.reserved -= d;
       this.gasReserved -= d;
+      if (reservation.bucket === "facilitator") this.fac.gasReserved -= d;
     }
   }
 
