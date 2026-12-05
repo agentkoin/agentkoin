@@ -34,8 +34,10 @@ test("check: invalid signature -> denied invalid", async () => {
 
 test("check: time window (not-yet-valid, expired at expiresAt exactly)", async () => {
   const m = await slip();
-  assert.deepEqual((await run(m, order(), {}, { now: T0 - 1 })).reasons, ["not-yet-valid"]);
-  assert.deepEqual((await run(m, order(), {}, { now: T0 + 86400 })).reasons, ["expired"]);
+  const early = await run(m, order(), { knownPayees: [SELLER] }, { now: T0 - 1 });
+  assert.deepEqual([early.decision, early.reasons], ["needs-human", ["not-yet-valid"]]);
+  const late = await run(m, order(), {}, { now: T0 + 86400 });
+  assert.deepEqual([late.decision, late.reasons], ["denied", ["expired"]]);
   assert.equal((await run(m, order(), { knownPayees: [SELLER] }, { now: T0 + 86399 })).decision, "allowed");
 });
 
@@ -56,22 +58,31 @@ test("check: revoked one / all (all covers slips with notBefore <= revokedAt onl
   assert.equal(otherChain.decision, "allowed");
 });
 
-test("check: limits (per-order, total, open orders, zero/garbage amount)", async () => {
+test("check: limits (per-order, total, open orders, zero/garbage amount) -> needs-human with reason codes, never denied", async () => {
   const m = await slip();
-  assert.deepEqual((await run(m, order({ amount: "1000001" }))).reasons, ["over-per-order"]);
-  assert.deepEqual((await run(m, order({ amount: "1000000" }), { spent: "4500000" })).reasons, ["over-total"]);
-  assert.deepEqual((await run(m, order(), { open: 2 })).reasons, ["too-many-open"]);
+  const K = { knownPayees: [SELLER] };
+  const nh = async (a: any, st: any, reason: string) => {
+    const r = await run(m, a, st);
+    assert.equal(r.decision, "needs-human", reason);
+    assert.equal(r.nextStep, "ask-user");
+    assert.ok(r.reasons.includes(reason), `${reason} in ${r.reasons}`);
+  };
+  await nh(order({ amount: "1000001" }), K, "over-per-order");
+  await nh(order({ amount: "1000000" }), { ...K, spent: "4500000" }, "over-total");
+  await nh(order(), { ...K, open: 2 }, "too-many-open");
   assert.equal((await run(m, order({ type: "pay-order" }), { open: 2, knownPayees: [SELLER] })).decision, "allowed");
-  assert.deepEqual((await run(m, order({ amount: "0" }))).reasons, ["unresolved:amount"]);
-  assert.deepEqual((await run(m, order({ amount: "1e6" }))).reasons, ["unresolved:amount"]);
-  assert.deepEqual((await run(m, { type: "open-order", payee: SELLER })).reasons, ["unresolved:amount"]);
-  assert.deepEqual((await run(m, order(), { spent: "-1" })).reasons, ["unresolved:state"]);
+  await nh(order({ amount: "0" }), K, "unresolved:amount");
+  await nh(order({ amount: "1e6" }), K, "unresolved:amount");
+  await nh({ type: "open-order", payee: SELLER }, K, "unresolved:amount");
+  await nh(order(), { ...K, spent: "-1" }, "unresolved:state");
+  assert.deepEqual((await run(m, order({ amount: "1000001" }), K)).reasons, ["over-per-order"]);
 });
 
 test("check: allowedPayees and allowedSkills", async () => {
   const m = await slip({ allowedPayees: [SELLER], allowedSkills: ["report"] });
   assert.equal((await run(m, order({ skill: "report" }))).decision, "allowed");
   assert.deepEqual((await run(m, order({ payee: SELLER2, skill: "report" }))).reasons, ["payee-not-allowed"]);
+  assert.equal((await run(m, order({ payee: SELLER2, skill: "report" }))).decision, "needs-human");
   assert.deepEqual((await run(m, order({ payee: undefined, skill: "report" }))).reasons, ["payee-not-allowed"]);
   assert.deepEqual((await run(m, order({ skill: "other" }))).reasons, ["skill-not-allowed"]);
 });
@@ -103,13 +114,17 @@ test("check: checklist binding for submit-for-signoff", async () => {
   assert.deepEqual((await run(permOnly, { type: "submit-for-signoff" })).reasons, ["no-checklist"]);
 });
 
-test("check: unknown action type, wrong agent, rail not in slip -> denied (fail closed)", async () => {
+test("check: wrong agent -> denied; unknown action type and rail not in slip -> needs-human (no deny by default)", async () => {
   const m = await slip();
-  assert.deepEqual((await run(m, { type: "transfer" } as any)).reasons, ["unresolved:action-type"]);
+  const K = { knownPayees: [SELLER] };
+  const a = await run(m, { type: "transfer" } as any);
+  assert.deepEqual([a.decision, a.reasons], ["needs-human", ["unresolved:action-type"]]);
   assert.deepEqual((await run(m, undefined)).reasons, ["unresolved:action-type"]);
-  assert.deepEqual((await run(m, order({ agent: OTHER.address }))).reasons, ["wrong-agent"]);
-  assert.deepEqual((await run(m, order({ rail: "stripe" }))).reasons, ["rail-not-allowed"]);
-  assert.equal((await run(m, order({ rail: "base-spend-permission" }), { knownPayees: [SELLER] })).decision, "allowed");
+  const w = await run(m, order({ agent: OTHER.address }));
+  assert.deepEqual([w.decision, w.reasons], ["denied", ["wrong-agent"]]);
+  const r = await run(m, order({ rail: "stripe" }), K);
+  assert.deepEqual([r.decision, r.reasons], ["needs-human", ["rail-not-allowed"]]);
+  assert.equal((await run(m, order({ rail: "base-spend-permission" }), K)).decision, "allowed");
 });
 
 test("check: presentation binds agent, action, nonce and time", async () => {

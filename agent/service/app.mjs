@@ -2262,7 +2262,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const done = doneCfg.enabled
     ? createDone({
         db: router.db, chainId: CHAIN_ID, publicUrl: cfg.publicUrl, publicClient: opts.donePublicClient ?? publicClient, issuerKeyFile: doneCfg.issuerKeyFile, now: opts.doneNow,
-        json, rawJson, readBody: readBodyBuf, isOperator: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), callerIp: () => mcpCaller.getStore()?.ip ?? null,
+        json, rawJson, raw: sendRaw_, readBody: readBodyBuf, webauthn: opts.doneWebauthn, callbackPost: opts.doneCallbackPost, isOperator: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), callerIp: () => mcpCaller.getStore()?.ip ?? null,
         log: (o) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o })),
       })
     : null;
@@ -2462,7 +2462,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
     }
     try {
-      if (done && p.startsWith("/done/") && (await done.http(req, res, { p, ip }))) return;
+      if (done && (p === "/done" || p.startsWith("/done/")) && (await done.http(req, res, { p, ip }))) return;
       if (/^\/exchange(\/|$)|^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p)) {
         await registerExchangeSeeds();
         if (await exchangeHttp(req, res, { u, p, ip, ref })) return;

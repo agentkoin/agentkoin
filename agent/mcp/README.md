@@ -17,7 +17,7 @@ Tool definitions (names, descriptions, input/output JSON Schemas) are in `tools.
   "chainId": 84532,
   "hosted": false,
   "manifest": "agent/mcp/tools.manifest.base-sepolia.json",
-  "tools": ["quote", "open_job", "get_job_status", "get_evaluator_reputation", "verify_attestation"]
+  "tools": ["find_service", "route_task", "place_order", "get_order", "record_payment", "claim_listing", "verify", "create_listing", "get_agent_profile", "find_earning_opportunities", "post_job", "list_open_jobs", "claim_job", "join_beta", "get_fee_credits", "list_evaluators", "finish_order", "draft_permission", "get_permission_status", "check_mandate", "request_signoff", "get_signoff", "approve_action"]
 }
 ```
 

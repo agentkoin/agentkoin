@@ -71,7 +71,7 @@
               "type": "null"
             }
           ],
-          "description": "Reserved signer-type slot for a raw passkey principal; must be null in M1."
+          "description": "Raw passkey principal: sha256 of the credential id bytes (scheme webauthn-es256); null for wallet principals."
         },
         "agent": {
           "type": "string",

@@ -4,12 +4,16 @@
 import { DoneService } from "./service.mjs";
 import { makeDoneHttp, DONE_PATH, DONE_WRITES_PER_IP_PER_HOUR } from "./http.mjs";
 import { doneTools, DONE_TOOL_NAMES } from "./tools.mjs";
-import { makeTypedDataVerifier } from "./verify.mjs";
+import { makeTypedDataVerifier, makeMessageVerifier } from "./verify.mjs";
+import { donePage, doneAsset } from "./pages.mjs";
+import { makeCallbackSender } from "./callback.mjs";
 import { loadIssuer } from "./issuer.mjs";
 
 export { DoneService, DoneError, loadCore, DONE_LIMITS } from "./service.mjs";
 export { DoneStore, DONE_SCHEMA, DONE_RETENTION } from "./store.mjs";
-export { makeDoneHttp, DONE_PATH, doneTools, DONE_TOOL_NAMES, makeTypedDataVerifier, loadIssuer };
+export { makeDoneHttp, DONE_PATH, doneTools, DONE_TOOL_NAMES, makeTypedDataVerifier, makeMessageVerifier, loadIssuer };
+export { DONE_PAGE_CSP, DONE_ASSETS } from "./pages.mjs";
+export { makeCallbackSender, CALLBACK_ATTEMPTS } from "./callback.mjs";
 
 export const DONE_FLAG = "AGENTCOIN_DONE_ENABLED";
 export const DONE_ISSUER_KEY_ENV = "AGENTCOIN_DONE_ISSUER_KEY_FILE";
@@ -19,8 +23,8 @@ export function doneConfig(env = process.env) {
 }
 
 /**
- * Wires Done for the service. o: { db, chainId, publicUrl, publicClient?, issuerKeyFile?, json, rawJson, readBody,
- * isOperator, callerIp?, log? }. Returns { http, tools, service(), hits }. Nothing is constructed until first use.
+ * Wires Done for the service. o: { db, chainId, publicUrl, publicClient?, issuerKeyFile?, json, rawJson, raw, readBody,
+ * isOperator, callerIp?, log?, webauthn? }. raw(res, status, body, type, headers) sends bytes as-is (pages, assets). Returns { http, tools, service(), hits }. Nothing is constructed until first use.
  */
 export function createDone(o) {
   const hits = new Map();
@@ -49,10 +53,15 @@ export function createDone(o) {
   };
   let svc = null;
   const service = async () => {
-    svc ??= new DoneService({ db: o.db, chainId: o.chainId, publicUrl: o.publicUrl, now: o.now, verifier: o.publicClient ? makeTypedDataVerifier({ publicClient: o.publicClient, chainId: o.chainId }) : undefined, issuer });
+    svc ??= new DoneService({
+      db: o.db, chainId: o.chainId, publicUrl: o.publicUrl, now: o.now, issuer, webauthn: o.webauthn,
+      verifier: o.publicClient ? makeTypedDataVerifier({ publicClient: o.publicClient, chainId: o.chainId }) : undefined,
+      messageVerifier: makeMessageVerifier({ publicClient: o.publicClient }),
+      callback: o.callback ?? makeCallbackSender({ issuer, post: o.callbackPost, log: o.log }),
+    });
     return svc;
   };
-  const http = makeDoneHttp({ service, json: o.json, rawJson: o.rawJson, readBody: o.readBody, isOperator: o.isOperator ?? (() => false), admitWrite });
+  const http = makeDoneHttp({ service, json: o.json, rawJson: o.rawJson, raw: o.raw, readBody: o.readBody, isOperator: o.isOperator ?? (() => false), admitWrite, page: donePage, asset: doneAsset, chainId: o.chainId, rpId: o.webauthn?.rpId });
   const tools = doneTools({ service, admitWrite, callerIp: o.callerIp });
   return { http, tools, service, hits, admitWrite };
 }

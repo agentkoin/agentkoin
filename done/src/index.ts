@@ -25,4 +25,6 @@ export * from "./check.ts";
 export * from "./draft.ts";
 export * from "./sentence.ts";
 export * from "./adapters.ts";
+export * from "./webauthn.ts";
+export * from "./rules.ts";
 export { PERMISSION_SCHEMAS } from "./permschema.ts";

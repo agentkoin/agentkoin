@@ -14,6 +14,7 @@ import {
   type TypedDataVerifier,
   type TypedSignature,
 } from "./eip712.ts";
+import { passkeyIdOf } from "./webauthn.ts";
 
 export const MANDATE_VERSION = "agentkoin-done-mandate/v1" as const;
 
@@ -153,8 +154,17 @@ export function validateMandateBody(doc: unknown, limits: MandateLimits = DEFAUL
   if (m.expiresAt <= m.notBefore) errors.push("expiresAt:not-after-notBefore");
   if (m.expiresAt - m.notBefore > limits.maxValiditySeconds) errors.push("expiresAt:validity-over-cap");
   if (m.signoffWindowSeconds > m.expiresAt - m.notBefore) errors.push("signoffWindowSeconds:longer-than-validity");
-  if (m.passkeyId !== null) errors.push("passkeyId:not-supported-in-m1");
   return { valid: errors.length === 0, errors };
+}
+
+/** A passkey slip names its passkey (passkeyId = sha256(credential id)); a wallet slip leaves passkeyId null. */
+function passkeyMismatch(body: MandateBody, sig: TypedSignature | undefined): boolean {
+  if (!sig || sig.scheme !== "webauthn-es256") return body.passkeyId !== null;
+  try {
+    return typeof body.passkeyId !== "string" || body.passkeyId.toLowerCase() !== passkeyIdOf(String(sig.credentialId)).toLowerCase();
+  } catch {
+    return true;
+  }
 }
 
 /** Signs a mandate body with the principal's key. The key must belong to body.principal. */
@@ -187,6 +197,7 @@ export async function verifyMandate(m: Mandate, opts: MandateVerifyOptions = {})
   const id = mandateId(body);
   const sig = await verifyTyped("DoneMandate", body.chainId, mandateMessage(body), m.signature, body.principal, { verifier: opts.verifier });
   if (!sig.ok) reasons.push(sig.reason ?? "signature-invalid");
+  if (passkeyMismatch(body, m.signature)) reasons.push("passkeyId-mismatch");
   return { valid: reasons.length === 0, mandateId: id, reasons };
 }
 

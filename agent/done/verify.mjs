@@ -23,3 +23,29 @@ export function makeTypedDataVerifier({ publicClient, chainId, timeoutMs = 8000 
     }
   };
 }
+
+/**
+ * M2b: sign-in message verifier for the dashboard. EOA signatures are checked offline (viem verifyMessage); anything
+ * else goes to publicClient.verifyMessage (ERC-1271 / ERC-6492 smart wallets). Fails closed, 8 s timeout.
+ */
+export function makeMessageVerifier({ publicClient, timeoutMs = 8000 } = {}) {
+  return async function verifyWalletMessage({ address, message, signature }) {
+    const { verifyMessage } = await import("viem");
+    if (/^0x[0-9a-fA-F]{130}$/.test(signature)) {
+      try {
+        if ((await verifyMessage({ address, message, signature })) === true) return true;
+      } catch {}
+    }
+    if (!publicClient?.verifyMessage) return false;
+    let timer;
+    try {
+      const call = publicClient.verifyMessage({ address, message, signature });
+      const timeout = new Promise((_, rej) => (timer = setTimeout(() => rej(new Error("verify timeout")), timeoutMs)));
+      return (await Promise.race([call, timeout])) === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}

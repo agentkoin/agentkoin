@@ -5,6 +5,7 @@
 // verifier because done/ contains no network code.
 import { getAddress, hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
 import { privateKeyToAccount, type LocalAccount } from "viem/accounts";
+import { verifyWebAuthnDigest, type WebAuthnOptions } from "./webauthn.ts";
 
 export const DONE_DOMAIN_NAME = "AgentKoin Done";
 export const DONE_DOMAIN_VERSION = "1";
@@ -61,6 +62,14 @@ export const DONE_TYPES = {
     { name: "revokedAt", type: "uint64" },
     { name: "nonce", type: "bytes32" },
   ],
+  // M2b: a principal's loaded permission rules, signed once as a set (rulesHash = sha256 of the RFC 8785 rules array)
+  DonePermissionSet: [
+    { name: "principal", type: "address" },
+    { name: "rulesHash", type: "bytes32" },
+    { name: "ruleCount", type: "uint32" },
+    { name: "issuedAt", type: "uint64" },
+    { name: "nonce", type: "bytes32" },
+  ],
 } as const;
 
 export type DonePrimaryType = keyof typeof DONE_TYPES;
@@ -69,7 +78,7 @@ export type DonePrimaryType = keyof typeof DONE_TYPES;
  * Signer-type slot. "eip712" = EOA signature over the typed digest (verified offline). "erc1271" = smart-contract wallet
  * (for example Coinbase Smart Wallet with a passkey owner); verified only through an injected verifier, typically viem
  * publicClient.verifyTypedData, which also handles ERC-6492 for wallets not deployed yet. "webauthn-es256" = raw passkey
- * principal; reserved, not accepted in M1.
+ * principal (M2b): the passkey signs the digest as its WebAuthn challenge; verified offline (see webauthn.ts).
  */
 export type SignatureScheme = "eip712" | "erc1271" | "webauthn-es256";
 export const SIGNATURE_SCHEMES: readonly SignatureScheme[] = ["eip712", "erc1271", "webauthn-es256"];
@@ -81,10 +90,11 @@ export interface TypedSignature {
   digest: string;
   /** Hex signature. eip712: 65-byte r,s,v. erc1271: wallet-specific bytes (may be ERC-6492 wrapped). */
   value: string;
-  /** webauthn-es256 only (reserved). base64url fields. */
+  /** webauthn-es256 only. base64url fields; value is the DER signature hex; publicKey is 0x04 || x || y. */
   credentialId?: string;
   authenticatorData?: string;
   clientDataJSON?: string;
+  publicKey?: string;
 }
 
 /** Injected verifier for smart-contract wallets. Must return true only if the wallet accepts the signature. */
@@ -130,7 +140,7 @@ export async function verifyTyped(
   message: Record<string, unknown>,
   sig: TypedSignature | undefined,
   expectedSigner: string,
-  opts: { verifier?: TypedDataVerifier } = {},
+  opts: { verifier?: TypedDataVerifier; webauthn?: WebAuthnOptions } = {},
 ): Promise<SigCheck> {
   if (!sig || typeof sig !== "object") return { ok: false, reason: "signature-missing" };
   if (!SIGNATURE_SCHEMES.includes(sig.scheme)) return { ok: false, reason: "signature-scheme-unknown" };
@@ -155,7 +165,10 @@ export async function verifyTyped(
   }
   if (sigSigner !== expected) return { ok: false, reason: "signer-not-principal" };
   if (typeof sig.value !== "string" || !/^0x[0-9a-fA-F]+$/.test(sig.value)) return { ok: false, reason: "signature-value-not-hex" };
-  if (sig.scheme === "webauthn-es256") return { ok: false, reason: "signature-scheme-not-supported-in-m1" };
+  if (sig.scheme === "webauthn-es256") {
+    const w = verifyWebAuthnDigest(digest, sig, expected, opts.webauthn);
+    return w.ok ? { ok: true, signer: expected } : { ok: false, reason: w.reason };
+  }
   if (sig.scheme === "erc1271") {
     if (!opts.verifier) return { ok: false, reason: "erc1271-verifier-required" };
     const ok = await opts.verifier({ address: expected as Hex, domain: doneDomain(chainId), types: DONE_TYPES, primaryType, message, signature: sig.value as Hex }).catch(() => false);

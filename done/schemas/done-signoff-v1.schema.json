@@ -140,6 +140,11 @@
         },
         "clientDataJSON": {
           "type": "string"
+        },
+        "publicKey": {
+          "type": "string",
+          "pattern": "^0x04[0-9a-fA-F]{128}$",
+          "description": "webauthn-es256: the passkey's uncompressed P-256 public key; the signer address is derived from it"
         }
       },
       "additionalProperties": false

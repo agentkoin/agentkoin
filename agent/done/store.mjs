@@ -1,7 +1,9 @@
 // AD-068 M2a: SQLite tables for AgentKoin Done (permission slips + sign-offs). Additive only: every table is new and
 // named done_*; nothing here touches the Exchange or router tables. Created only when the Done flag is on.
-// Privacy: no slip body is kept except in the one-time mailbox (deleted on first read or after the TTL); spend rows are
-// counters only; sign-off rows keep the agent's summary until retention drops it.
+// Privacy: slip bodies are kept only in the one-time mailbox (deleted on first read or after the TTL) or when the signer
+// ticks "keep a copy" (deleted 30 days after the slip ends, or on request); drafts too large for a link are kept 1 h;
+// spend rows are counters only; sign-off rows keep the agent's summary until retention drops it. M2b adds the
+// principal's signed permission set, the approvals log (with rule ids) and callback URLs (8 days).
 
 export const DONE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS done_spend (
@@ -23,9 +25,30 @@ CREATE TABLE IF NOT EXISTS done_signoffs (
 );
 CREATE TABLE IF NOT EXISTS done_mailbox (nonce TEXT PRIMARY KEY, slip_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS done_nonces (mandate_id TEXT NOT NULL, nonce TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (mandate_id, nonce));
+CREATE TABLE IF NOT EXISTS done_drafts (id TEXT PRIMARY KEY, draft_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS done_challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, purpose TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS done_passkeys (
+  credential_id TEXT PRIMARY KEY, public_key TEXT NOT NULL, principal TEXT NOT NULL, passkey_id TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS done_slips (
+  mandate_id TEXT PRIMARY KEY, principal TEXT NOT NULL, slip_json TEXT NOT NULL, expires_at INTEGER NOT NULL, kept_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS done_slips_principal ON done_slips(principal);
+CREATE INDEX IF NOT EXISTS done_signoffs_principal ON done_signoffs(principal);
+CREATE TABLE IF NOT EXISTS done_permissions (principal TEXT PRIMARY KEY, set_id TEXT NOT NULL, set_json TEXT NOT NULL, issued_at INTEGER NOT NULL, received_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS done_rule_disabled (principal TEXT NOT NULL, rule_id TEXT NOT NULL, disabled_at INTEGER NOT NULL, PRIMARY KEY (principal, rule_id));
+CREATE TABLE IF NOT EXISTS done_rule_spend (principal TEXT NOT NULL, rule_id TEXT NOT NULL, total TEXT NOT NULL, PRIMARY KEY (principal, rule_id));
+CREATE TABLE IF NOT EXISTS done_approvals (
+  id TEXT PRIMARY KEY, principal TEXT NOT NULL, agent TEXT NOT NULL, mandate_id TEXT, action_json TEXT NOT NULL, amount TEXT,
+  state TEXT NOT NULL, auto INTEGER NOT NULL, covered_by TEXT, rule_id TEXT, reasons_json TEXT NOT NULL, draft_nonce TEXT, review_url TEXT,
+  callback_url TEXT, result_json TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS done_approvals_principal ON done_approvals(principal, created_at);
+CREATE INDEX IF NOT EXISTS done_approvals_nonce ON done_approvals(draft_nonce);
+CREATE TABLE IF NOT EXISTS done_callbacks (ref_id TEXT PRIMARY KEY, url TEXT NOT NULL, created_at INTEGER NOT NULL);
 `;
 
-export const DONE_RETENTION = Object.freeze({ mailboxSeconds: 3600, nonceSeconds: 3600, signoffSummaryDays: 90 });
+export const DONE_RETENTION = Object.freeze({ mailboxSeconds: 3600, nonceSeconds: 3600, signoffSummaryDays: 90, draftSeconds: 3600, challengeSeconds: 300, keptSlipDaysAfterExpiry: 30 });
 
 export class DoneStore {
   /** db: a better-sqlite3 handle (the service passes router.db). */
@@ -53,6 +76,115 @@ export class DoneStore {
   }
   pruneMailbox(now) {
     return this.db.prepare("DELETE FROM done_mailbox WHERE created_at <= ?").run(now - DONE_RETENTION.mailboxSeconds).changes;
+  }
+
+  // ---- stored drafts (only for drafts too large for a link; 1 h) ----
+  putDraft(id, draft, now) {
+    this.db.prepare("DELETE FROM done_drafts WHERE created_at <= ?").run(now - DONE_RETENTION.draftSeconds);
+    this.db.prepare("INSERT INTO done_drafts (id, draft_json, created_at) VALUES (?, ?, ?)").run(id, JSON.stringify(draft), now);
+  }
+  getDraft(id, now) {
+    const r = this.db.prepare("SELECT draft_json, created_at FROM done_drafts WHERE id = ? AND created_at > ?").get(id, now - DONE_RETENTION.draftSeconds);
+    return r ? { draft: JSON.parse(r.draft_json), expiresAt: r.created_at + DONE_RETENTION.draftSeconds } : null;
+  }
+
+  // ---- one-use passkey / sign-in challenges (5 min) ----
+  putChallenge(id, challenge, purpose, now) {
+    this.db.prepare("DELETE FROM done_challenges WHERE created_at <= ?").run(now - DONE_RETENTION.challengeSeconds);
+    this.db.prepare("INSERT INTO done_challenges (id, challenge, purpose, created_at) VALUES (?, ?, ?, ?)").run(id, challenge, purpose, now);
+  }
+  /** Returns the challenge once and deletes it; null when unknown, used, expired or for another purpose. */
+  takeChallenge(id, purpose, now) {
+    return this.db.transaction(() => {
+      const r = this.db.prepare("SELECT challenge, purpose, created_at FROM done_challenges WHERE id = ?").get(id);
+      if (!r) return null;
+      this.db.prepare("DELETE FROM done_challenges WHERE id = ?").run(id);
+      if (r.purpose !== purpose || r.created_at <= now - DONE_RETENTION.challengeSeconds) return null;
+      return r.challenge;
+    })();
+  }
+
+  // ---- registered passkeys (public keys only) ----
+  putPasskey({ credentialId, publicKey, principal, passkeyId }, now) {
+    return this.db.prepare("INSERT INTO done_passkeys (credential_id, public_key, principal, passkey_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(credential_id) DO NOTHING")
+      .run(credentialId, publicKey, principal, passkeyId, now).changes === 1;
+  }
+  getPasskey(credentialId) {
+    const r = this.db.prepare("SELECT * FROM done_passkeys WHERE credential_id = ?").get(credentialId);
+    return r ? { credentialId: r.credential_id, publicKey: r.public_key, principal: r.principal, passkeyId: r.passkey_id, createdAt: r.created_at } : null;
+  }
+
+  // ---- kept copies of signed slips ("keep a copy"; the signer can delete them) ----
+  keepSlip({ mandateId, principal, slip, expiresAt }, now) {
+    this.db.prepare("INSERT INTO done_slips (mandate_id, principal, slip_json, expires_at, kept_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(mandate_id) DO NOTHING")
+      .run(mandateId.toLowerCase(), principal, JSON.stringify(slip), expiresAt, now);
+  }
+  keptSlips(principal) {
+    return this.db.prepare("SELECT mandate_id, slip_json, kept_at FROM done_slips WHERE principal = ? ORDER BY kept_at DESC LIMIT 100").all(principal)
+      .map((r) => ({ mandateId: r.mandate_id, slip: JSON.parse(r.slip_json), keptAt: r.kept_at }));
+  }
+  deleteSlip(mandateId, principal) {
+    return this.db.prepare("DELETE FROM done_slips WHERE mandate_id = ? AND principal = ?").run(String(mandateId).toLowerCase(), principal).changes === 1;
+  }
+  signoffsFor(principal, limit = 50) {
+    return this.db.prepare("SELECT * FROM done_signoffs WHERE principal = ? ORDER BY created_at DESC LIMIT ?").all(principal, limit);
+  }
+  pruneM2b(now) {
+    return {
+      drafts: this.db.prepare("DELETE FROM done_drafts WHERE created_at <= ?").run(now - DONE_RETENTION.draftSeconds).changes,
+      challenges: this.db.prepare("DELETE FROM done_challenges WHERE created_at <= ?").run(now - DONE_RETENTION.challengeSeconds).changes,
+      keptSlips: this.db.prepare("DELETE FROM done_slips WHERE expires_at <= ?").run(now - DONE_RETENTION.keptSlipDaysAfterExpiry * 86400).changes,
+      callbacks: this.db.prepare("DELETE FROM done_callbacks WHERE created_at <= ?").run(now - 8 * 86400).changes,
+    };
+  }
+
+  // ---- loaded permission rules (one signed set per principal; newest wins) ----
+  putPermissions({ principal, setId, set, issuedAt }, now) {
+    const cur = this.db.prepare("SELECT issued_at FROM done_permissions WHERE principal = ?").get(principal);
+    if (cur && cur.issued_at >= issuedAt) return false;
+    this.db.prepare("INSERT INTO done_permissions (principal, set_id, set_json, issued_at, received_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal) DO UPDATE SET set_id = excluded.set_id, set_json = excluded.set_json, issued_at = excluded.issued_at, received_at = excluded.received_at")
+      .run(principal, setId, JSON.stringify(set), issuedAt, now);
+    // a new signed set is a fresh decision: switches made on the old set no longer apply
+    this.db.prepare("DELETE FROM done_rule_disabled WHERE principal = ?").run(principal);
+    return true;
+  }
+  getPermissions(principal) {
+    const r = this.db.prepare("SELECT set_id, set_json, issued_at, received_at FROM done_permissions WHERE principal = ?").get(principal);
+    if (!r) return null;
+    const disabled = this.db.prepare("SELECT rule_id FROM done_rule_disabled WHERE principal = ?").all(principal).map((x) => x.rule_id);
+    const ruleSpent = Object.fromEntries(this.db.prepare("SELECT rule_id, total FROM done_rule_spend WHERE principal = ?").all(principal).map((x) => [x.rule_id, x.total]));
+    return { setId: r.set_id, set: JSON.parse(r.set_json), issuedAt: r.issued_at, receivedAt: r.received_at, disabled, ruleSpent };
+  }
+  disableRule(principal, ruleId, now) {
+    return this.db.prepare("INSERT INTO done_rule_disabled (principal, rule_id, disabled_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(principal, ruleId, now).changes === 1;
+  }
+  addRuleSpend(principal, ruleId, amount) {
+    this.db.prepare("INSERT INTO done_rule_spend (principal, rule_id, total) VALUES (?, ?, ?) ON CONFLICT(principal, rule_id) DO UPDATE SET total = CAST((CAST(total AS INTEGER) + CAST(excluded.total AS INTEGER)) AS TEXT)").run(principal, ruleId, String(amount));
+  }
+
+  // ---- approvals (approve_action / POST /done/v1/approve) ----
+  insertApproval(row) {
+    this.db.prepare(`INSERT INTO done_approvals (id, principal, agent, mandate_id, action_json, amount, state, auto, covered_by, rule_id, reasons_json, draft_nonce, review_url, callback_url, result_json, created_at, expires_at, decided_at)
+      VALUES (@id, @principal, @agent, @mandate_id, @action_json, @amount, @state, @auto, @covered_by, @rule_id, @reasons_json, @draft_nonce, @review_url, @callback_url, @result_json, @created_at, @expires_at, @decided_at)`).run(row);
+    return this.getApproval(row.id);
+  }
+  getApproval(id) {
+    return this.db.prepare("SELECT * FROM done_approvals WHERE id = ?").get(id) ?? null;
+  }
+  approvalByNonce(nonce) {
+    return this.db.prepare("SELECT * FROM done_approvals WHERE draft_nonce = ? AND state = 'pending'").get(nonce) ?? null;
+  }
+  setApprovalState(id, from, to, result, now) {
+    return this.db.prepare("UPDATE done_approvals SET state = ?, result_json = COALESCE(?, result_json), decided_at = ? WHERE id = ? AND state = ?").run(to, result ? JSON.stringify(result) : null, now, id, from).changes === 1;
+  }
+  approvalsFor(principal, limit = 50) {
+    return this.db.prepare("SELECT * FROM done_approvals WHERE principal = ? ORDER BY created_at DESC LIMIT ?").all(principal, limit);
+  }
+  putCallback(refId, url, now) {
+    this.db.prepare("INSERT INTO done_callbacks (ref_id, url, created_at) VALUES (?, ?, ?) ON CONFLICT(ref_id) DO NOTHING").run(refId, url, now);
+  }
+  getCallback(refId) {
+    return this.db.prepare("SELECT url FROM done_callbacks WHERE ref_id = ?").get(refId)?.url ?? null;
   }
 
   // ---- presentation nonces (replay) ----

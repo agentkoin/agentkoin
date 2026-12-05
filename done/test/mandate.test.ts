@@ -6,6 +6,7 @@ import {
   type Mandate,
 } from "../src/index.ts";
 import { AGENT, OTHER, PRINCIPAL, SELLER, body } from "./perm-helpers.ts";
+import { softPasskey } from "./passkey-helpers.ts";
 
 test("mandate: sign and verify (EOA, eip712)", async () => {
   const m = await signMandate(body(), { account: PRINCIPAL });
@@ -111,12 +112,37 @@ test("mandate: erc1271 scheme needs an injected verifier, then follows its answe
   assert.ok((await verifyMandate(sc, { verifier: async () => { throw new Error("rpc down"); } })).reasons.includes("erc1271-rejected"));
 });
 
-test("mandate: webauthn-es256 scheme and passkeyId are reserved slots, refused in M1", async () => {
+test("mandate: wallet signature without passkey cannot carry a passkeyId; a fake webauthn envelope is refused", async () => {
   const m = await signMandate(body(), { account: PRINCIPAL });
   const r = await verifyMandate({ ...m, signature: { ...m.signature, scheme: "webauthn-es256" } });
-  assert.ok(r.reasons.includes("signature-scheme-not-supported-in-m1"));
-  const v = validateMandateBody(body({ passkeyId: "0x" + "01".repeat(32) }));
-  assert.ok(v.errors.includes("passkeyId:not-supported-in-m1"));
+  assert.equal(r.valid, false);
+  assert.ok(r.reasons.includes("webauthn-public-key-missing"));
+  const withId = await signMandate(body({ passkeyId: "0x" + "01".repeat(32) }), { account: PRINCIPAL });
+  assert.ok((await verifyMandate(withId)).reasons.includes("passkeyId-mismatch"));
+});
+
+test("mandate: raw passkey principal (webauthn-es256, RP agentcoinhq.com) signs and verifies offline", async () => {
+  const pk = softPasskey();
+  const b = body({ principal: pk.address, passkeyId: pk.passkeyId });
+  const id = mandateId(b);
+  const m = { ...b, signature: pk.envelope(id) } as Mandate;
+  assert.deepEqual((await verifyMandate(m)).reasons, []);
+  // both AgentKoin origins are valid for RP ID agentcoinhq.com
+  assert.equal((await verifyMandate({ ...b, signature: pk.envelope(id, { origin: "https://agentcoinhq.com" }) } as Mandate)).valid, true);
+  const bad = async (sig: any) => (await verifyMandate({ ...b, signature: sig } as Mandate)).reasons;
+  assert.ok((await bad(pk.envelope(id, { origin: "https://agentcoinhq.com.evil.example" }))).includes("webauthn-rejected"));
+  assert.ok((await bad(pk.envelope(id, { rpId: "evil.example" }))).includes("webauthn-rejected"));
+  assert.ok((await bad(pk.envelope(id, { flags: 0x01 }))).includes("webauthn-rejected"), "user verification required");
+  assert.ok((await bad(pk.envelope(id, { type: "webauthn.create" }))).includes("webauthn-rejected"));
+  assert.ok((await bad(pk.envelope("0x" + "11".repeat(32)))).length > 0, "challenge must be this slip's digest");
+  const other = softPasskey();
+  assert.ok((await bad({ ...pk.envelope(id), publicKey: other.publicKey })).includes("signer-not-principal"));
+  // passkeyId must name the signing credential
+  const wrongId = { ...b, passkeyId: other.passkeyId };
+  const m2 = { ...wrongId, signature: pk.envelope(mandateId(wrongId)) } as Mandate;
+  assert.ok((await verifyMandate(m2)).reasons.includes("passkeyId-mismatch"));
+  const noId = { ...b, passkeyId: null };
+  assert.ok((await verifyMandate({ ...noId, signature: pk.envelope(mandateId(noId)) } as Mandate)).reasons.includes("passkeyId-mismatch"));
 });
 
 test("mandate: body rules (caps, ordering, windows, duplicates, unknown fields)", () => {

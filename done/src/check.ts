@@ -1,11 +1,16 @@
-// check_mandate: pure decision for one action under one mandate. Rules run in order; the first "denied" wins.
-// "needs-human" reasons are all collected. Unknown action types fail closed (denied: unresolved).
-// State (spend so far, open orders, revocations, known payees, used presentation nonces) is supplied by the caller.
+// check_mandate: pure decision for one action under one mandate (M2b semantics).
+//   denied      only for: a bad or invalid signature (slip or presentation), a wrong chain, a wrong agent/principal, a
+//               revoked or expired slip, or an explicit block rule.
+//   allowed     when the slip itself covers the request, or a loaded allow rule (agentkoin-done-permissions/v1) does.
+//   needs-human for everything else (over a limit, unknown seller or category, always-ask items, unresolved inputs):
+//               the caller asks the person (approve_action / request_signoff / the review link). Never a silent deny.
+// State (spend so far, open orders, revocations, known payees, used presentation nonces, rule spend) is supplied by the caller.
 import { getAddress, isAddress, type Hex } from "viem";
 import { verifyMandate, type Mandate, type MandateLimits, type Rail } from "./mandate.ts";
 import { isRevoked, type RevocationEntry } from "./revocation.ts";
 import { verifyPresentation, type Presentation } from "./presentation.ts";
 import type { TypedDataVerifier } from "./eip712.ts";
+import { matchRules, type PermissionRule } from "./rules.ts";
 
 export const CHECK_VERSION = "agentkoin-done-check/v1" as const;
 export const ACTION_TYPES = ["open-order", "pay-order", "submit-for-signoff", "publish", "release"] as const;
@@ -44,6 +49,10 @@ export interface CheckResult {
   nextStep: "proceed" | "ask-user" | "stop";
   mandateId: Hex | null;
   remaining: { perOrder: string; total: string; open: number } | null;
+  /** M2b: what made it "allowed": the slip itself or a loaded rule; null otherwise. */
+  coveredBy: "slip" | "rule" | null;
+  /** M2b: the allow rule that covered it, or the block rule that denied it. */
+  ruleId: string | null;
 }
 
 export interface CheckOptions {
@@ -54,31 +63,37 @@ export interface CheckOptions {
   verifier?: TypedDataVerifier;
   /** If given, it is verified against mandate.agent and its action is the action checked. */
   presentation?: Presentation;
+  /** M2b: the principal's loaded rules (already verified), the rule ids switched off, and spend per rule id. */
+  rules?: PermissionRule[];
+  disabledRules?: string[];
+  ruleSpent?: Record<string, string>;
 }
 
 const UINT = /^(0|[1-9][0-9]{0,77})$/;
 const STEP = { allowed: "proceed", "needs-human": "ask-user", denied: "stop" } as const;
 
+/** Reasons a loaded allow rule may cover (limits, lists and always-ask items); anything else still needs the person. */
+const RULE_COVERABLE = /^(over-per-order|over-total|too-many-open|payee-not-allowed|skill-not-allowed|new-payee|payment-over-half-total|publish|anything-not-listed:.*)$/;
+
 export async function checkMandate(mandate: Mandate, actionIn: MandateAction | undefined, state: MandateState = {}, opts: CheckOptions): Promise<CheckResult> {
-  const done = (decision: CheckDecision, reasons: string[], id: Hex | null, remaining: CheckResult["remaining"]): CheckResult => ({
-    v: CHECK_VERSION, decision, reasons, nextStep: STEP[decision], mandateId: id, remaining,
+  const done = (decision: CheckDecision, reasons: string[], id: Hex | null, remaining: CheckResult["remaining"], extra: { coveredBy?: "slip" | "rule" | null; ruleId?: string | null } = {}): CheckResult => ({
+    v: CHECK_VERSION, decision, reasons, nextStep: STEP[decision], mandateId: id, remaining, coveredBy: extra.coveredBy ?? null, ruleId: extra.ruleId ?? null,
   });
   if (!Number.isInteger(opts?.now)) throw new Error("opts.now (unix seconds) is required");
-  // 1. signature, chain, time window
+  // 1. signature and chain (denied)
   const mv = await verifyMandate(mandate, { limits: opts.limits, verifier: opts.verifier, chainId: opts.chainId });
   if (!mv.valid) return done("denied", mv.reasons.includes("wrong-chain") ? ["wrong-chain"] : ["invalid", ...mv.reasons], mv.mandateId ?? null, null);
   const id = mv.mandateId as Hex;
-  const spent = UINT.test(state.spent ?? "0") ? BigInt(state.spent ?? "0") : -1n;
-  const open = state.open ?? 0;
-  if (spent < 0n || !Number.isInteger(open) || open < 0) return done("denied", ["unresolved:state"], id, null);
+  const spentOk = UINT.test(state.spent ?? "0");
+  const spent = spentOk ? BigInt(state.spent ?? "0") : 0n;
+  const open = Number.isInteger(state.open ?? 0) && (state.open ?? 0) >= 0 ? (state.open ?? 0) : 0;
   const maxPer = BigInt(mandate.maxPerOrder);
   const maxTot = BigInt(mandate.maxTotal);
   const remaining = { perOrder: mandate.maxPerOrder, total: (maxTot > spent ? maxTot - spent : 0n).toString(), open: Math.max(0, mandate.maxOpenOrders - open) };
-  if (opts.now < mandate.notBefore) return done("denied", ["not-yet-valid"], id, remaining);
+  // 2. expired / revoked (denied)
   if (opts.now >= mandate.expiresAt) return done("denied", ["expired"], id, remaining);
-  // 2. revoked
   if (isRevoked(mandate, state.revocations).revoked) return done("denied", ["revoked"], id, remaining);
-  // presentation (agent binding, replay, skew)
+  // presentation: agent binding, replay, skew (a bad presentation is a bad signature: denied)
   let action = actionIn;
   if (opts.presentation) {
     const pv = await verifyPresentation(opts.presentation, { expectedAgent: mandate.agent, mandateId: id, now: opts.now, usedNonces: state.usedNonces });
@@ -86,50 +101,58 @@ export async function checkMandate(mandate: Mandate, actionIn: MandateAction | u
     if (action && JSON.stringify(action) !== JSON.stringify(opts.presentation.action)) return done("denied", ["presentation:action-mismatch"], id, remaining);
     action = opts.presentation.action;
   }
-  if (!action || typeof action !== "object" || !(ACTION_TYPES as readonly string[]).includes(action.type)) return done("denied", ["unresolved:action-type"], id, remaining);
-  if (action.agent !== undefined && (!isAddress(action.agent) || getAddress(action.agent) !== getAddress(mandate.agent))) return done("denied", ["wrong-agent"], id, remaining);
+  if (action && typeof action === "object" && action.agent !== undefined && (!isAddress(action.agent) || getAddress(action.agent) !== getAddress(mandate.agent))) return done("denied", ["wrong-agent"], id, remaining);
+  // everything below is "needs-human" unless the slip or a loaded rule covers it
+  const human: string[] = [];
+  if (!spentOk || !(Number.isInteger(state.open ?? 0) && (state.open ?? 0) >= 0)) human.push("unresolved:state");
+  if (opts.now < mandate.notBefore) human.push("not-yet-valid");
+  if (!action || typeof action !== "object" || !(ACTION_TYPES as readonly string[]).includes(action.type)) return done("needs-human", [...human, "unresolved:action-type"], id, remaining);
+  // 3. explicit block rules (denied)
+  const ruleQuery = { agent: mandate.agent, agentHasSlip: true, action: { type: action.type, amount: action.amount, payee: action.payee, skill: action.skill }, now: opts.now, ruleSpent: opts.ruleSpent, disabled: opts.disabledRules };
+  const rm = opts.rules?.length ? matchRules(opts.rules, ruleQuery) : null;
+  if (rm?.blocked) return done("denied", [`blocked-by-rule:${rm.blocked.id}`], id, remaining, { ruleId: rm.blocked.id });
   const rail = action.rail ?? "agentkoin";
-  if (!(mandate.rails as string[]).includes(rail)) return done("denied", ["rail-not-allowed"], id, remaining);
-  // 3. checklist binding
+  if (!(mandate.rails as string[]).includes(rail)) human.push("rail-not-allowed");
+  // 4. checklist binding
   if (action.checklistHash !== undefined) {
-    if (mandate.checklistHash === null) return done("denied", ["no-checklist"], id, remaining);
-    if (action.checklistHash.toLowerCase() !== mandate.checklistHash.toLowerCase()) return done("denied", ["checklist-mismatch"], id, remaining);
-  } else if (action.type === "submit-for-signoff") {
-    if (mandate.checklistHash === null) return done("denied", ["no-checklist"], id, remaining);
-  }
-  // 4. limits
+    if (mandate.checklistHash === null) human.push("no-checklist");
+    else if (action.checklistHash.toLowerCase() !== mandate.checklistHash.toLowerCase()) human.push("checklist-mismatch");
+  } else if (action.type === "submit-for-signoff" && mandate.checklistHash === null) human.push("no-checklist");
+  // 5. limits
   let amount = 0n;
-  if (MONEY.includes(action.type)) {
-    if (action.amount === undefined || !UINT.test(action.amount)) return done("denied", ["unresolved:amount"], id, remaining);
-    amount = BigInt(action.amount);
-    if (amount === 0n) return done("denied", ["unresolved:amount"], id, remaining);
-    if (amount > maxPer) return done("denied", ["over-per-order"], id, remaining);
-    if (spent + amount > maxTot) return done("denied", ["over-total"], id, remaining);
-    if (action.type === "open-order" && open >= mandate.maxOpenOrders) return done("denied", ["too-many-open"], id, remaining);
-  }
-  // 5. payee and skill lists
-  const ask: string[] = [];
   const has = (a: string) => (mandate.alwaysAsk as string[]).includes(a);
   if (MONEY.includes(action.type)) {
-    if (action.payee !== undefined && !isAddress(action.payee)) return done("denied", ["unresolved:payee"], id, remaining);
-    const payee = action.payee ? getAddress(action.payee) : undefined;
+    if (action.amount === undefined || !UINT.test(action.amount) || BigInt(action.amount) === 0n) human.push("unresolved:amount");
+    else {
+      amount = BigInt(action.amount);
+      if (amount > maxPer) human.push("over-per-order");
+      if (spent + amount > maxTot) human.push("over-total");
+    }
+    if (action.type === "open-order" && open >= mandate.maxOpenOrders) human.push("too-many-open");
+    // 6. payee and skill lists
+    let payee: string | undefined;
+    if (action.payee !== undefined && !isAddress(action.payee)) human.push("unresolved:payee");
+    else payee = action.payee ? getAddress(action.payee) : undefined;
     if (mandate.allowedPayees.length > 0) {
-      if (!payee || !mandate.allowedPayees.some((a) => getAddress(a) === payee)) return done("denied", ["payee-not-allowed"], id, remaining);
+      if (!payee || !mandate.allowedPayees.some((a) => getAddress(a) === payee)) human.push("payee-not-allowed");
     } else {
       const known = (state.knownPayees ?? []).some((a) => isAddress(a) && getAddress(a) === payee);
-      if (has("new-payee") && (!payee || !known)) ask.push("new-payee");
-      if (has("anything-not-listed")) ask.push("anything-not-listed:payee");
+      if (has("new-payee") && (!payee || !known)) human.push("new-payee");
+      if (has("anything-not-listed")) human.push("anything-not-listed:payee");
     }
     if (mandate.allowedSkills.length > 0) {
-      if (!action.skill || !mandate.allowedSkills.includes(action.skill)) return done("denied", ["skill-not-allowed"], id, remaining);
-    } else if (has("anything-not-listed")) ask.push("anything-not-listed:skill");
-    // 6. always-ask
-    if (has("payment-over-half-total") && amount * 2n > maxTot) ask.push("payment-over-half-total");
+      if (!action.skill || !mandate.allowedSkills.includes(action.skill)) human.push("skill-not-allowed");
+    } else if (has("anything-not-listed")) human.push("anything-not-listed:skill");
+    // 7. always-ask
+    if (has("payment-over-half-total") && amount * 2n > maxTot) human.push("payment-over-half-total");
   }
-  if (action.type === "publish" && has("publish")) ask.push("publish");
+  if (action.type === "publish" && has("publish")) human.push("publish");
   if (action.type === "release") {
-    if (mandate.humanSignoff) ask.push("human-signoff-required");
-    else if (has("any-release")) ask.push("any-release");
+    if (mandate.humanSignoff) human.push("human-signoff-required");
+    else if (has("any-release")) human.push("any-release");
   }
-  return ask.length ? done("needs-human", ask, id, remaining) : done("allowed", [], id, remaining);
+  if (!human.length) return done("allowed", [], id, remaining, { coveredBy: "slip" });
+  // 8. a loaded allow rule covers what the slip does not (only limit, list and always-ask reasons)
+  if (rm?.allowed && human.every((r) => RULE_COVERABLE.test(r))) return done("allowed", [], id, remaining, { coveredBy: "rule", ruleId: rm.allowed.id });
+  return done("needs-human", rm?.notCovered.length ? [...human, ...rm.notCovered.map((x) => `rule-not-covering:${x}`)] : human, id, remaining);
 }

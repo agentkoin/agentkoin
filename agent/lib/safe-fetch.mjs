@@ -73,11 +73,11 @@ export async function resolvePublic(hostname, { lookup = (h) => dnsP.lookup(h, {
   return { address: addrs[0].address, family: addrs[0].family ?? net.isIP(addrs[0].address) };
 }
 
-function getOnce(u, pinned, { timeoutMs, maxBytes, headers, request = https.request }) {
+function getOnce(u, pinned, { timeoutMs, maxBytes, headers, request = https.request, method = "GET", body = null }) {
   return new Promise((resolve, reject) => {
     const req = request(
       {
-        protocol: "https:", hostname: u.hostname.replace(/^\[|\]$/g, ""), port: u.port || 443, path: u.pathname + u.search, method: "GET", headers,
+        protocol: "https:", hostname: u.hostname.replace(/^\[|\]$/g, ""), port: u.port || 443, path: u.pathname + u.search, method, headers,
         servername: net.isIP(u.hostname.replace(/^\[|\]$/g, "")) ? undefined : u.hostname,
         // pin the connection to the address that was checked (no second DNS query)
         lookup: (_h, opts, cb) => (opts && opts.all ? cb(null, [{ address: pinned.address, family: pinned.family }]) : cb(null, pinned.address, pinned.family)),
@@ -112,7 +112,7 @@ function getOnce(u, pinned, { timeoutMs, maxBytes, headers, request = https.requ
     );
     req.on("timeout", () => req.destroy(new SafeFetchError("timeout", `timed out after ${timeoutMs} ms`)));
     req.on("error", (e) => reject(e instanceof SafeFetchError ? e : new SafeFetchError("network", String(e.message ?? e).slice(0, 100))));
-    req.end();
+    req.end(body ?? undefined);
   });
 }
 
@@ -150,4 +150,23 @@ export async function fetchCriteriaBytes(url, opts = {}) {
   const r = await safeFetch(url, { maxBytes: 65_536, ...opts });
   if (r.status < 200 || r.status >= 300) throw new SafeFetchError("status", `GET -> ${r.status}`);
   return r.bytes;
+}
+
+/**
+ * AD-068 M2b: POST with the same guards as safeFetch (https only, public addresses only, DNS pinned, size + time caps).
+ * Redirects are not followed (a 3xx is returned as is). Used only for callback URLs an agent supplied for its own request.
+ */
+export async function safePost(url, body, { headers = {}, maxBytes = 4096, timeoutMs = 10_000, userAgent = "agentkoin-done-callback/1", lookup, request } = {}) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new SafeFetchError("bad_url", "not a URL");
+  }
+  if (u.protocol !== "https:") throw new SafeFetchError("https_only", "https only");
+  if (u.username || u.password) throw new SafeFetchError("bad_url", "credentials in URL are not allowed");
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
+  const pinned = await resolvePublic(u.hostname, lookup ? { lookup } : {});
+  const r = await getOnce(u, pinned, { timeoutMs, maxBytes, method: "POST", body: buf, headers: { "content-type": "application/json", "content-length": String(buf.length), "accept-encoding": "identity", "user-agent": userAgent, ...headers }, ...(request ? { request } : {}) });
+  return { status: r.status, bytes: r.bytes ?? Buffer.alloc(0) };
 }

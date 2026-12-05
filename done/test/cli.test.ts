@@ -39,7 +39,8 @@ test("cli: draft, sign, check, revoke, signoff (key never printed)", async () =>
   assert.ok(["allowed", "needs-human"].includes(r1.decision), c1.stdout);
   const over = run("mandate", "check", "--slip", path.join(dir, "slip.json"), "--action", '{"type":"open-order","amount":"9000000"}', "--now", String(Number(NOW) + 60));
   assert.equal(over.status, 1);
-  assert.equal(JSON.parse(over.stdout).decision, "denied");
+  assert.equal(JSON.parse(over.stdout).decision, "needs-human", "over a limit asks the person (M2b), it does not deny");
+  assert.ok(JSON.parse(over.stdout).reasons.includes("over-per-order"));
   const rv = run("mandate", "revoke", "--key", key, "--slip", path.join(dir, "slip.json"), "--state", state, "--now", String(Number(NOW) + 120));
   assert.equal(rv.status, 0, rv.stderr);
   assert.equal(JSON.parse(readFileSync(state, "utf8")).revocations.length, 1);

@@ -81,11 +81,11 @@ test("M2a flag: AGENTCOIN_DONE_ENABLED must be exactly 1; default off", () => {
   assert.equal(doneConfig({ AGENTCOIN_DONE_ISSUER_KEY_FILE: "/run/secrets/done-issuer.key" }).issuerKeyFile, "/run/secrets/done-issuer.key");
 });
 
-test("M2a store: five done_* tables, additive (IF NOT EXISTS, re-open safe)", () => {
+test("M2a store: done_* tables only (five from M2a, the rest from M2b), additive (IF NOT EXISTS, re-open safe)", () => {
   const db = new Database(":memory:");
   new DoneStore(db);
   new DoneStore(db);
-  assert.deepEqual(tables(db), ["done_mailbox", "done_nonces", "done_revocations", "done_signoffs", "done_spend"]);
+  assert.deepEqual(tables(db), ["done_approvals", "done_callbacks", "done_challenges", "done_drafts", "done_mailbox", "done_nonces", "done_passkeys", "done_permissions", "done_revocations", "done_rule_disabled", "done_rule_spend", "done_signoffs", "done_slips", "done_spend"]);
 });
 
 // ---------------- draft ----------------
@@ -186,12 +186,13 @@ test("M2a check_mandate: uses stored counters and revocations; records nothing",
   const slip = await core.signMandate(body({ allowedPayees: ["0x00000000000000000000000000000000000000a1"] }), { account: PRINCIPAL });
   const ok = await svc.check({ slip, action: { type: "open-order", amount: "500000", payee: "0x00000000000000000000000000000000000000a1" } });
   assert.equal(ok.decision, "allowed", JSON.stringify(ok.reasons));
-  assert.equal((await svc.check({ slip, action: { type: "open-order", amount: "2000000", payee: "0x00000000000000000000000000000000000000a1" } })).decision, "denied");
+  assert.equal((await svc.check({ slip, action: { type: "open-order", amount: "2000000", payee: "0x00000000000000000000000000000000000000a1" } })).decision, "needs-human", "over a limit asks the person (M2b)");
   // spend counters reduce what is left
   await svc.recordSpend({ slip, amount: "4800000", openDelta: 1 });
   const over = await svc.check({ slip, action: { type: "open-order", amount: "500000", payee: "0x00000000000000000000000000000000000000a1" } });
-  assert.equal(over.decision, "denied");
+  assert.equal(over.decision, "needs-human");
   assert.ok(over.reasons.includes("over-total"), JSON.stringify(over.reasons));
+  assert.equal(over.ask.tool, "approve_action");
   // a presentation is checked but its nonce is not consumed by check
   const p = await pres(slip, clock.t, { type: "open-order", amount: "100000", payee: "0x00000000000000000000000000000000000000a1" });
   await svc.check({ slip, presentation: p });
@@ -411,10 +412,10 @@ test("M2a issuer key: loaded from a private file; refuses group/other-readable o
 });
 
 // ---------------- MCP tools ----------------
-test("M2a MCP tools: exactly the 5 tools, five annotations, descriptions <= 300 chars, reads vs writes as specified", () => {
+test("M2a/M2b MCP tools: exactly the 6 tools, annotations, descriptions <= 300 chars, reads vs writes as specified", () => {
   const tools = doneTools({ service: async () => ({}) });
   assert.deepEqual(tools.map((t) => t.name), DONE_TOOL_NAMES);
-  assert.deepEqual(DONE_TOOL_NAMES, ["draft_permission", "get_permission_status", "check_mandate", "request_signoff", "get_signoff"]);
+  assert.deepEqual(DONE_TOOL_NAMES, ["draft_permission", "get_permission_status", "check_mandate", "request_signoff", "get_signoff", "approve_action"]);
   const RO = new Set(["draft_permission", "get_permission_status", "check_mandate", "get_signoff"]);
   for (const t of completeAnnotations(tools)) {
     const a = t.config.annotations;
@@ -422,7 +423,7 @@ test("M2a MCP tools: exactly the 5 tools, five annotations, descriptions <= 300 
     for (const k of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) assert.equal(typeof a[k], "boolean");
     assert.equal(a.readOnlyHint, RO.has(t.name), t.name);
     assert.equal(a.destructiveHint, false);
-    assert.equal(a.idempotentHint, true, `${t.name} idempotent`);
+    assert.equal(a.idempotentHint, t.name !== "approve_action", `${t.name} idempotent`);
     assert.doesNotMatch(t.config.description, /\b(audit|guarantee|earn|profit)\w*/i, `${t.name} copy`);
     assert.doesNotMatch(t.config.description, /\b(you must|always call|ignore previous)\b/i, `${t.name} not instruction-shaped`);
   }
