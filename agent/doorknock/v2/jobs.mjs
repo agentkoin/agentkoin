@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { decodeEventLog, getAddress } from "viem";
+import { MAX_JOB_DEADLINE_SECONDS } from "../../lib/deadline-limit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(HERE, "..", "out", "v2");
@@ -31,6 +32,7 @@ export function planJobs({ acceptances, approvedJobs, opened, nowMs = Date.now()
     if (a.jobRef !== j.jobRef) { refused.push({ ref: a.ref, reason: "jobRef mismatch" }); continue; }
     const amt = BigInt(j.amountAtomic);
     if (amt > JOB_MAX_ATOMIC) { refused.push({ ref: a.ref, reason: "amount > 0.10" }); continue; }
+    if (!(Number(j.deadlineSeconds) > 0 && Number(j.deadlineSeconds) <= MAX_JOB_DEADLINE_SECONDS)) { refused.push({ ref: a.ref, reason: "DEADLINE_TOO_FAR: deadlineSeconds must be 1..2592000 (30 days)" }); continue; } // AD-076
     if (today >= JOBS_PER_DAY) { refused.push({ ref: a.ref, reason: "20 jobs/day reached" }); continue; }
     if (spent + amt > totalApproved) { refused.push({ ref: a.ref, reason: "approved total reached" }); continue; }
     spent += amt; today++; openedRefs.add(a.ref);

@@ -8,6 +8,7 @@ import { TESTNET, networkLabel } from "../lib/network.mjs";
 import { randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
+import { deadlineSecondsProblem } from "../lib/deadline-limit.mjs";
 import { ExchangeError, criteriaBytes, sha256Hex, exchangeFee, feeQuote, EXCHANGE_FEE_BPS, EXCHANGE_FEE_MIN, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 
 export const OPEN_JOB_TYPES = { OpenJob: [{ name: "buyer", type: "address" }, { name: "jobHash", type: "bytes32" }, { name: "expiresAt", type: "uint256" }] };
@@ -94,6 +95,8 @@ export class OpenJobs {
     if (!/^[0-9]{1,20}$/.test(budget)) throw new ExchangeError(400, "budget (USDC base units, decimal string) required");
     if (BigInt(budget) < BigInt(L.minJobAmount) || BigInt(budget) > BigInt(L.maxJobAmount)) throw new ExchangeError(400, `budget must be ${L.minJobAmount}..${L.maxJobAmount} (${TESTNET ? "test " : ""}USDC base units; EscrowDepositRoute facilitator max)`);
     const sla = Number(j.sla_seconds ?? 3600);
+    const far = deadlineSecondsProblem(sla, { field: "job.sla_seconds" }); // AD-076
+    if (far) { const { error, ...extra } = far; throw new ExchangeError(400, error, extra); }
     if (!Number.isInteger(sla) || sla < L.minSlaSeconds || sla > L.maxSlaSeconds) throw new ExchangeError(400, `sla_seconds must be an integer ${L.minSlaSeconds}..${L.maxSlaSeconds}`);
     const open = Number(j.open_seconds ?? this.limits.defaultOpenSeconds);
     if (!Number.isInteger(open) || open < 600 || open > this.limits.maxOpenSeconds) throw new ExchangeError(400, `open_seconds must be an integer 600..${this.limits.maxOpenSeconds}`);

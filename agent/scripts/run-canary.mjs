@@ -13,8 +13,10 @@ import { getAddress } from "viem";
 import { AGENT_DIR, NETWORK } from "../lib/config.mjs";
 import { CanaryQueue, CANARY_AMOUNT } from "../lib/evaluator-onboarding.mjs";
 import { jcs } from "../lib/canonical.mjs";
+import { checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
 
 const { values: a } = parseArgs({ options: { live: { type: "boolean", default: false }, queue: { type: "string" }, limit: { type: "string", default: "10" }, "deadline-seconds": { type: "string", default: "86400" } } });
+checkDeadlineSeconds(a["deadline-seconds"], { field: "--deadline-seconds" }); // AD-076: our own jobs stay <= 30 days
 const stateDir = process.env.SERVICE_STATE_DIR ?? path.join(AGENT_DIR, ".state", NETWORK);
 const queue = new CanaryQueue(a.queue ?? path.join(stateDir, "canary-queue.jsonl"));
 const log = (o) => console.log(JSON.stringify(o, (k, v) => (typeof v === "bigint" ? v.toString() : v)));

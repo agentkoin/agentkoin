@@ -15,6 +15,7 @@ import { CHAIN_ID, roleKey, isLoopback } from "../lib/config.mjs";
 import { contracts, read, publicClient } from "../lib/chain.mjs";
 import { swapStructFromEntry, quoteHash, resolveAsset, SETTLER_ABI, RECEIVE_AUTH_TYPES } from "../lib/multiasset.mjs";
 import { selectPayableExact } from "./select.mjs";
+import { checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
 import { ABI } from "../lib/config.mjs";
 import { parseAbi } from "viem";
 
@@ -63,6 +64,7 @@ export async function payExact(url, { maxPay = BigInt(process.env.MAX_PAY ?? "10
     if (getAddress(await read(fv, "token")) !== getAddress(req.asset) || getAddress(await read(fv, "escrow")) !== getAddress(ag.escrowContract)) throw new Error("factory not bound to asset/escrow");
   }
   const factory = { address: getAddress(ag.depositRouteFactory), abi: ABI.routeFactory };
+  checkDeadlineSeconds(ag.offer.deadlineSeconds, { field: "offer.deadlineSeconds" }); // AD-076: refuse to pay into a job deadline > 30 days
   const o = { ...ag.offer, amount: BigInt(ag.offer.amount), deadlineSeconds: BigInt(ag.offer.deadlineSeconds) };
   const route = await read(factory, "routeFor", [o]);
   if (getAddress(route) !== getAddress(req.payTo)) throw new Error(`payTo ${req.payTo} != routeFor(offer) ${route}`);

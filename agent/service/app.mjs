@@ -46,6 +46,7 @@ import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCH
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { RETENTION, runRetention, pruneHitMap, logRun } from "../lib/retention.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
+import { ExposureAlert, makeExposureWatcher } from "./exposure-alert.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { Exchange, ExchangeError, exchangeFee, usdc as usdcStr } from "../exchange/exchange.mjs";
@@ -62,6 +63,7 @@ import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, 
 import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { makeChainCache, FRESH_MS_DEFAULT, STALE_MS_DEFAULT } from "../lib/chain-cache.mjs";
+import { DeadlineTooFarError, deadlineProblem, deadlineSecondsProblem, deadlineRefusals, capOwnDeadlineSeconds } from "../lib/deadline-limit.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
 
@@ -108,7 +110,7 @@ export const CONFIG = {
   get price() {
     return this.basePrice + this.gasFee; // total the payer sends; all of it is held in escrow with the job
   },
-  deadlineSeconds: num("NOTARY_DEADLINE_SECONDS", 3600),
+  deadlineSeconds: capOwnDeadlineSeconds(num("NOTARY_DEADLINE_SECONDS", 3600), "NOTARY_DEADLINE_SECONDS"), // AD-076: never above 30 days
   facilitatorMaxAmount: big("FACILITATOR_MAX_AMOUNT", 5_000_000n), // 5 test USDC
   // AD-074 (M2): facilitator minimum = the notary price unless set (a 1-base-unit settle no longer gets a relayed tx)
   get facilitatorMinAmount() {
@@ -536,6 +538,28 @@ export function createApp(opts = {}) {
       return { error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 160) };
     }
   };
+  // AD-076 (part 3): internal exposure alert (sweep H2). Read-only RPC; output = counts in /v1/stats + JSONL in the state dir.
+  // On by default on Base mainnet only; AGENTCOIN_EXPOSURE_WATCH=0 turns it off, =1 turns it on elsewhere.
+  const exposureWatchOn = opts.exposureWatch ?? (env.AGENTCOIN_EXPOSURE_WATCH === "1" || (NETWORK === "base" && env.AGENTCOIN_EXPOSURE_WATCH !== "0"));
+  let knownClients = { at: 0, set: new Set() };
+  const isKnownClient = (a) => {
+    if (Date.now() - knownClients.at > 600_000) {
+      let set;
+      try { set = knownInternalAddresses({ internalAddrs: [...internalAddrs(), referenceEvaluator()], knownEvaluators: knownEvaluators({ agentDir: AGENT_DIR, chainId: CHAIN_ID, env }), deploymentsDir: path.join(ROOT, "deployments") }); } catch { set = new Set(); }
+      for (const x of String(env.AGENTCOIN_EXPOSURE_KNOWN_CLIENTS ?? "").split(",")) if (/^0x[0-9a-fA-F]{40}$/.test(x.trim())) set.add(x.trim().toLowerCase());
+      knownClients = { at: Date.now(), set };
+    }
+    return knownClients.set.has(String(a).toLowerCase());
+  };
+  const exposureAlert = opts.exposureAlertInstance ?? new ExposureAlert({
+    file: path.join(cfg.stateDir, "exposure-alerts.jsonl"),
+    stateFile: path.join(cfg.stateDir, "exposure-watch.json"),
+    isKnown: isKnownClient,
+    getJob: async (id) => { const j = await read(contracts().escrow, "getJob", [id]); return { deadline: j.deadline, evaluator: j.evaluator }; },
+    exposureCap: async (ev) => { const c = contracts(); const [info, rc] = await Promise.all([read(c.registry, "evaluatorInfo", [ev]), read(c.registry, "config", [])]); return BigInt(info.stake) * BigInt(rc.exposureMultiplier); },
+    log: (x) => console.log(JSON.stringify({ t: x.t, evt: x.evt, rule: x.rule, jobId: x.jobId })), // addresses stay in the JSONL file
+  });
+  let exposureTimers = [];
   const chainCtx = {
     get usdc() {
       return contracts().usdc.address;
@@ -1676,6 +1700,9 @@ export function createApp(opts = {}) {
     const j = await read(c.escrow, "getJob", [BigInt(jobId)]).catch(() => null);
     if (!j) return { isValid: false, invalidReason: "job not found" };
     if (STATES[j.state] !== "Funded") return { isValid: false, invalidReason: `job state ${STATES[j.state]} != Funded` };
+    // AD-076: a self-opened job whose deadline is more than 30 days out is not accepted as payment (the job stays refundable on chain)
+    const far = deadlineProblem(j.deadline, { field: "job.deadline" });
+    if (far) return { isValid: false, invalidReason: `${far.reason_code}: ${far.error}`, deadlineTooFar: far };
     // AD-011 Fix 1: the buyer's evaluator choice stands (the escrow already required an active registry evaluator)
     if (getAddress(j.provider) !== o.provider) return { isValid: false, invalidReason: "job provider mismatch" };
     if (j.amount < cfg.price) return { isValid: false, invalidReason: "job amount < price" };
@@ -2166,6 +2193,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return { ok: false, reason: "malformed offer" };
     }
     if (!isHex(offer.specHash) || offer.specHash.length !== 66) return { ok: false, reason: "malformed specHash" };
+    // AD-076: the route opens the job with deadline = settle time + offer.deadlineSeconds; refuse more than 30 days
+    const far = deadlineSecondsProblem(offer.deadlineSeconds, { field: "paymentRequirements.extra.agentcoin.offer.deadlineSeconds" });
+    if (far) { const { error, ...extra } = far; return { ok: false, reason: `${far.reason_code}: ${error}`, extra }; }
     if (offer.amount > cfg.facilitatorMaxAmount) return { ok: false, reason: `amount above facilitator max ${cfg.facilitatorMaxAmount}` };
     if (offer.amount < cfg.facilitatorMinAmount) return { ok: false, reason: `amount below facilitator minimum ${cfg.facilitatorMinAmount} (USDC base units)` }; // AD-074 (M2)
     if (BigInt(requirements.amount) !== offer.amount) return { ok: false, reason: "requirements.amount != offer.amount" };
@@ -2523,7 +2553,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol-1024.png"), mimeType: "image/png", sizes: ["1024x1024"] }, { src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, TESTNET ? { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" } : { faucets: [], note: "Base mainnet: no faucets (real USDC)" });
-        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot() });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot(), deadlineTooFarRefusals: deadlineRefusals(), exposureWatch: { enabled: !!exposureWatchOn, ...exposureAlert.snapshot() } });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/agc" && agc.enabled) {
           // AD-010 reserve proof (free): reserve and supply read at one block
@@ -2778,7 +2808,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             if (!v.isValid) {
               stats.inc("paidCallsRejected");
               const pr = await paymentRequired(v.invalidReason, null, crit);
-              return json(res, 402, pr, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
+              const { error: _e, ...far } = v.deadlineTooFar ?? {}; // AD-076: uniform DEADLINE_TOO_FAR fields in the body only
+              return json(res, 402, { ...pr, ...far }, { "PAYMENT-REQUIRED": b64(label(headerPR(pr))) });
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei - cfg.estSettleWei);
             if (!adm.ok) {
@@ -2851,7 +2882,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           const { paymentPayload, paymentRequirements } = b ?? {};
           stats.inc(p.endsWith("verify") ? "facilitatorVerify" : "facilitatorSettle");
           const rc = await factoryRouteCheck(paymentRequirements).catch((e) => ({ ok: false, reason: String(e.shortMessage ?? e.message).slice(0, 200) }));
-          if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null });
+          if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason, ...(rc.extra ?? {}) } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null, ...(rc.extra ?? {}) });
           const v = await verifyExactFull(paymentPayload, paymentRequirements);
           if (p.endsWith("verify")) {
             const hdr = v.isValid ? await alongPayaiVerify(paymentPayload, paymentRequirements) : {};
@@ -2962,7 +2993,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       }
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
-      if (e instanceof RouterError || e instanceof ExchangeError) return json(res, e.status, { error: e.message, ...e.extra });
+      if (e instanceof RouterError || e instanceof ExchangeError || e instanceof DeadlineTooFarError) return json(res, e.status, { error: e.message, ...e.extra });
       if (e?.name === "ChainUnavailableError") return json(res, 503, { error: e.message, ...e.body }, { "Retry-After": String(e.retryAfterSeconds) });
       if (e.status) return json(res, e.status, { error: e.message, ...(e.reason ? { reason: e.reason } : {}) });
       // AD-074 (L4): unexpected errors return a generic body and a log id; the message is logged on the server only (hex keys redacted)
@@ -3017,6 +3048,17 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       const first = Number(env.AGENTCOIN_RETENTION_FIRST_RUN_MS ?? 120_000);
       retentionTimers = [setTimeout(safeRun, first), setInterval(safeRun, RETENTION.runEveryMs), setInterval(() => { const n = Date.now(); pruneHitMap(submitHits, n); pruneHitMap(optOutHits, n); pruneHitMap(exchange?.createHits, n); pruneHitMap(exchange?.jobs?.postHits, n); pruneHitMap(done?.hits, n); if (done) done.service().then((s) => s.prune()).catch(() => {}); }, RETENTION.rateLimitWindowMs)];
       for (const t of retentionTimers) t.unref?.();
+      if (exposureWatchOn) {
+        const c = contracts();
+        const watcher = makeExposureWatcher({
+          alert: exposureAlert, escrow: c.escrow.address, registry: c.registry.address, getLogs: rawLogsChunked,
+          getBlockNumber: () => publicClient.getBlockNumber(),
+          getBlockTimestamp: async (n) => (await publicClient.getBlock({ blockNumber: n })).timestamp,
+        });
+        const run = () => watcher.tick().catch((e) => { exposureAlert.state.counters.readErrors += 1; console.log(JSON.stringify({ t: new Date().toISOString(), evt: "exposure-watch-error", error: String(e?.shortMessage ?? e?.message ?? e).slice(0, 200) })); });
+        exposureTimers = [setTimeout(run, Number(env.AGENTCOIN_EXPOSURE_WATCH_FIRST_MS ?? 30_000)), setInterval(run, Number(env.AGENTCOIN_EXPOSURE_WATCH_MS ?? 60_000))];
+        for (const t of exposureTimers) t.unref?.();
+      }
     },
     ccd, buildJobProof, // Concordium anchor queue (null when the flag is off); exposed for tests and the backfill script
     stop() {
@@ -3024,6 +3066,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       if (timer) clearInterval(timer);
       if (probeTimer) clearInterval(probeTimer);
       for (const t of retentionTimers) clearTimeout(t);
+      for (const t of exposureTimers) clearTimeout(t);
       stats.flush();
       return new Promise((r) => server.close(() => r())).finally(() => {
         if (!opts.router) router.close();

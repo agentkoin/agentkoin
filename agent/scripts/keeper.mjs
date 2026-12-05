@@ -15,6 +15,7 @@
 // only the keeper address is logged. --state <file> persists the scan cursor (nextFromBlock) across restarts.
 import { readFileSync, writeFileSync, existsSync, statSync, renameSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
+import { MAX_JOB_DEADLINE_SECONDS } from "../lib/deadline-limit.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (n) => argv.includes(n);
@@ -59,6 +60,8 @@ const offers = flag("--offers")
     : (() => {
         throw new Error(`${NETWORK}: pass --offers <file> (JSON array of the service's route offers: GET /v1/notarize -> accepts[].extra.agentcoin.offer)`);
       })();
+// AD-076: never attest deposits for an offer whose job deadline would be more than 30 days after settle
+for (const o of offers) if (Number(o.deadlineSeconds) > MAX_JOB_DEADLINE_SECONDS) throw new Error(`DEADLINE_TOO_FAR: offer deadlineSeconds ${o.deadlineSeconds} > ${MAX_JOB_DEADLINE_SECONDS} (30 days)`);
 let fromBlock = BigInt(opt("--from-block", stateFile && existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")).nextFromBlock : c.d.deployBlock ?? 0));
 const confirmations = BigInt(opt("--confirmations", DEFAULT_CONFIRMATIONS));
 const intervalMs = Number(opt("--interval-ms", 2000));

@@ -10,6 +10,7 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, parseEventLogs, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
+import { MAX_JOB_DEADLINE_SECONDS, checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
 import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { makeFooter } from "../lib/footer.mjs";
 import { privateKeyToAccount } from "viem/accounts";
@@ -467,7 +468,9 @@ export class Router {
     const amount = sd?.liveQuote ? String((await sd.liveQuote()).amount) : skill.price;
     if (!amount || !/^[0-9]+$/.test(amount)) throw new RouterError(422, "escrow amount unknown (no price in listing)");
     const ch = this.o.chain;
-    const deadline = BigInt(Math.floor(t / 1000) + Math.max(600, Math.min(30 * 86400, Number(deadlineSeconds) || 3600)));
+    // AD-076: refuse (no silent clamp) a deadline more than 30 days out; values under 600 s still round up to 600
+    checkDeadlineSeconds(deadlineSeconds, { nowS: Math.floor(t / 1000), field: "deadlineSeconds", makeError: ({ error, ...extra }) => new RouterError(400, error, extra) });
+    const deadline = BigInt(Math.floor(t / 1000) + Math.max(600, Math.min(MAX_JOB_DEADLINE_SECONDS, Number(deadlineSeconds) || 3600)));
     const approveData = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [ch.escrow, BigInt(amount)] });
     const createData = encodeFunctionData({ abi: ch.escrowAbi, functionName: "createAndFundFor", args: [getAddress(buyer), getAddress(provider), getAddress(evaluator), BigInt(amount), deadline, specHash] });
     const fees = ch.quoteFees ? await ch.quoteFees(amount).catch(() => null) : null;

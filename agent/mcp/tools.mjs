@@ -8,6 +8,7 @@ import { ANVIL_KEYS, DEMO_SIGN, CHAIN_ID, STATES } from "../lib/config.mjs";
 import { quote, jobStatus, envelope } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
+import { checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
 
 const uint = z.string().regex(/^[0-9]+$/).describe("unsigned integer, decimal string");
 const usdc = z.string().regex(/^[0-9]+$/).describe("USDC base units (6 decimals), decimal string");
@@ -234,7 +235,9 @@ export async function openJob(a) {
   const provider = getAddress(a.provider);
   const evaluator = getAddress(a.evaluator);
   const amount = BigInt(a.amount);
+  checkDeadlineSeconds(a.deadlineSeconds, { field: "deadlineSeconds" }); // AD-076: before any RPC read
   const block = await publicClient.getBlock();
+  checkDeadlineSeconds(a.deadlineSeconds, { nowS: Number(block.timestamp), field: "deadlineSeconds" });
   const deadline = block.timestamp + BigInt(a.deadlineSeconds);
   const [nonce, fees, jobCount] = await Promise.all([
     publicClient.getTransactionCount({ address: client, blockTag: "pending" }),

@@ -15,8 +15,10 @@ import { getAddress, parseEventLogs, formatEther } from "viem";
 import { AGENT_DIR, NETWORK, CHAIN_ID, roleKey } from "../lib/config.mjs";
 import { CanaryQueue } from "../lib/evaluator-onboarding.mjs";
 import { jcs } from "../lib/canonical.mjs";
+import { checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
 
 const { values: a } = parseArgs({ options: { request: { type: "string" }, live: { type: "boolean", default: false }, at: { type: "string" }, "deadline-seconds": { type: "string", default: "3600" }, "window-end": { type: "string" }, "min-client-eth": { type: "string", default: "0.00002" }, "min-provider-eth": { type: "string", default: "0.000005" } } });
+checkDeadlineSeconds(a["deadline-seconds"], { field: "--deadline-seconds" }); // AD-076: our own jobs stay <= 30 days
 const out = (o, code) => { console.log(JSON.stringify({ at: new Date().toISOString(), mode: a.live ? "live" : "dry-run", request: a.request, ...o }, (k, v) => (typeof v === "bigint" ? v.toString() : v))); process.exit(code); };
 const fatal = (error, extra = {}) => out({ ok: false, fatal: true, error, ...extra }, 3);
 const retry = (error, extra = {}) => out({ ok: false, retryable: true, error, ...extra }, 2);

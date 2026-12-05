@@ -8,6 +8,7 @@ import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, enc
 import Ajv2020 from "ajv/dist/2020.js";
 import { jcs } from "../lib/canonical.mjs";
 import { signEip191 } from "../lib/sign.mjs";
+import { MAX_JOB_DEADLINE_SECONDS, checkDeadlineSeconds, deadlineSecondsProblem } from "../lib/deadline-limit.mjs";
 
 export const EXCHANGE_VERSION = "agentkoin-exchange/0.1";
 export const CHAIN_ID = PUBLIC_CHAIN_ID; // EIP-712 domain: 84532 on testnets/local, 8453 on Base mainnet
@@ -97,6 +98,9 @@ export class ExchangeError extends Error {
   }
 }
 
+/** AD-076: DEADLINE_TOO_FAR as an ExchangeError (status 400, uniform body in `extra`). */
+export const exchangeDeadlineError = ({ error, ...extra }) => new ExchangeError(400, error, extra);
+
 /** Default criteria document for a skill: three machine-checkable checks. Its sha256 is the escrow job specHash. */
 export function buildCriteria({ listingId, skill, seller, escrow, sellerCriteria = null, chainId = CHAIN_ID }) {
   return {
@@ -163,6 +167,7 @@ export class Exchange {
     this.now = o.now ?? Date.now;
     this.publicUrl = String(o.publicUrl ?? "").replace(/\/$/, "");
     this.limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
+    this.limits.maxSlaSeconds = Math.min(Number(this.limits.maxSlaSeconds), MAX_JOB_DEADLINE_SECONDS); // AD-076: never above 30 days
     this.feeBps = BigInt(o.feeBps ?? EXCHANGE_FEE_BPS);
     this.feeMin = BigInt(o.feeMin ?? EXCHANGE_FEE_MIN);
     // Escrow default: "always" (testnet behaviour: every hire is an escrow job) or "optin" (base: direct pay unless the
@@ -341,6 +346,8 @@ export class Exchange {
       if (!/^[0-9]{1,18}$/.test(price)) bad(`skills[${i}].price must be USDC base units (decimal string)`);
       if (BigInt(price) < this.limits.minJobAmount || BigInt(price) > this.limits.maxJobAmount) bad(`skills[${i}].price must be between ${this.limits.minJobAmount} and ${this.limits.maxJobAmount} (testnet per-job cap)`);
       const sla = Number(s.sla_seconds ?? 3600);
+      const far = deadlineSecondsProblem(sla, { field: `skills[${i}].sla_seconds` }); // AD-076
+      if (far) { const { error, ...extra } = far; throw new ExchangeError(400, error, extra); }
       if (!Number.isInteger(sla) || sla < this.limits.minSlaSeconds || sla > this.limits.maxSlaSeconds) bad(`skills[${i}].sla_seconds must be an integer ${this.limits.minSlaSeconds}..${this.limits.maxSlaSeconds}`);
       for (const k of ["input_schema", "deliverable_schema"]) if (s[k] != null && (typeof s[k] !== "object" || Array.isArray(s[k]) || jcs(s[k]).length > 8192)) bad(`skills[${i}].${k} must be a JSON Schema object <= 8 KB`);
       if (s.deliverable_schema) {
@@ -724,6 +731,7 @@ export class Exchange {
     return { ...pick, address: getAddress(pick.address), selection: lc(pick.address) === ref ? "default: reference evaluator (machine-checkable criteria)" : "default: highest stake among eligible" };
   }
   offer(r, skill, evaluator) {
+    checkDeadlineSeconds(skill.sla_seconds, { field: "sla_seconds", makeError: exchangeDeadlineError }); // AD-076: rows stored before the 30-day check
     return { provider: this.provider(r), evaluator: getAddress(evaluator), amount: BigInt(skill.price), deadlineSeconds: BigInt(skill.sla_seconds), specHash: skill.criteria_hash };
   }
   async routeFor(o) {
@@ -927,6 +935,7 @@ export class Exchange {
     return o.listing_id.startsWith("oj_") ? getAddress(o.seller) : this.provider(this._row(o.listing_id));
   }
   orderOffer(o) {
+    checkDeadlineSeconds(o.deadline_seconds, { field: "deadline_seconds", makeError: exchangeDeadlineError }); // AD-076
     return { provider: this.orderProvider(o), evaluator: getAddress(o.evaluator), amount: BigInt(o.amount), deadlineSeconds: BigInt(o.deadline_seconds), specHash: o.spec_hash };
   }
   _order(id) {

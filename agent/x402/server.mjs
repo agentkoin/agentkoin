@@ -19,11 +19,12 @@ import { quote, evaluatorSnapshot, jobStatus } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { jcs } from "../lib/canonical.mjs";
+import { capOwnDeadlineSeconds } from "../lib/deadline-limit.mjs";
 import { URLS } from "../lib/artifacts.mjs";
 
 const PORT = Number(process.env.X402_PORT ?? new URL(PUBLIC_BASE_URL).port ?? 4020);
 const PRICE = BigInt(process.env.DEMO_PRICE ?? (NETWORK === "local" ? "2000000" : "1000000")); // local 2 USDC; testnet 1 test USDC. No provider bond -> evaluator path
-const DEADLINE_SECONDS = Number(process.env.DEMO_DEADLINE_SECONDS ?? 3600);
+const DEADLINE_SECONDS = capOwnDeadlineSeconds(Number(process.env.DEMO_DEADLINE_SECONDS ?? 3600), "DEMO_DEADLINE_SECONDS"); // AD-076: <= 30 days
 const PROVIDER_KEY = process.env.AGENTCOIN_PROVIDER_KEY ?? roleKey("provider");
 const EVALUATOR = getAddress(process.env.AGENTCOIN_EVALUATOR ?? privateKeyToAccount(roleKey("evaluator")).address);
 const provider = wallet(PROVIDER_KEY);
