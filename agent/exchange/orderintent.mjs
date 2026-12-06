@@ -8,7 +8,7 @@
 import { getAddress, isAddress, recoverTypedDataAddress, keccak256, toBytes, zeroAddress } from "viem";
 import { randomBytes } from "node:crypto";
 import { jcs } from "../lib/canonical.mjs";
-import { ExchangeError } from "./exchange.mjs";
+import { ExchangeError, assertExchangeEscrowOpen } from "./exchange.mjs";
 
 export const ORDER_INTENT_TYPES = {
   OrderIntent: [
@@ -109,6 +109,7 @@ export class OrderIntents {
     if (!h.buyer || !isAddress(h.buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that funds the escrow) required");
     const buyer = getAddress(h.buyer);
     const mode = ex.resolveMode?.({ mode: h.mode, escrow: h.escrow }) ?? h.mode ?? null;
+    if (mode === "escrow") assertExchangeEscrowOpen(`exchange.order:${h.channel ?? "http"}`); // AD-080: before the intent check, so no buyer signs for a refused order
     const base = { buyer, listingId: r.id, skillId: skill.skill_id, input: h.input ?? null, evaluator: h.evaluator ?? null, mode };
     const ver = args.intent_version ?? h.intent_version;
     delete h.intent_version;

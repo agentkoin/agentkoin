@@ -260,3 +260,21 @@ test("AD-080 A2A place_order (router escrow) while paused: 503 + uniform body", 
     assertPausedBody(await r.json());
   });
 });
+
+test("AD-080 service paused + signed OrderIntent required (mainnet setting): escrow order refused with 503 before the intent check; direct still reaches the intent check", async () => {
+  await withApp({ escrowPaused: true, requireOrderIntent: true, escrowDefault: "optin" }, async ({ app, base, post }) => {
+    let l = null;
+    for (let i = 0; i < 50 && !l; i++) { l = (await (await fetch(base + "/exchange/v1/listings")).json()).results?.[0] ?? null; if (!l) await new Promise((r) => setTimeout(r, 100)); }
+    assert.ok(l, "a seeded listing");
+    const buyer = acct().address;
+    const r = await post("/exchange/v1/orders", { listing_id: l.listing_id, skill_id: l.skills[0].skill_id, mode: "escrow", buyer });
+    assert.equal(r.status, 503);
+    assertPausedBody(await r.json());
+    if (app.exchange.escrowMode === "optin") {
+      const d = await post("/exchange/v1/orders", { listing_id: l.listing_id, skill_id: l.skills[0].skill_id, mode: "direct", buyer });
+      const b = await d.json();
+      assert.equal(d.status, 400);
+      assert.equal(b.code, "ORDER_INTENT_REQUIRED", "direct mode is not refused by the pause");
+    }
+  });
+});
