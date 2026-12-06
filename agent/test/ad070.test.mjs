@@ -12,7 +12,7 @@ const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). E
 test("AD-070: Dec 5 report: figures verbatim, fees bullet reworded, no forbidden wording", () => {
   const r = loadReports().find((x) => x.date === "2026-12-05");
   assert.ok(r); assert.match(r.title, /^AgentKoin daily trust report: Saturday, December 5, 2026$/);
-  assert.equal(loadReports()[0].date, "2026-12-05");
+  assert.ok(loadReports().some((x) => x.date === "2026-12-05")); // AD-082: Dec 6 is now newest
   const usage = Object.fromEntries(r.sections.find((s) => s.heading === "Usage since launch").table.map((x) => [x.metric, x.value]));
   assert.equal(usage["Unique outside payer wallets"], "2 (none new in the last 24 hours)");
   assert.equal(usage["Internal (STOS) payer wallets"], "0");
