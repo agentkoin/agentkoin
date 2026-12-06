@@ -9,6 +9,21 @@ import { createHmac, randomBytes } from "node:crypto";
 
 export const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+// AD-071: machine-readable reason codes for cap rejections. Internal `reason` strings are unchanged (they stay in `error`).
+export const CAP_REASON_CODES = ["free_ip_hourly", "paid_ip_daily", "paid_address_daily", "paid_global_daily", "gas_budget", "facilitator_paid_daily", "facilitator_gas_budget", "other"];
+const REASON_CODE = { free_rate_limit: "free_ip_hourly", per_ip_daily_cap: "paid_ip_daily", per_address_daily_cap: "paid_address_daily", global_daily_paid_call_cap: "paid_global_daily", global_daily_gas_cap: "gas_budget", facilitator_daily_paid_call_cap: "facilitator_paid_daily", facilitator_daily_gas_cap: "facilitator_gas_budget" };
+const REASON_TEXT = {
+  free_ip_hourly: "free-request hourly cap reached for this client address",
+  paid_ip_daily: "per-client daily paid-call cap reached",
+  paid_address_daily: "per-payer-address daily paid-call cap reached",
+  paid_global_daily: "global daily paid-call cap reached",
+  gas_budget: "global daily gas budget reached",
+  facilitator_paid_daily: "daily paid-call sub-budget of the hosted facilitator reached",
+  facilitator_gas_budget: "daily gas sub-budget of the hosted facilitator reached",
+  other: "request cap reached",
+};
+export const capReasonCode = (reason) => REASON_CODE[reason] ?? "other";
+
 export class Caps {
   // AD-074 (M2): bucket "facilitator" (POST /facilitator/settle) is a sub-budget inside the global caps: it may use at most
   // facilitatorShareBps of the global paid-call count and of the global gas budget per UTC day, so it cannot drain what real buyers use.
@@ -48,7 +63,7 @@ export class Caps {
     const k = this.ipKey(ip);
     const e = this.free.get(k);
     const cur = e && e.hour === hour ? e : { hour, n: 0 };
-    if (cur.n >= this.freePerIpPerHour) return { ok: false, reason: "free_rate_limit", retryAfterSeconds: 3600 - Math.floor((this.now() / 1000) % 3600) };
+    if (cur.n >= this.freePerIpPerHour) return { ok: false, reason: "free_rate_limit", retryAfterSeconds: 3600 - Math.floor((this.now() / 1000) % 3600), limit: this.freePerIpPerHour, used: cur.n };
     cur.n++;
     this.free.set(k, cur);
     return { ok: true };
@@ -59,10 +74,10 @@ export class Caps {
     this._roll();
     const ipN = this.ip.get(this.ipKey(ip)) ?? 0;
     const aN = this.addr.get(String(payer).toLowerCase()) ?? 0;
-    if (this.paid >= this.globalPaidPerDay) return { ok: false, reason: "global_daily_paid_call_cap" };
-    if (ipN >= this.perIpPerDay) return { ok: false, reason: "per_ip_daily_cap" };
-    if (aN >= this.perAddressPerDay) return { ok: false, reason: "per_address_daily_cap" };
-    if (this.gasSpent + this.gasReserved + BigInt(estGasWei) > this.globalGasWeiPerDay) return { ok: false, reason: "global_daily_gas_cap" };
+    if (this.paid >= this.globalPaidPerDay) return { ok: false, reason: "global_daily_paid_call_cap", limit: this.globalPaidPerDay, used: this.paid };
+    if (ipN >= this.perIpPerDay) return { ok: false, reason: "per_ip_daily_cap", limit: this.perIpPerDay, used: ipN };
+    if (aN >= this.perAddressPerDay) return { ok: false, reason: "per_address_daily_cap", limit: this.perAddressPerDay, used: aN };
+    if (this.gasSpent + this.gasReserved + BigInt(estGasWei) > this.globalGasWeiPerDay) return { ok: false, reason: "global_daily_gas_cap", limit: this.globalGasWeiPerDay.toString(), used: (this.gasSpent + this.gasReserved).toString(), unit: "wei" };
     return { ok: true };
   }
 
@@ -72,8 +87,8 @@ export class Caps {
     if (!r.ok) return r;
     if (bucket === "facilitator") {
       const L = this.facilitatorLimits();
-      if (this.fac.paid >= L.paidPerDay) return { ok: false, reason: "facilitator_daily_paid_call_cap" };
-      if (this.fac.gasSpent + this.fac.gasReserved + BigInt(estGasWei) > L.gasWeiPerDay) return { ok: false, reason: "facilitator_daily_gas_cap" };
+      if (this.fac.paid >= L.paidPerDay) return { ok: false, reason: "facilitator_daily_paid_call_cap", limit: L.paidPerDay, used: this.fac.paid };
+      if (this.fac.gasSpent + this.fac.gasReserved + BigInt(estGasWei) > L.gasWeiPerDay) return { ok: false, reason: "facilitator_daily_gas_cap", limit: L.gasWeiPerDay.toString(), used: (this.fac.gasSpent + this.fac.gasReserved).toString(), unit: "wei" };
     }
     const k = this.ipKey(ip);
     const a = String(payer).toLowerCase();
@@ -144,6 +159,53 @@ export class Caps {
   canSpendBackground(estWei) {
     this._roll();
     return this.gasSpent + BigInt(estWei) <= this.globalGasWeiPerDay * 2n;
+  }
+
+  /** Seconds and ISO time until the window of a rejection resets (hourly for the free cap, UTC midnight for paid caps). */
+  resetInfo(code) {
+    const nowMs = this.now();
+    const next = code === "free_ip_hourly" ? (Math.floor(nowMs / 3_600_000) + 1) * 3_600_000 : (Math.floor(nowMs / 86_400_000) + 1) * 86_400_000;
+    return { resets_at: new Date(next).toISOString(), retry_after_seconds: Math.max(1, Math.ceil((next - nowMs) / 1000)) };
+  }
+
+  /**
+   * AD-071: uniform machine-readable body for any cap rejection (a result of checkFree/checkPaid/admitPaid with ok:false).
+   * Shape: {error, reason_code, limit, used, resets_at, retry_after_seconds, next_step, retryable, settled}. No IPs or payer
+   * addresses. `settled` is whether a payment already moved (false for every rejection made before settlement).
+   * @param altUrl base URL of the testnet service, named in next_step for the global caps (omit on the testnet itself).
+   */
+  rejection(r, { altUrl = null, settled = false } = {}) {
+    const code = capReasonCode(r.reason);
+    const { resets_at, retry_after_seconds } = this.resetInfo(code);
+    const window = code === "free_ip_hourly" ? "hour" : "day";
+    const unit = r.unit ? ` ${r.unit}` : "";
+    const used = r.limit != null ? `${r.used}${unit} of ${r.limit}${unit} used this ${window}` : null;
+    const alt = altUrl && (code === "paid_global_daily" || code === "gas_budget") ? `; the same endpoints on Base Sepolia testnet are at ${altUrl}` : "";
+    const paid = settled ? "; the payment authorization was already used on-chain and no second payment is taken" : code === "free_ip_hourly" ? "" : "; nothing was settled or charged";
+    const next_step = `${REASON_TEXT[code]}${used ? ` (${used})` : ""}; resets ${resets_at} (in ${retry_after_seconds} s)${paid}${alt}`;
+    return { error: r.reason, reason_code: code, limit: r.limit ?? null, used: r.used ?? null, ...(r.unit ? { unit: r.unit } : {}), resets_at, retry_after_seconds, retryable: true, settled: !!settled, next_step };
+  }
+
+  /** 429 headers for a rejection body. */
+  static retryHeaders(body) {
+    return { "Retry-After": String(body.retry_after_seconds) };
+  }
+
+  /** Cap state for the 402 body (AD-071): whether a paid call is admitted now, from the same counters as checkPaid. */
+  paidStatus(ip, { altUrl = null, estGasWei = 0n } = {}) {
+    this._roll();
+    const ipN = this.ip.get(this.ipKey(ip)) ?? 0;
+    const globalLeft = Math.max(0, this.globalPaidPerDay - this.paid);
+    const ipLeft = Math.max(0, this.perIpPerDay - ipN);
+    const gasLeft = this.globalGasWeiPerDay - this.gasSpent - this.gasReserved;
+    const out = { window: "UTC day", resets_at: this.resetInfo("paid_global_daily").resets_at, paid_calls_remaining_global: globalLeft, paid_calls_remaining_this_client: ipLeft, paid_calls_per_address_limit: this.perAddressPerDay, admitting: globalLeft > 0 && ipLeft > 0 && gasLeft >= BigInt(estGasWei) && gasLeft > 0n };
+    if (!out.admitting) {
+      const r = globalLeft <= 0 ? { reason: "global_daily_paid_call_cap", limit: this.globalPaidPerDay, used: this.paid } : ipLeft <= 0 ? { reason: "per_ip_daily_cap", limit: this.perIpPerDay, used: ipN } : { reason: "global_daily_gas_cap", limit: this.globalGasWeiPerDay.toString(), used: (this.gasSpent + this.gasReserved).toString(), unit: "wei" };
+      const b = this.rejection(r, { altUrl });
+      out.reason_code = b.reason_code;
+      out.next_step = b.next_step;
+    }
+    return out;
   }
 
   snapshot() {

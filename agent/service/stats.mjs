@@ -27,6 +27,16 @@ export function refBucket(ref) {
 
 const COUNTERS = ["requests", "paymentRequired402", "paidCalls", "paidCallsRejected", "jobsOpened", "jobsSubmitted", "verdicts", "jobsSettled", "jobsDisputed", "mcpSessions", "mcpRequests", "facilitatorVerify", "facilitatorSettle", "capRejections", "orderPayLinkViews", "ordersFinishedViaPayLink", "chainRpcStaleServed", "chainRpcUnavailable"];
 const MAX_BUCKETS = 200;
+// AD-071b: what the cumulative counters mean (events are request attempts, not rows; /exchange/v1/stats counts rows)
+const COUNTER_NOTES = {
+  capRejections: "total of free-path and paid-path cap refusals (HTTP 429); split in capRejectionsByReason. capRejectionsUnattributed = refusals counted before reason codes existed",
+  exchangeOrders: "POST /exchange/v1/orders attempts, including refused requests; /exchange/v1/stats counts created order rows",
+  exchangeJobPosts: "POST /exchange/v1/jobs attempts, including refused requests",
+  facilitatorSettle: "POST /facilitator/settle calls. Each facilitator endpoint counts its own calls; settle is self-contained (a client may settle without calling verify first), so settle can exceed verify",
+};
+// AD-071: reason codes for cap rejections (fixed set; mirrors CAP_REASON_CODES in caps.mjs)
+const MAX_CAP_UA_TOKENS = 60; // bounded separately from the 200-token userAgents map (which is full: new tokens land in its "(overflow)")
+const CAP_REASONS = ["free_ip_hourly", "paid_ip_daily", "paid_address_daily", "paid_global_daily", "gas_budget", "facilitator_paid_daily", "facilitator_gas_budget", "other"];
 // Door-knocker v2 attribution: an opaque ref id carried in our links (?ref=) or header (x-agentcoin-ref).
 // Format <channel:2><framing:1>-<8 hex>, e.g. "a1b-1f2e3d4c". Only refs in this format are counted (bounded), no IPs.
 export const REF_RE = /^(a3|a1|mc|xt)([abcd])-([0-9a-f]{8})$/;
@@ -138,11 +148,54 @@ export class Stats {
     }
   }
 
+  /** AD-071: reason-coded cap rejections. Rejections counted before reason codes existed are reported as capRejectionsUnattributed. */
+  capBreakdown() {
+    const by = { ...Object.fromEntries(CAP_REASONS.map((k) => [k, 0])), ...(this.data.capRejectionsByReason ?? {}) };
+    const sum = Object.values(by).reduce((a, b) => a + b, 0);
+    const nowH = Math.floor(this.now() / 3_600_000);
+    const last = Object.fromEntries(CAP_REASONS.map((k) => [k, 0]));
+    for (const [h, cell] of Object.entries(this.data.capRejectionsHourly ?? {})) if (Number(h) > nowH - 24) for (const [k, n] of Object.entries(cell)) last[k] = (last[k] ?? 0) + n;
+    const lastTotal = Object.values(last).reduce((a, b) => a + b, 0);
+    return {
+      capRejectionsByReason: by,
+      capRejectionsByRoute: { ...(this.data.capRejectionsByRoute ?? {}) },
+      capRejectionsByUserAgentToken: { ...(this.data.capRejectionsByUserAgentToken ?? {}) },
+      capRejectionsLast24h: { total: lastTotal, byReason: last, window: "rolling 24 h of reason-coded rejections (hourly buckets)", since: this.data.capRejectionsReasonCodedSince ?? null },
+      capRejectionsUnattributed: Math.max(0, (this.data.counters.capRejections ?? 0) - sum),
+      counterNotes: COUNTER_NOTES,
+    };
+  }
+
+  /**
+   * AD-071/AD-071b: count one cap rejection: total + by reason code + by route label + by user-agent product token + last-24h hourly
+   * buckets. Stored: counts only (route label, first UA product token, reason code). No IPs, no addresses.
+   */
+  capRejection(reasonCode, route, userAgent = null) {
+    if (inTestTraffic()) return this.inc("capRejections"); // AD-082c marker: our own checks count in testCounts only (not in by-reason/route/UA/24 h)
+    const code = CAP_REASONS.includes(reasonCode) ? reasonCode : "other";
+    this.inc("capRejections");
+    const by = (this.data.capRejectionsByReason ??= Object.fromEntries(CAP_REASONS.map((k) => [k, 0])));
+    by[code] = (by[code] ?? 0) + 1;
+    this.data.capRejectionsReasonCodedSince ??= new Date(this.now()).toISOString();
+    this._bucket((this.data.capRejectionsByRoute ??= {}), String(route ?? "(unknown)").slice(0, 80));
+    const tok = uaBucket(userAgent);
+    const ua = (this.data.capRejectionsByUserAgentToken ??= {});
+    if (ua[tok] === undefined && Object.keys(ua).length >= MAX_CAP_UA_TOKENS) ua["(overflow)"] = (ua["(overflow)"] ?? 0) + 1;
+    else ua[tok] = (ua[tok] ?? 0) + 1;
+    const hr = String(Math.floor(this.now() / 3_600_000));
+    const h = (this.data.capRejectionsHourly ??= {});
+    const cell = (h[hr] ??= {});
+    cell[code] = (cell[code] ?? 0) + 1;
+    const oldest = Math.floor(this.now() / 3_600_000) - 48; // keep 48 h, report 24 h
+    for (const k of Object.keys(h)) if (Number(k) < oldest) delete h[k];
+  }
+
   snapshot() {
     return {
       since: this.data.since,
       generatedAt: new Date(this.now()).toISOString(),
       counters: { ...this.data.counters },
+      ...this.capBreakdown(),
       uniquePayerAddresses: this.payers.size + (this.data.payersPruned ?? 0),
       userAgents: { ...this.data.userAgents },
       referrers: ownTestHost({ ...this.data.referrers }),

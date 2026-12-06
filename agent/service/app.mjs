@@ -39,7 +39,7 @@ import { checkExactAuthorization } from "../x402/server.mjs";
 import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
 import { findUsdcTransferToRoute, jobCreatedFromReceipt, depositAttestedFromReceipt, attachedTxHashes } from "../x402/route-deposit.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
-import { Caps } from "./caps.mjs";
+import { Caps, capReasonCode } from "./caps.mjs";
 import { fetchCriteriaBytes } from "../lib/safe-fetch.mjs";
 import { OptOutTokens, proofTarget, proofOptions, verifyOptOutProof, OPTOUT_ACTIONS } from "../router/optout-proof.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
@@ -402,6 +402,12 @@ function require_sha256(s) {
   return createHash("sha256").update(s, "utf8").digest();
 }
 
+/** AD-071: route label for cap-rejection counts: method + path with ids, addresses and numbers replaced (no IPs, bounded). */
+export function capRouteLabel(method, p) {
+  const q = endpointLabel(String(p ?? "")).replace(/\b(?:lst|xo|oj|ord|svc|evl|job|ev)_[0-9a-f]+/g, "{id}").replace(/0x[0-9a-fA-F]{40,64}/g, "{hex}").replace(/\/\d+(?=\/|$)/g, "/{n}");
+  return `${String(method ?? "GET").toUpperCase()} ${q}`.slice(0, 80);
+}
+
 function endpointLabel(p) {
   if (p === "/v1/notarize/example" || p === "/v1/notarize/schema.json") return p;
   if (p.startsWith("/v1/notarize/")) return "/v1/notarize/{id}";
@@ -438,6 +444,16 @@ export function createApp(opts = {}) {
   const offerKey = (o) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
   const routeForCached = (o) => chainCache.get(`route:${offerKey(o)}`, () => read(contracts().routeFactory, "routeFor", [o]), "chain values");
   const jobs = new JobStore(path.join(cfg.stateDir, "jobs.json"));
+  // AD-071: cap rejections are counted by reason code and route label, and answered with one machine-readable body.
+  const CAP_ALT_URL = TESTNET ? null : "https://testnet.agentcoinhq.com";
+  const reqCtx = new AsyncLocalStorage(); // per-request client ip, for the cap_status block of 402 bodies (never stored or printed)
+  /** Count a cap rejection and build its 429 body (uniform fields + the legacy `caps` snapshot). `r` is the rejected checkFree/admitPaid result. */
+  const capRejectBody = (r, route, { settled = false, req = null } = {}) => {
+    stats.capRejection(capReasonCode(r.reason), route, req?.headers?.["user-agent"] ?? reqCtx.getStore()?.ua ?? null);
+    return { ...caps.rejection(r, { altUrl: CAP_ALT_URL, settled }), caps: caps.snapshot() };
+  };
+  const capRetryHeaders = (body) => ({ "Retry-After": String(body.retry_after_seconds) });
+  const capStatusFor = (ip) => caps.paidStatus(ip ?? reqCtx.getStore()?.ip ?? "unknown", { altUrl: CAP_ALT_URL, estGasWei: cfg.estLifecycleWei });
   const reservations = new Map(); // jobId -> remaining reserved gas for that admitted paid call (in memory)
   const URL_ = (p) => cfg.publicUrl + p;
   const ma = opts.multiAsset ?? multiAssetConfig(env); // AD-009: swap entry only when MULTIASSET_SETTLER is set
@@ -932,7 +948,7 @@ export function createApp(opts = {}) {
     const shownFee = feeReq ? BigInt(feeReq.amount) : 0n;
     // network, mode, total_usdc, evaluator, appeal first (label checked against reqs.network: a mismatch fails the checkout)
     const head = exchange.checkoutHead({ mode: "escrow", total: BigInt(offer.amount) + shownFee, evaluator: exchange.evaluatorFacts(evAddr, sellerSide), requirementNetwork: reqs.network });
-    const pr = (reason) => ({ ...head, fee_usdc: usdcStr(shownFee), first_job_free: knownBuyer ? shownFee === 0n && exchange.firstJobFree(knownBuyer, order?.id ?? null) : "new buyer wallets pay no Exchange fee on their first funded order (pass ?buyer= to check)", x402Version: 2, error: reason, ...(order ? { order_id: order.id, next_step: exchange.nextStep(order), expires_at: new Date(exchange.orderExpiresAt(order)).toISOString() } : {}), resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
+    const pr = (reason) => ({ ...head, fee_usdc: usdcStr(shownFee), first_job_free: knownBuyer ? shownFee === 0n && exchange.firstJobFree(knownBuyer, order?.id ?? null) : "new buyer wallets pay no Exchange fee on their first funded order (pass ?buyer= to check)", x402Version: 2, error: reason, cap_status: capStatusFor(ip), ...(order ? { order_id: order.id, next_step: exchange.nextStep(order), expires_at: new Date(exchange.orderExpiresAt(order)).toISOString() } : {}), resource, accepts: [reqs], ...(feeReq ? { extensions: { "agentkoin-exchange-fee": { info: { ...reqs.extra.agentcoin.exchangeFee, rule: exchange.fees().exchangeFee.rule }, schema: "PAYMENT-SIGNATURE payload.feeAuthorization = {signature, authorization} for the fee requirement (EIP-3009 to the fee recipient), next to payload.authorization for accepts[0]" } } } : {}) });
     if (!paymentSignature) {
       stats.inc("exchange402");
       return { status: 402, body: pr("PAYMENT-SIGNATURE header is required") };
@@ -976,8 +992,8 @@ export function createApp(opts = {}) {
     const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
     if (!adm.ok) {
       if (firstFreeRef) exchange.releaseFirstFree(getAddress(v.payer), firstFreeRef);
-      stats.inc("capRejections");
-      return { status: 429, body: { error: adm.reason, caps: caps.snapshot() } };
+      const rej = capRejectBody(adm, orderId ? "POST /exchange/v1/orders/{id}/pay" : "POST /exchange/v1/listings/{id}/hire");
+      return { status: 429, body: rej, headers: capRetryHeaders(rej) };
     }
     let st;
     try {
@@ -1615,7 +1631,7 @@ export function createApp(opts = {}) {
   }
   const paymentRequired = async (error, ev = null, crit = null) => {
     // AGC exact (AD-010, local only) keeps the default evaluator: the AGC registry is separate from the USDC registry
-    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactReq(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev) };
+    const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactReq(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev), cap_status: capStatusFor() }; // cap_status: body only (header402 drops it)
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
@@ -2543,8 +2559,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     }
     const fr = caps.checkFree(ip);
     if (!fr.ok) {
-      stats.inc("capRejections");
-      return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
+      const rej = capRejectBody(fr, capRouteLabel(req.method, p));
+      return json(res, 429, rej, capRetryHeaders(rej));
     }
     try {
       // AD-078: Done-only MCP endpoint (the 6 Done tools, same handlers and write caps as /mcp)
@@ -2651,6 +2667,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         }
         if (p.startsWith("/v1/jobs/")) {
           const jid = p.split("/")[3];
+          if (!/^\d{1,20}$/.test(jid)) return json(res, 400, { error: "jobId must be a decimal integer", reason_code: "INVALID_JOB_ID" }); // AD-071c: was an internal error (BigInt) and 500
           const st = await jobStatus(jid);
           return json(res, 200, st?.exists === false ? st : { ...st, ...proofLinks(jid) });
         }
@@ -2808,8 +2825,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
             if (!adm.ok) {
-              stats.inc("capRejections");
-              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+              const rej = capRejectBody(adm, "POST /v1/notarize");
+              return json(res, 429, rej, capRetryHeaders(rej));
             }
             reservation = adm.reservation;
             try {
@@ -2836,8 +2853,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
               if (found?.jobId != null) {
                 const adm = caps.admitPaid(ip, found.payer, cfg.estLifecycleWei - cfg.estSettleWei);
                 if (!adm.ok) {
-                  stats.inc("capRejections");
-                  return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+                  const rej = capRejectBody(adm, "POST /v1/notarize", { settled: true });
+                  return json(res, 429, rej, capRetryHeaders(rej));
                 }
                 reservation = adm.reservation;
                 settled = found;
@@ -2858,8 +2875,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             payaiHdr = await alongPayaiVerify(pp, reqs);
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
             if (!adm.ok) {
-              stats.inc("capRejections");
-              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+              const rej = capRejectBody(adm, "POST /v1/notarize");
+              return json(res, 429, rej, capRetryHeaders(rej));
             }
             reservation = adm.reservation;
             try {
@@ -2879,8 +2896,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei - cfg.estSettleWei);
             if (!adm.ok) {
-              stats.inc("capRejections");
-              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+              const rej = capRejectBody(adm, "POST /v1/notarize");
+              return json(res, 429, rej, capRetryHeaders(rej));
             }
             reservation = adm.reservation;
             settled = v;
@@ -2894,8 +2911,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             }
             const adm = caps.admitPaid(ip, v.payer, cfg.estLifecycleWei);
             if (!adm.ok) {
-              stats.inc("capRejections");
-              return json(res, 429, { error: adm.reason, caps: caps.snapshot() });
+              const rej = capRejectBody(adm, "POST /v1/notarize");
+              return json(res, 429, rej, capRetryHeaders(rej));
             }
             reservation = adm.reservation;
             try {
@@ -2960,9 +2977,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           if (!v.isValid) { res.__outcome = "invalid"; return json(res, 200, { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer }); }
           const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei, { bucket: "facilitator" }); // AD-074 (M2): sub-budget inside the global caps
           if (!adm.ok) {
-            stats.inc("capRejections");
+            const rej = capRejectBody(adm, `POST ${endpointLabel(p)}`);
             res.__outcome = "cap_rejected";
-            return json(res, 429, { success: false, errorReason: adm.reason, transaction: "", network: paymentRequirements.network });
+            return json(res, 429, { success: false, errorReason: adm.reason, transaction: "", network: paymentRequirements.network, ...rej }, capRetryHeaders(rej));
           }
           try {
             const s = await relayedSettle(rc.offer, paymentPayload, adm.reservation);
@@ -3084,7 +3101,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     const isTest = isTestRequest(req.headers, testKeyDigest);
     const route = isTest ? null : outcomeRoute(req);
     if (route) res.on("finish", () => stats.outcome(route, res.__outcome ?? res.statusCode));
-    (isTest ? runAsTest(() => handle(req, res)) : handle(req, res)).catch(() => {
+    const run = () => reqCtx.run({ ip: clientIp(req, cfg.trustProxy), ua: req.headers["user-agent"] ?? null }, () => handle(req, res));
+    (isTest ? runAsTest(run) : run()).catch(() => {
       try {
         json(res, 500, { error: "internal error" });
       } catch {}

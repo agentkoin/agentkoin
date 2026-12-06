@@ -34,6 +34,6 @@ export function headerCopy(pr, agc = null) {
   };
   const accepts = pr.accepts.filter((a) => !bodyOnlySchemes.includes(a.scheme)).map((a) => (isAgcExact(a, agc) ? slimAgcForHeader(a) : a)).map(noPricing);
   const omitted = bodyOnlySchemes.filter((s) => pr.accepts.some((a) => a.scheme === s)).map((s) => `accepts.${s}`);
-  const { evaluators, ...rest } = pr; // AD-011 evaluator listing: body only
+  const { evaluators, cap_status: _capStatus, ...rest } = pr; // AD-011 evaluator listing; AD-071 cap_status: body only and NOT listed in bodyOnly (the header stays byte-identical; testnet 402 headers have 53 B of headroom)
   return { ...rest, accepts, extensions: ext, bodyOnly: ["extensions.bazaar.info.output.example", "extensions.agentcoin-escrow", ...omitted, ...(evaluators ? ["evaluators"] : []), ...(pricingDropped ? ["accepts[].extra.pricing"] : [])] };
 }

@@ -35,7 +35,7 @@ export function makeExchangeHttp(d) {
   async function hireOut(res, r) {
     const h = { ...cors, ...(r.headers ?? {}) };
     // the header carries the same object as the body (network/mode/total_usdc/evaluator/appeal first); mainnet drops the testnet flag
-    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...r.body, ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET })).toString("base64");
+    if (r.status === 402) h["PAYMENT-REQUIRED"] = Buffer.from(JSON.stringify({ ...(({ cap_status: _c, ...hb }) => hb)(r.body), ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET })).toString("base64");
     return J(res, r.status, r.body, h);
   }
 

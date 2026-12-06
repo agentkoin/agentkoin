@@ -42,7 +42,10 @@ export function buildServer({ tools = LEGACY_TOOLS, version = VERSION, readOnly 
         const out = JSON.parse(JSON.stringify(await t.handler(args), jsonReplacerFor()));
         return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
       } catch (e) {
-        return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: e.shortMessage ?? e.message, ...(e.status ? { status: e.status } : {}), ...(e.extra && typeof e.extra === "object" ? e.extra : {}) }, jsonReplacerFor()) }] };
+        const x = e.extra && typeof e.extra === "object" ? e.extra : {};
+        // AD-071: a cap 429 carries reason_code + retry_after_seconds in the text (same fields as the HTTP 429 body)
+        const capText = e.status === 429 && x.reason_code ? { message: `cap rejection: reason_code=${x.reason_code}; retry_after_seconds=${x.retry_after_seconds}; resets_at=${x.resets_at}; ${x.next_step}` } : {};
+        return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: e.shortMessage ?? e.message, ...(e.status ? { status: e.status } : {}), ...x, ...capText }, jsonReplacerFor()) }] };
       }
     });
   }
