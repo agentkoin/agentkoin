@@ -83,6 +83,7 @@ export function appPage(c) {
   return `${head({ ...c, title: "Dashboard", page: "app" })}
 <div class="shell">
 <aside class="side" aria-label="Sidebar" data-app hidden>
+<div class="side-in">
 <a class="brand" href="#home"><img class="logo" data-logo src="/done/assets/symbol-on-dark.svg" alt="">AgentKoin <span class="prod">DONE</span></a>
 <nav class="nav" aria-label="Sections">
 <a href="#home" data-nav="home">${ic("i-home")}Overview<span class="count" data-badge hidden></span></a>
@@ -93,6 +94,7 @@ export function appPage(c) {
 <h6>Agents</h6>
 <div id="side-agents"></div>
 <div class="foot-side"><p>USDC on Base. No token.</p><p id="side-who" class="mono-sm"></p></div>
+</div>
 </aside>
 <main class="main" id="main" tabindex="-1">
 ${topbar(c)}

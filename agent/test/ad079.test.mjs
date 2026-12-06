@@ -407,6 +407,8 @@ test("AD-079 notifier: email goes to Resend only with a key file (from hello@age
   writeFileSync(path.join(dir, "resend.key"), "re_test_throwaway_0000\n", { mode: 0o600 });
   const nt = makeNotifier({ fetch, resendKeyFile: path.join(dir, "resend.key") });
   assert.equal((await nt.email({ to: "delivered@resend.dev", ...approvalEmail({ who: "Claude Code", sentence: "run git push", reviewUrl: "https://testnet.agentcoinhq.com/done/approval/ap_1", expiresAt: T0 }) })).status, "sent");
+  const withId = makeNotifier({ fetch: async () => ({ ok: true, status: 200, json: async () => ({ id: "msg_test_123" }) }), resendKeyFile: path.join(dir, "resend.key") });
+  assert.deepEqual(await withId.email({ to: "delivered@resend.dev", subject: "s", text: "t", html: "h" }), { status: "sent", code: 200, id: "msg_test_123" });
   assert.equal(calls[0].url, "https://api.resend.com/emails");
   const sentBody = JSON.parse(calls[0].init.body);
   assert.equal(sentBody.from, "AgentKoin Done <hello@agentcoinhq.com>");
@@ -521,7 +523,17 @@ test("AD-079 HTTP: dashboard pages under CSP script-src 'self' (+ worker-src 'se
     assert.equal((await fetch(base + "/done/v1/notify/email", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
     const bad = await fetch(base + "/done/v1/notify/email/verify?t=" + "0".repeat(48), { redirect: "manual" });
     assert.ok([404, 303].includes(bad.status));
-    // the v1 index and the pinned /openapi.json are unchanged by AD-079
+    // AD-079 follow-up: the new endpoints are in /done/openapi.json only; the pinned main /openapi.json does not list them
+    const oa = await (await fetch(base + "/done/openapi.json")).json();
+    for (const p of ["/done/v1/sellers", "/done/v1/agents", "/done/v1/agents/{address}", "/done/v1/tools", "/done/v1/activity", "/done/v1/notify", "/done/v1/notify/email", "/done/v1/notify/email/verify", "/done/v1/push/key", "/done/v1/push/subscribe", "/done/v1/push/unsubscribe"]) assert.ok(oa.paths[p], p);
+    assert.match(JSON.stringify(oa), /DoneApprovalDecisionWithRules/);
+    assert.equal(/AgentCoin|escrow fee|audited/.test(JSON.stringify(oa)), false);
+    const main = await (await fetch(base + "/openapi.json")).text();
+    assert.equal(main.includes("/done/v1/notify"), false, "pinned /openapi.json is untouched");
+    // the sidebar is a full-height column (sticky content inside a stretched aside)
+    assert.match(html, /<aside class="side"[^>]*>\s*<div class="side-in">/);
+    assert.match(readFileSync(new URL("../done/assets/done-app.css", import.meta.url), "utf8"), /\.side\{[^}]*align-self:stretch/);
+    // the v1 index is unchanged by AD-079
     assert.match(await (await fetch(base + "/done/v1")).text(), /POST \/done\/v1\/approvals\/\{id\}\/decision/);
   } finally {
     await close();

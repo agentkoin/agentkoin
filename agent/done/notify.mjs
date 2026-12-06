@@ -115,7 +115,13 @@ export function makeNotifier(o = {}) {
       if (!key) return { status: "not-configured" };
       try {
         const r = await f("https://api.resend.com/emails", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ from: o.from ?? "AgentKoin Done <hello@agentcoinhq.com>", to: [to], subject, html, text }), redirect: "error", signal: AbortSignal.timeout(10_000) });
-        return r.ok ? { status: "sent", code: r.status } : { status: "failed", code: r.status };
+        if (!r.ok) return { status: "failed", code: r.status };
+        let id = null;
+        try {
+          const j = await r.json();
+          if (typeof j?.id === "string" && j.id.length <= 80) id = j.id;
+        } catch {}
+        return { status: "sent", code: r.status, id };
       } catch (e) {
         return { status: "failed", code: String(e.name ?? "error").slice(0, 40) };
       }
