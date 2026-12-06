@@ -1,0 +1,60 @@
+/* AgentKoin Done landing (AD-081). Loaded after done.css; dark on purpose, same tokens as the dashboard.
+   Geist + Geist Mono are the self-hosted site fonts. No outside assets, no inline style. */
+@font-face{font-family:"Geist";src:url(/fonts/Geist-679c1e46b3.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/GeistMono-ad7e7de820.woff2) format("woff2");font-weight:100 900;font-display:swap}
+body.lp{--lp-accent:#FF5A1F;--lp-on:#1A0800;--lp-bg:#0E0F11;--lp-s:#16181B;--lp-s2:#1B1D21;--lp-line:#25282D;--lp-line2:#33373D;--lp-fg:#F4F2EC;--lp-mut:#A3A7AE;--lp-dim:#6B7078;--lp-ok:#2FBF71;
+  color-scheme:dark;margin:0;color:var(--lp-fg);background:radial-gradient(900px 480px at 100% -20%,rgba(255,90,31,.16),transparent 60%),var(--lp-bg);background-attachment:fixed;
+  font:15px/1.55 "Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.lp a{color:var(--lp-fg)}
+.lp .skip{background:var(--lp-s);color:var(--lp-fg)}
+.lp-top{display:flex;align-items:center;justify-content:space-between;max-width:1040px;margin:0 auto;padding:0 24px;height:68px;border:0}
+.lp-brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:600;font-size:15px;letter-spacing:-.015em;min-height:44px}
+.lp-logo{width:26px;height:26px}
+.lp-prod{font:600 10.5px/1 "Geist Mono",ui-monospace,Menlo,monospace;letter-spacing:.08em;color:var(--lp-accent);padding:4px 6px;border-radius:6px;background:rgba(255,90,31,.14)}
+.lp-net{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 "Geist Mono",ui-monospace,Menlo,monospace;color:var(--lp-mut);padding:6px 10px;border-radius:999px;border:1px solid var(--lp-line)}
+.lp-net i{width:6px;height:6px;border-radius:50%;background:var(--lp-ok);box-shadow:0 0 0 3px rgba(47,191,113,.18)}
+.lp-main{max-width:1040px;margin:0 auto;padding:24px 24px 24px}
+.lp-hero{padding:32px 0 8px;max-width:720px}
+.lp-eyebrow{font:500 11px/1 "Geist Mono",ui-monospace,Menlo,monospace;letter-spacing:.09em;text-transform:uppercase;color:var(--lp-accent);margin:0 0 14px}
+.lp h1{font-size:clamp(32px,6vw,52px);line-height:1.04;letter-spacing:-.035em;font-weight:600;margin:0 0 20px}
+.lp-lead{font-size:17px;line-height:1.6;color:var(--lp-mut);margin:0 0 14px}
+.lp-cta{margin:28px 0 0}
+.lp-btn{display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:12px 24px;border-radius:14px;background:var(--lp-accent);color:var(--lp-on)!important;font-weight:600;font-size:16px;text-decoration:none;text-align:center;box-shadow:0 1px 0 rgba(255,255,255,.25) inset,0 14px 32px -12px rgba(255,90,31,.7);transition:transform .12s ease,box-shadow .2s ease}
+.lp-btn:hover{transform:translateY(-1px);box-shadow:0 1px 0 rgba(255,255,255,.25) inset,0 18px 36px -12px rgba(255,90,31,.85)}
+.lp-btn:focus-visible,.lp a:focus-visible{outline:2px solid var(--lp-accent);outline-offset:3px}
+.lp h2{font:500 12px/1 "Geist Mono",ui-monospace,Menlo,monospace;letter-spacing:.09em;text-transform:uppercase;color:var(--lp-mut);margin:0 0 16px}
+.lp-flow{margin:56px 0 0}
+.lp-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;counter-reset:none}
+.lp-step{position:relative;background:var(--lp-s);border:1px solid var(--lp-line);border-radius:16px;padding:18px 16px 18px;display:flex;flex-direction:column;gap:8px;box-shadow:0 0 0 1px rgba(255,255,255,.02)}
+.lp-step:not(:last-child)::after{content:"";position:absolute;top:50%;right:-15px;width:16px;height:2px;margin-top:-1px;background:linear-gradient(90deg,var(--lp-line2),var(--lp-accent))}
+.lp-n{font:500 11px/1 "Geist Mono",ui-monospace,Menlo,monospace;color:var(--lp-dim);letter-spacing:.06em}
+.lp-ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:rgba(255,90,31,.14);color:var(--lp-accent)}
+.lp-step h3{margin:6px 0 0;font-size:16px;font-weight:600;letter-spacing:-.015em;line-height:1.25}
+.lp-step p{margin:0;font-size:13px;line-height:1.5;color:var(--lp-mut)}
+.lp-outs{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:6px}
+.lp-outs b{font:600 11px/1 "Geist Mono",ui-monospace,Menlo,monospace;padding:6px 8px;border-radius:8px}
+.lp-yes{color:#7FE3AA;background:rgba(47,191,113,.13)}
+.lp-ask{color:#FF8A5C;background:rgba(255,90,31,.14)}
+.lp-links{margin:48px 0 0}
+.lp-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.lp-grid li{margin:0;display:block;min-height:0}
+.lp-grid a{display:flex;align-items:center;min-height:64px;height:100%;padding:14px 18px;border-radius:14px;background:var(--lp-s);border:1px solid var(--lp-line);color:var(--lp-fg);text-decoration:none;font-size:14px;line-height:1.45;transition:border-color .2s ease,background .2s ease}
+.lp-grid a:hover{border-color:var(--lp-accent);background:var(--lp-s2)}
+.lp-foot{max-width:992px;width:calc(100% - 48px);margin:48px auto 0;padding:20px 0 40px;border-top:1px solid var(--lp-line);color:var(--lp-dim);font-size:13px}
+.lp-foot p{margin:0}
+@media (max-width:900px){
+  .lp-steps{grid-template-columns:repeat(2,1fr)}
+  .lp-step:nth-child(2)::after{display:none}
+}
+@media (max-width:620px){
+  .lp-top,.lp-main{padding-left:18px;padding-right:18px}
+  .lp-foot{width:calc(100% - 36px)}
+  .lp-hero{padding-top:16px}
+  .lp-lead{font-size:16px}
+  .lp-btn{display:flex;width:100%}
+  .lp-steps{grid-template-columns:1fr;gap:22px}
+  .lp-step:not(:last-child)::after{top:auto;bottom:-20px;right:auto;left:34px;width:2px;height:18px;margin:0;background:linear-gradient(180deg,var(--lp-line2),var(--lp-accent))}
+  .lp-step:nth-child(2)::after{display:block}
+  .lp-grid{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){.lp-btn,.lp-grid a{transition:none}}

@@ -21,6 +21,8 @@ export const DONE_ASSETS = Object.freeze({
   "done.js": "text/javascript; charset=utf-8",
   "done-core.js": "text/javascript; charset=utf-8",
   "done.css": "text/css; charset=utf-8",
+  // AD-081: the restyled landing page
+  "done-landing.css": "text/css; charset=utf-8",
   // AD-079: the dashboard
   "done-app.js": "text/javascript; charset=utf-8",
   "done-rules.js": "text/javascript; charset=utf-8",
@@ -82,6 +84,65 @@ ${body}
 `;
 }
 
+
+// AD-081: the /done landing page. Same indexable text and links as before, dressed like the dashboard (dark, AgentKoin mark,
+// orange primary button) plus a short picture of how a request flows. HTML and inline SVG only; no outside asset, no inline style.
+const fi = (d) => `<svg class="fi" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const FLOW = [
+  ["01", "Agent asks", "A tool call, an order or a payment, sent to Done before it runs.", fi('<rect x="4" y="5" width="16" height="12" rx="3"/><path d="M8 21h8M12 17v4M9 10h.01M15 10h.01"/>')],
+  ["02", "Rule check", "Block rules first, then your allow and ask rules.", fi('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>')],
+  ["03", "Yes at once, or you answer", "A covered request gets a yes. Anything else waits for your signed yes or no.", fi('<path d="M6 4v6c0 3 3 3 6 5M18 4v6c0 3-3 3-6 5M12 15v5"/><circle cx="6" cy="3.5" r="1.5"/><circle cx="18" cy="3.5" r="1.5"/>')],
+  ["04", "Agent continues", "It reads the answer and carries on. No answer counts as No.", fi('<path d="M5 12h14M13 6l6 6-6 6"/>')],
+];
+function landingPage(c) {
+  const { chainId, rpId } = c;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0E0F11">
+<meta name="description" content="AgentKoin Done: permission slips and rules for what an agent may do. The agent asks, your rules answer at once or the request waits for your signed yes or no.">
+<title>Permission slips for your agent · AgentKoin Done</title>
+<link rel="icon" href="/done/assets/symbol.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/done/assets/done.css">
+<link rel="stylesheet" href="/done/assets/done-landing.css">
+<script type="module" src="/done/assets/done.js"></script>
+</head>
+<body class="lp" data-page="index" data-chain-id="${esc(chainId)}" data-rp-id="${esc(rpId)}">
+<a class="skip" href="#main">Skip to the main content</a>
+<header class="lp-top"><a class="lp-brand" href="/done"><img class="lp-logo" src="/done/assets/symbol-on-dark.svg" alt="" width="26" height="26">AgentKoin <span class="lp-prod">DONE</span></a><span class="lp-net"><i></i>${esc(networkName(chainId))}</span></header>
+<main id="main" tabindex="-1" class="lp-main">
+<section class="lp-hero">
+<p class="lp-eyebrow">Permission slips</p>
+<h1>Permission slips for your agent</h1>
+<p class="lp-lead">Your agent asks before it spends. You read one plain sentence, sign it with your wallet or a passkey, and the agent gets a slip it must show every time it acts. You can stop any slip, or everything, at any time.</p>
+<p class="lp-lead">Tool calls work the same way. Permissions you load (for example "Bash(git status*)") get a yes at once. A call no permission covers waits for your signed yes or no, and block rules always say no.</p>
+<p class="lp-cta"><a class="lp-btn" href="/done/app">Open the dashboard: rules, requests, activity</a></p>
+</section>
+<section class="lp-flow" aria-labelledby="flow-h">
+<h2 id="flow-h">How a request flows</h2>
+<ol class="lp-steps">
+${FLOW.map(([n, t, d, icon], i) => `<li class="lp-step${i === 2 ? " lp-fork" : ""}"><span class="lp-n">${n}</span><span class="lp-ic">${icon}</span><h3>${esc(t)}</h3><p>${esc(d)}</p>${i === 2 ? '<span class="lp-outs"><b class="lp-yes">Auto yes</b><b class="lp-ask">Your prompt</b></span>' : ""}</li>`).join("\n")}
+</ol>
+</section>
+<section class="lp-links" aria-labelledby="more-h">
+<h2 id="more-h">Docs and endpoints</h2>
+<ul class="links lp-grid">
+<li><a href="/done/quickstart">Quickstart: hooks for Claude Code, the OpenAI Agents SDK and x402 clients</a></li>
+<li><a href="/done/v1">For agents: the Done API index</a></li>
+<li><a href="/done/mcp">Done-only MCP endpoint (POST, streamable HTTP)</a></li>
+<li><a href="/done/v1/revocations.json">Public list of stopped slips (signed)</a></li>
+</ul>
+</section>
+</main>
+<footer class="foot lp-foot"><p>Signing happens in your wallet or passkey. This page never sees a private key. Scripts on this page come only from this site.</p></footer>
+</body>
+</html>
+`;
+}
+
 const noscript = `<noscript><p class="warn">Signing needs JavaScript from this site. Nothing loads from any other site.</p></noscript>`;
 const status = `<div id="status" class="status" role="status" aria-live="polite"></div>
 <div id="error" class="error" role="alert" tabindex="-1" hidden></div>`;
@@ -92,20 +153,7 @@ const signerChoice = (name, legend) => `<fieldset class="choice">
 </fieldset>`;
 
 const PAGES = {
-  index: (c) =>
-    shell({
-      ...c, title: "Permission slips for your agent", page: "index",
-      body: `<h1>Permission slips for your agent</h1>
-<p>Your agent asks before it spends. You read one plain sentence, sign it with your wallet or a passkey, and the agent gets a slip it must show every time it acts. You can stop any slip, or everything, at any time.</p>
-<p>Tool calls work the same way. Permissions you load (for example "Bash(git status*)") get a yes at once. A call no permission covers waits for your signed yes or no, and block rules always say no.</p>
-<ul class="links">
-<li><a class="button" href="/done/app">Open the dashboard: rules, requests, activity</a></li>
-<li><a href="/done/quickstart">Quickstart: hooks for Claude Code, the OpenAI Agents SDK and x402 clients</a></li>
-<li><a href="/done/v1">For agents: the Done API index</a></li>
-<li><a href="/done/mcp">Done-only MCP endpoint (POST, streamable HTTP)</a></li>
-<li><a href="/done/v1/revocations.json">Public list of stopped slips (signed)</a></li>
-</ul>`,
-    }),
+  index: (c) => landingPage(c),
   review: (c) =>
     shell({
       ...c, title: "Review a permission slip", page: "review",
