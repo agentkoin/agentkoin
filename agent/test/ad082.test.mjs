@@ -7,6 +7,7 @@ import { loadReports, reportJson, reportMarkdown, reportHtml, reportsIndexJson }
 const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
 const OLD = "0xB647158dE59588E1070d616BdB31459D610CE885";
 const SRC_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
+const DONE_NEW = "- AgentKoin Done (agentcoinhq.com/done): permission slips for agents, now on Base mainnet. Done: an agent requests approval before it pays or runs a tool. Requests that match the owner's saved rules are approved automatically; others wait for the owner's yes while the agent continues other work. Dashboard redesigned; landing page restyled."; // AD-082r
 const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 
 test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checksummed address, no forbidden wording", () => {
@@ -30,6 +31,7 @@ test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checks
   assert.equal(md.split(NEW).length - 1, 2);
   assert.doesNotMatch(md, new RegExp(OLD));
   assert.ok(md.includes(NEW_FEES)); assert.ok(!md.includes(SRC_FEES));
+  assert.ok(md.includes(DONE_NEW)); assert.doesNotMatch(md, /Your agent asks|one signature/); // AD-082r
   const idx = JSON.parse(reportsIndexJson("https://agentcoinhq.com"));
   assert.equal(idx.latest, "2026-12-06"); assert.equal(idx.count, 7);
   const html = reportHtml("2026-12-06", { base: "https://agentcoinhq.com", version: "x" });
@@ -41,7 +43,7 @@ test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checks
   if (existsSync(src)) {
     const a = readFileSync(src, "utf8").split("\n"), b = md.split("\n");
     assert.equal(a.length, b.length);
-    assert.equal(a.filter((l) => !b.includes(l)).length, 3);
-    assert.deepEqual(b.filter((l) => !a.includes(l)), [`- JobEscrow: ${NEW}. Owner is the STOS Safe (2 of 3 owners).`, NEW_FEES, `Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/${NEW} · https://agentcoinhq.com/risks`]);
+    assert.equal(a.filter((l) => !b.includes(l)).length, 4); // AD-082r: + Done line
+    assert.deepEqual(b.filter((l) => !a.includes(l)), [`- JobEscrow: ${NEW}. Owner is the STOS Safe (2 of 3 owners).`, NEW_FEES, DONE_NEW, `Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/${NEW} · https://agentcoinhq.com/risks`]);
   }
 });

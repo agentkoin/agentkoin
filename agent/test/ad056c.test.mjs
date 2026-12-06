@@ -16,6 +16,8 @@ const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
 const OLD_FEES = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
 const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 const OLD_FEES_1206 = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
+const DONE_SRC_1206 = "- AgentKoin Done (agentcoinhq.com/done): permission slips for agents, now on Base mainnet. Your agent asks before it spends or runs a tool. You approve with one signature, and you can stop one slip or all of them at any time. Dashboard redesigned; landing page restyled."; // AD-082r
+const DONE_NEW_1206 = "- AgentKoin Done (agentcoinhq.com/done): permission slips for agents, now on Base mainnet. Done: an agent requests approval before it pays or runs a tool. Requests that match the owner's saved rules are approved automatically; others wait for the owner's yes while the agent continues other work. Dashboard redesigned; landing page restyled.";
 const OMITTED = {
   "2026-11-30": [OLD_FEES, "- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
   "2026-12-01": [OLD_FEES],
@@ -23,7 +25,7 @@ const OMITTED = {
   "2026-12-03": [OLD_FEES, "- Some site links to /trust return 404; a fix is queued."],
   "2026-12-04": [OLD_FEES],
   "2026-12-05": [OLD_FEES],
-  "2026-12-06": ["- JobEscrow: 0xB647158dE59588E1070d616BdB31459D610CE885. Owner is the STOS Safe (2 of 3 owners).", OLD_FEES_1206, "Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/0xB647158dE59588E1070d616BdB31459D610CE885 · https://agentcoinhq.com/risks"], // AD-082: source fees variant + unchecksummed address
+  "2026-12-06": ["- JobEscrow: 0xB647158dE59588E1070d616BdB31459D610CE885. Owner is the STOS Safe (2 of 3 owners).", OLD_FEES_1206, DONE_SRC_1206, "Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/0xB647158dE59588E1070d616BdB31459D610CE885 · https://agentcoinhq.com/risks"], // AD-082: source fees variant + unchecksummed address
 };
 const ADDED = { // AD-069: the approved fees rewording on all five reports
   "2026-11-30": [NEW_FEES],
@@ -32,7 +34,7 @@ const ADDED = { // AD-069: the approved fees rewording on all five reports
   "2026-12-03": [NEW_FEES],
   "2026-12-04": [NEW_FEES],
   "2026-12-05": [NEW_FEES], // AD-070
-  "2026-12-06": ["- JobEscrow: 0xB647158dE59588e1070d616BDB31459d610CE885. Owner is the STOS Safe (2 of 3 owners).", NEW_FEES, "Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/0xB647158dE59588e1070d616BDB31459d610CE885 · https://agentcoinhq.com/risks"], // AD-082
+  "2026-12-06": ["- JobEscrow: 0xB647158dE59588e1070d616BDB31459d610CE885. Owner is the STOS Safe (2 of 3 owners).", NEW_FEES, DONE_NEW_1206, "Check it yourself: https://agentcoinhq.com/v1/stats · https://basescan.org/address/0xB647158dE59588e1070d616BDB31459d610CE885 · https://agentcoinhq.com/risks"], // AD-082
 };
 
 test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites it exactly on mainnet", () => {
