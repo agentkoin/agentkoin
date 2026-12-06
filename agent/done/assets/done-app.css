@@ -81,6 +81,7 @@ a{color:inherit}
 /* ---------- desktop shell ---------- */
 @media (min-width:1024px){
   .shell{display:grid;grid-template-columns:260px 1fr}
+  body.bare .shell,body[data-page=approval] .shell,.shell:not(:has(> .side:not([hidden]))){display:block}
   .side{display:flex;flex-direction:column;position:sticky;top:0;height:100vh;padding:20px 14px;border-right:1px solid var(--line);background:color-mix(in srgb,var(--surface) 55%,transparent)}
   .side .brand{padding:4px 10px 22px}
   .nav a{display:flex;align-items:center;gap:12px;height:38px;padding:0 10px;border-radius:9px;text-decoration:none;color:var(--mut);font-weight:500;font-size:var(--t-14);transition:background var(--dur),color var(--dur)}
