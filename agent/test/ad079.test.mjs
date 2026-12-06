@@ -95,6 +95,7 @@ test("AD-079 service: an ask rule sends a covered request to the person (asked-b
   assert.ok(b.reasons.includes("asked-by-rule:ask-push"), b.reasons.join());
   assert.equal(b.ruleId, "ask-push");
   assert.match(b.reviewUrl, /\/done\/approval\/ap_/);
+  assert.equal(b.suggestedRule, undefined, "no 'always allow' when an ask rule sent it (the ask rule would still win)");
   const c = await ask(svc, clock, tc("Bash", "git push --force origin main"));
   assert.equal(c.state, "denied");
   assert.ok(c.reasons.includes("blocked-by-rule:no-force"));
@@ -214,6 +215,13 @@ test("AD-079 stop everything: a scope-all revocation also answers every waiting 
   const pr = await svc.prepare({ kind: "revocation", principal: PRINCIPAL.address, scope: "all" });
   const r = await svc.revoke(await walletSign(pr));
   assert.equal(r.deniedPending, 2);
+  // a set loaded a moment ago (issuedAt bumped one second ahead) is still stopped
+  const { svc: s3, clock: c3 } = mk();
+  await load(s3, [R.fullAuthRule({ agent: AGENT.address, ceiling: 5, expiry: "1h", now: c3.t })]);
+  await load(s3, [R.fullAuthRule({ agent: AGENT.address, ceiling: 6, expiry: "1h", now: c3.t })]);
+  assert.equal((await ask(s3, c3, tc("Bash", "make"))).state, "approved");
+  await s3.revoke(await walletSign(await s3.prepare({ kind: "revocation", principal: PRINCIPAL.address, scope: "all" })));
+  assert.equal((await ask(s3, c3, tc("Bash", "make"))).state, "pending", "stop beats a set issued a second ahead");
   assert.equal(svc.getApproval(a.approvalId).state, "denied");
   assert.equal(svc.getApproval(b.approvalId).state, "denied");
   await Promise.all(svc.pendingCallbacks);

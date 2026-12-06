@@ -467,14 +467,15 @@ export class DoneService {
     if (a.kind === "revocation") {
       if (!["one", "all"].includes(a.scope)) throw new DoneError(400, "BAD_INPUT", "scope: one or all");
       if (a.scope === "one" && !HEX32.test(String(a.mandateId ?? ""))) throw new DoneError(400, "BAD_INPUT", "mandateId is required for scope one");
-      const body = { v: core.REVOCATION_VERSION, chainId: this.chainId, principal: getAddress(principal), scope: a.scope, mandateId: a.scope === "one" ? String(a.mandateId).toLowerCase() : null, revokedAt: now, nonce: "0x" + randomBytes(32).toString("hex") };
+      const body = { v: core.REVOCATION_VERSION, chainId: this.chainId, principal: getAddress(principal), scope: a.scope, mandateId: a.scope === "one" ? String(a.mandateId).toLowerCase() : null, revokedAt: a.scope === "all" ? Math.max(now, this.store.getPermissions(getAddress(principal))?.issuedAt ?? 0) : now, nonce: "0x" + randomBytes(32).toString("hex") };
       const val = core.validateRevocationBody(body);
       if (!val.valid) throw new DoneError(422, "REVOCATION_INVALID", "revocation body invalid", { errors: val.errors });
       return { kind: "revocation", body, id: core.revocationId(body), typedData: typed("DoneRevocation", core.revocationMessage(body)), nextStep: "sign" };
     }
     if (a.kind === "permissions") {
       const rules = Array.isArray(a.rules) ? a.rules : [];
-      // AD-079: a set signed in the same second as the loaded one must still be newer
+      // AD-079: a set signed in the same second as the loaded one must still be newer (at most a second or two ahead;
+      // a "stop everything" prepared later uses revokedAt >= the loaded set's issuedAt, so it still wins)
       const issuedAt = Math.max(now, (this.store.getPermissions(getAddress(principal))?.issuedAt ?? 0) + 1);
       const body = { v: usesV2(rules) ? core.PERMISSIONS_VERSION_V2 : core.PERMISSIONS_VERSION, chainId: this.chainId, principal: getAddress(principal), rules, issuedAt, nonce: "0x" + randomBytes(32).toString("hex") };
       const val = core.validatePermissionSetBody(body);
@@ -676,7 +677,8 @@ export class DoneService {
     const res = row.result_json ? JSON.parse(row.result_json) : null;
     if (res?.slip) out.slip = res.slip;
     if (res?.decision) Object.assign(out, { decidedBy: "person", signedDecision: res.decision, note: res.decision.note || null });
-    if (state === "pending" && out.action?.type === "tool-call") out.suggestedRule = suggestRule(out.action, row.agent, now);
+    // "always allow" is offered only when no ask rule sent this here (an ask rule would still win over a new allow rule)
+    if (state === "pending" && out.action?.type === "tool-call" && !out.reasons.some((r) => String(r).startsWith("asked-by-rule:"))) out.suggestedRule = suggestRule(out.action, row.agent, now);
     if (state === "pending" && out.action?.type === "tool-call") out.decide = { method: "POST", url: this.url(`/done/v1/approvals/${row.id}/decision`), signer: row.principal, body: "signed agentkoin-done-approval-decision/v1 (prepare it with POST /done/v1/prepare kind approval)" };
     return out;
   }
