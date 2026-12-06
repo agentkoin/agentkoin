@@ -44,6 +44,7 @@ import { fetchCriteriaBytes } from "../lib/safe-fetch.mjs";
 import { OptOutTokens, proofTarget, proofOptions, verifyOptOutProof, OPTOUT_ACTIONS } from "../router/optout-proof.mjs";
 import { NOTARY_RESPONSE_SCHEMA, NOTARY_RESPONSE_SCHEMA_JCS, NOTARY_RESPONSE_SCHEMA_HASH } from "../lib/notary-schema.mjs";
 import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
+import { loadTestKeyDigest, isTestRequest, runAsTest } from "../lib/test-traffic.mjs";
 import { RETENTION, runRetention, pruneHitMap, logRun } from "../lib/retention.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
 import { ExposureAlert, makeExposureWatcher } from "./exposure-alert.mjs";
@@ -2947,26 +2948,30 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           const { paymentPayload, paymentRequirements } = b ?? {};
           stats.inc(p.endsWith("verify") ? "facilitatorVerify" : "facilitatorSettle");
           const paused = escrowPausedProblem({ surface: "facilitator" }); // AD-080: settle into an EscrowDepositRoute opens an escrow job
-          if (paused) { const { error: pe, ...px } = paused; return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: `${paused.reason_code}: ${pe}`, ...px } : { success: false, errorReason: `${paused.reason_code}: ${pe}`, transaction: "", network: paymentRequirements?.network ?? null, ...px }); }
+          if (paused) { const { error: pe, ...px } = paused; res.__outcome = "escrow_paused"; return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: `${paused.reason_code}: ${pe}`, ...px } : { success: false, errorReason: `${paused.reason_code}: ${pe}`, transaction: "", network: paymentRequirements?.network ?? null, ...px }); }
           const rc = await factoryRouteCheck(paymentRequirements).catch((e) => ({ ok: false, reason: String(e.shortMessage ?? e.message).slice(0, 200) }));
-          if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason, ...(rc.extra ?? {}) } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null, ...(rc.extra ?? {}) });
+          if (!rc.ok) { res.__outcome = "route_refused"; return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason, ...(rc.extra ?? {}) } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null, ...(rc.extra ?? {}) }); }
           const v = await verifyExactFull(paymentPayload, paymentRequirements);
           if (p.endsWith("verify")) {
             const hdr = v.isValid ? await alongPayaiVerify(paymentPayload, paymentRequirements) : {};
+            res.__outcome = v.isValid ? "valid" : "invalid";
             return json(res, 200, v, hdr);
           }
-          if (!v.isValid) return json(res, 200, { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer });
+          if (!v.isValid) { res.__outcome = "invalid"; return json(res, 200, { success: false, errorReason: v.invalidReason, transaction: "", network: paymentRequirements.network, payer: v.payer }); }
           const adm = caps.admitPaid(ip, v.payer, cfg.estSettleWei, { bucket: "facilitator" }); // AD-074 (M2): sub-budget inside the global caps
           if (!adm.ok) {
             stats.inc("capRejections");
+            res.__outcome = "cap_rejected";
             return json(res, 429, { success: false, errorReason: adm.reason, transaction: "", network: paymentRequirements.network });
           }
           try {
             const s = await relayedSettle(rc.offer, paymentPayload, adm.reservation);
             stats.inc("facilitatorJobsOpened"); // AD-074 (M2): facilitator settles are not counted as outside payers
+            res.__outcome = "settled";
             return json(res, 200, { success: true, transaction: s.transaction, network: paymentRequirements.network, payer: s.payer, jobId: s.jobId.toString() });
           } catch (e) {
             caps.release(adm.reservation, { ip, payer: v.payer });
+            res.__outcome = "settle_failed";
             return json(res, 200, { success: false, errorReason: String(e.shortMessage ?? e.message).slice(0, 200), transaction: "", network: paymentRequirements.network });
           }
         }
@@ -3071,8 +3076,15 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     }
   }
 
+  // AD-082: attempt outcomes on the routes whose counters count attempts (status or a short outcome token; test traffic excluded)
+  const OUTCOME_ROUTES = new Set(["POST /facilitator/verify", "POST /facilitator/settle", "POST /exchange/v1/orders", "POST /exchange/v1/jobs", "POST /v1/orders"]);
+  const outcomeRoute = (req) => { if (req.method !== "POST") return null; const p = (req.url ?? "").split("?")[0].replace(/\/+$/, ""); const r = /^\/v1\/orders\/[^/]+\/receipt$/.test(p) ? "POST /v1/orders/{id}/receipt" : `POST ${p}`; return r === "POST /v1/orders/{id}/receipt" || OUTCOME_ROUTES.has(r) ? r : null; };
+  const testKeyDigest = loadTestKeyDigest(opts.testTrafficKeyFile ?? process.env.AGENTCOIN_TEST_TRAFFIC_KEY_FILE);
   const server = http.createServer((req, res) => {
-    handle(req, res).catch(() => {
+    const isTest = isTestRequest(req.headers, testKeyDigest);
+    const route = isTest ? null : outcomeRoute(req);
+    if (route) res.on("finish", () => stats.outcome(route, res.__outcome ?? res.statusCode));
+    (isTest ? runAsTest(() => handle(req, res)) : handle(req, res)).catch(() => {
       try {
         json(res, 500, { error: "internal error" });
       } catch {}

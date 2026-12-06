@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from "node:fs";
 import path from "node:path";
 import { TESTNET } from "../lib/network.mjs";
+import { inTestTraffic } from "../lib/test-traffic.mjs";
 // mainnet stats: our own test-service hostname is reported under a neutral bucket name (counts unchanged)
 const ownTestHost = (refs) => (TESTNET ? refs : Object.entries(refs).reduce((o, [k, v]) => { const key = /^testnet\.agent(coin|koin)hq\.com$/i.test(k) ? "(AgentKoin test service)" : k; o[key] = (o[key] ?? 0) + v; return o; }, {}));
 
@@ -68,7 +69,19 @@ export class Stats {
   }
 
   inc(name, n = 1) {
-    this.data.counters[name] = (this.data.counters[name] ?? 0) + n;
+    // AD-082: AgentKoin's own checkers (private header, see lib/test-traffic.mjs) are counted in testCounts, never in counters
+    const into = inTestTraffic() ? (this.data.testCounts ??= {}) : this.data.counters;
+    into[name] = (into[name] ?? 0) + n;
+    this.dirty = true;
+  }
+
+  /** AD-082: count the status or outcome of one attempt on a watched route (bounded: fixed routes, short outcome tokens). Test traffic is left out. */
+  outcome(route, token) {
+    if (inTestTraffic()) return;
+    const by = ((this.data.outcomes ??= {})[route] ??= {});
+    const k = String(token).replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 24) || "unknown";
+    if (by[k] === undefined && Object.keys(by).length >= 24) return;
+    by[k] = (by[k] ?? 0) + 1;
     this.dirty = true;
   }
 
@@ -78,6 +91,11 @@ export class Stats {
   }
 
   request({ userAgent, referer, endpoint }) {
+    if (inTestTraffic()) { // AD-082: test requests: total and route only (no user agent, referrer or ref)
+      this.inc("requests");
+      if (endpoint) this._bucket((this.data.testEndpoints ??= {}), endpoint);
+      return;
+    }
     this.inc("requests");
     this._bucket(this.data.userAgents, uaBucket(userAgent));
     this._bucket(this.data.referrers, refBucket(referer));
@@ -86,7 +104,7 @@ export class Stats {
 
   /** Count one attributed event for a valid ref (ignored otherwise). */
   ref(ref, field) {
-    if (!ref || !REF_FIELDS.includes(field)) return;
+    if (inTestTraffic() || !ref || !REF_FIELDS.includes(field)) return;
     const refs = (this.data.refs ??= {});
     if (!refs[ref]) {
       if (Object.keys(refs).length >= MAX_REFS) return;
@@ -109,6 +127,7 @@ export class Stats {
   }
 
   payer(addr) {
+    if (inTestTraffic()) return this.inc("payerEvents"); // AD-082: a test payer address is not added to the payer set
     const a = String(addr).toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(a)) return;
     if (!this.payers.has(a)) {
@@ -129,6 +148,10 @@ export class Stats {
       referrers: ownTestHost({ ...this.data.referrers }),
       endpoints: { ...this.data.endpoints },
       doorknock: this.doorknock(),
+      testCounts: { ...(this.data.testCounts ?? {}) },
+      testEndpoints: { ...(this.data.testEndpoints ?? {}) },
+      testCountsNote: "Requests from AgentKoin's own deploy, soak, smoke and post-check runs (marked with a private key) are counted here only. They are not included in counters, userAgents, referrers, endpoints, refs or payers.",
+      outcomes: JSON.parse(JSON.stringify(this.data.outcomes ?? {})),
       privacy: "no IP addresses or personal data stored; user agents reduced to the first product token, referrers to hostname; doorknock refs are opaque ids we put in our own links",
     };
   }
