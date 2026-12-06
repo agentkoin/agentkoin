@@ -17,7 +17,7 @@ const OLD_FEES = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The 
 const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 const OLD_FEES_1206 = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
 const DONE_SRC_1206 = "- AgentKoin Done (agentcoinhq.com/done): permission slips for agents, now on Base mainnet. Your agent asks before it spends or runs a tool. You approve with one signature, and you can stop one slip or all of them at any time. Dashboard redesigned; landing page restyled."; // AD-082r
-const DONE_NEW_1206 = "- AgentKoin Done (agentcoinhq.com/done): permission slips for agents, now on Base mainnet. Done: an agent requests approval before it pays or runs a tool. Requests that match the owner's saved rules are approved automatically; others wait for the owner's yes while the agent continues other work. Dashboard redesigned; landing page restyled.";
+const DONE_NEW_1206 = "- AgentKoin Done (agentcoinhq.com/done): an agent requests approval before it pays or runs a tool. Requests that match the owner's saved rules are approved automatically; others wait for the owner's yes while the agent continues other work. Approvals can be revoked at any time.";
 const OMITTED = {
   "2026-11-30": [OLD_FEES, "- The former name and ticker are gone from the live site. A crawl of 75 pages found 0 hits."],
   "2026-12-01": [OLD_FEES],
