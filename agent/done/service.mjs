@@ -6,6 +6,13 @@ import { deflateRawSync } from "node:zlib";
 import { getAddress, isAddress } from "viem";
 import { DoneStore } from "./store.mjs";
 
+/** AD-078: one plain line for a tool-call approval (shown to the person, signed in the decision). */
+export function approvalSummary(action) {
+  if (action?.type !== "tool-call") return `${action?.type ?? "action"}`.slice(0, 600);
+  const subj = typeof action.subject === "string" && action.subject ? `: ${action.subject.length > 400 ? action.subject.slice(0, 400) + "…" : action.subject}` : "";
+  return `Run ${action.tool}${action.host ? ` (${action.host})` : ""}${subj}`.slice(0, 600);
+}
+
 let corePromise = null;
 /** done/src/index.ts, imported once. */
 export function loadCore() {
@@ -427,7 +434,21 @@ export class DoneService {
       if (!val.valid) throw new DoneError(422, "PERMISSIONS_INVALID", "rules are not valid", { errors: val.errors.slice(0, 20) });
       return { kind: "permissions", body, id: core.permissionSetId(body), typedData: typed("DonePermissionSet", core.permissionSetMessage(body)), nextStep: "sign" };
     }
-    throw new DoneError(400, "BAD_INPUT", "kind: mandate, signoff, revocation or permissions");
+    if (a.kind === "approval") {
+      const row = this.store.getApproval(String(a.approvalId ?? ""));
+      if (!row) throw new DoneError(404, "NOT_FOUND", "no such approval");
+      if (getAddress(principal) !== row.principal) throw new DoneError(422, "APPROVAL_MISMATCH", "only the person the agent asked can answer this approval");
+      if (!["approve", "deny"].includes(a.decision)) throw new DoneError(400, "BAD_INPUT", "decision: approve or deny");
+      const action = JSON.parse(row.action_json);
+      if (a.decision === "approve" && action.type !== "tool-call") throw new DoneError(422, "USE_REVIEW_PAGE", "money and publish approvals are approved by signing the one-off slip on the review page");
+      const note = a.note === undefined ? "" : String(a.note);
+      if (note.length > 500) throw new DoneError(400, "BAD_INPUT", "note: at most 500 chars");
+      const body = { v: core.APPROVAL_DECISION_VERSION, chainId: this.chainId, principal: row.principal, approvalId: row.id, agent: row.agent, actionHash: core.actionHash(action), summary: approvalSummary(action), decision: a.decision, note, requestedAt: row.created_at, decidedAt: now, nonce: "0x" + randomBytes(32).toString("hex") };
+      const val = core.validateApprovalDecisionBody(body);
+      if (!val.valid) throw new DoneError(422, "DECISION_INVALID", "decision body invalid", { errors: val.errors });
+      return { kind: "approval", body, id: core.approvalDecisionId(body), typedData: typed("DoneApprovalDecision", core.approvalDecisionMessage(body)), nextStep: "sign" };
+    }
+    throw new DoneError(400, "BAD_INPUT", "kind: mandate, signoff, revocation, permissions or approval");
   }
 
   // ---- M2b: passkeys (RP ID agentcoinhq.com) ----
@@ -587,6 +608,8 @@ export class DoneService {
     if (state === "pending") Object.assign(out, { reviewUrl: row.review_url, retryAfterSeconds: 30, poll: { tool: "get_signoff", signoffId: row.id } });
     const res = row.result_json ? JSON.parse(row.result_json) : null;
     if (res?.slip) out.slip = res.slip;
+    if (res?.decision) Object.assign(out, { decidedBy: "person", signedDecision: res.decision, note: res.decision.note || null });
+    if (state === "pending" && out.action?.type === "tool-call") out.decide = { method: "POST", url: this.url(`/done/v1/approvals/${row.id}/decision`), signer: row.principal, body: "signed agentkoin-done-approval-decision/v1 (prepare it with POST /done/v1/prepare kind approval)" };
     return out;
   }
   _validCallback(u) {
@@ -624,7 +647,8 @@ export class DoneService {
     const core = await loadCore();
     if (!isObj(a.presentation)) throw new DoneError(400, "BAD_INPUT", "presentation (agentkoin-done-presentation/v1 signed by the agent, carrying the action) is required");
     const action = a.presentation.action;
-    if (!isObj(action) || !["open-order", "pay-order", "publish"].includes(action.type)) throw new DoneError(400, "USE_REQUEST_SIGNOFF", "approve_action answers open-order, pay-order and publish; finished work goes to request_signoff");
+    if (!isObj(action) || !["open-order", "pay-order", "publish", "tool-call"].includes(action.type)) throw new DoneError(400, "USE_REQUEST_SIGNOFF", "approve_action answers open-order, pay-order, publish and tool-call; finished work goes to request_signoff");
+    if (action.type === "tool-call" && !core.TOOL_NAME.test(String(action.tool ?? ""))) throw new DoneError(400, "BAD_INPUT", "tool-call needs action.tool (letters, digits and _ . : / -, at most 200 chars)");
     const reason = a.reason === undefined ? "" : String(a.reason);
     if (reason.length > 500) throw new DoneError(400, "BAD_INPUT", "reason: at most 500 chars");
     const callbackUrl = this._validCallback(a.callbackUrl);
@@ -669,6 +693,12 @@ export class DoneService {
       this.store.insertApproval({ ...row, state: "denied" });
       return this._approvalView(this.store.getApproval(id));
     }
+    // AD-078: a tool call the loaded permissions do not cover: the person answers it on /done/approval/{id} with one
+    // signature (approve or deny); no slip is drafted because a slip never covers a tool call
+    if (action.type === "tool-call") {
+      this.store.insertApproval({ ...row, auto: 0, state: "pending", review_url: this.url(`/done/approval/${id}`), decided_at: null });
+      return this._approvalView(this.store.getApproval(id));
+    }
     // needs a person: a narrow one-off slip for exactly this request, reviewed and signed on the review page
     const usd = (b) => (b === null ? undefined : `${BigInt(b) / 1_000_000n}.${(BigInt(b) % 1_000_000n).toString().padStart(6, "0")}`.replace(/\.?0+$/, ""));
     const what = `${action.type}${amount ? ` of ${usd(amount)} USDC` : ""}${action.payee ? ` to ${action.payee}` : ""}${action.skill ? ` for ${action.skill}` : ""}`;
@@ -697,6 +727,35 @@ export class DoneService {
       const v = this._approvalView(this.store.getApproval(row.id));
       this._notify(row.id, "approval.decided", { state: v.state, decision: v.decision, approval: v });
     }
+  }
+  /** AD-078: the person's signed answer to a pending approval (approve: tool calls only; deny: any pending approval). */
+  async decideApproval(id, d) {
+    const core = await loadCore();
+    if (!/^ap_[0-9a-f]{32}$/.test(String(id))) throw new DoneError(400, "BAD_ID", "approvalId looks like ap_ + 32 hex chars");
+    if (!isObj(d)) throw new DoneError(400, "BAD_INPUT", "body must be a signed agentkoin-done-approval-decision/v1");
+    const row = this.store.getApproval(String(id));
+    if (!row) throw new DoneError(404, "NOT_FOUND", "no such approval");
+    const now = this.now();
+    if (row.state !== "pending") throw new DoneError(409, "ALREADY_DECIDED", `approval is ${row.state}`);
+    if (now >= row.expires_at) throw new DoneError(409, "EXPIRED", "approval expired; the agent must ask again");
+    const action = JSON.parse(row.action_json);
+    const mism = [];
+    if (Number(d.chainId) !== this.chainId) mism.push("chainId");
+    if (d.approvalId !== row.id) mism.push("approvalId");
+    if (!isAddress(String(d.principal ?? "")) || getAddress(d.principal) !== row.principal) mism.push("principal");
+    if (!isAddress(String(d.agent ?? "")) || getAddress(d.agent) !== row.agent) mism.push("agent");
+    if (String(d.actionHash ?? "").toLowerCase() !== core.actionHash(action).toLowerCase()) mism.push("actionHash");
+    if (d.requestedAt !== row.created_at) mism.push("requestedAt");
+    if (mism.length) throw new DoneError(422, "DECISION_MISMATCH", "signed decision does not match this approval", { fields: mism });
+    if (d.decision === "approve" && action.type !== "tool-call") throw new DoneError(422, "USE_REVIEW_PAGE", "money and publish approvals are approved by signing the one-off slip on the review page");
+    if (!(Math.abs(Number(d.decidedAt) - now) <= DONE_LIMITS.clockSkewSeconds)) throw new DoneError(422, "DECIDED_AT", "decidedAt must be now (within 5 min)");
+    const v = await core.verifyApprovalDecision(d, { verifier: this.verifier, webauthn: this.webauthn, chainId: this.chainId });
+    if (!v.valid) throw new DoneError(422, "DECISION_INVALID", "decision does not verify", { reasons: v.reasons });
+    const to = d.decision === "approve" ? "approved" : "denied";
+    if (!this.store.setApprovalState(row.id, "pending", to, { decision: d, decisionId: v.id }, now)) throw new DoneError(409, "ALREADY_DECIDED", "approval was decided by another request");
+    const out = this._approvalView(this.store.getApproval(row.id));
+    this._notify(row.id, "approval.decided", { state: out.state, decision: out.decision, approval: out });
+    return out;
   }
   revokeApproval(token, id) {
     const s = this.session(token);

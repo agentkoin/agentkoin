@@ -335,3 +335,11 @@ evaluator was slashed 0.5 and reimbursed 0.5 from stake; the treasury received 0
 - Hosting: one container on a single small server at `https://agentcoinhq.com`, behind Caddy (Let's Encrypt TLS). No uptime guarantee; see `docs/DEPLOY-TESTNET.md`. Listings: ERC-8004 identity (#10494) only, its agentURI points at `https://agentcoinhq.com/.well-known/agent-registration.json`. The service is not in the x402 Bazaar, the MCP Registry, or any MCP directory yet.
 - The relayer is funded with about 0.00015 ETH (Base Sepolia). That covers roughly 48 relayed settle+finalize pairs; after that, paid calls fail with a cap/gas reason until it is refilled.
 - Kleros and UMA arbitrator adapters exist in `src/arbitration/` as interface stubs tested against mocks only; they are not deployed.
+
+## 7. Permissions for agent actions (AgentKoin Done)
+
+Done answers "may this agent do this?" for payments, orders, publishing and tool calls. A person loads permissions once; covered requests get `approve` at once, uncovered ones get `pending` with a link the person answers with a wallet or passkey signature, block rules get `deny`. Done holds and moves no money.
+
+- Quickstart (Claude Code hook, OpenAI Agents SDK, x402 client, HTTP): `/done/quickstart.md`
+- API index: `/done/v1`; OpenAPI: `/done/openapi.json`
+- MCP with only the Done tools: `/done/mcp` (the same tools are also on `/mcp`)

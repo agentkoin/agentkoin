@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.agentcoinhq/done",
+  "title": "AgentKoin Done",
+  "description": "Permissions for AI agents: loaded rules answer tool calls and payments at once; a person signs off on the rest.",
+  "version": "0.1.0",
+  "websiteUrl": "https://agentcoinhq.com/done",
+  "repository": {
+    "url": "https://github.com/agentkoin/agentkoin",
+    "source": "github",
+    "subfolder": "done"
+  },
+  "icons": [
+    {
+      "src": "https://agentcoinhq.com/brand/symbol-1024.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "1024x1024"
+      ]
+    },
+    {
+      "src": "https://agentcoinhq.com/brand/symbol.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ],
+      "theme": "light"
+    },
+    {
+      "src": "https://agentcoinhq.com/brand/symbol-on-dark.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ],
+      "theme": "dark"
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://agentcoinhq.com/done/mcp"
+    }
+  ]
+}

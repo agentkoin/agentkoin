@@ -257,6 +257,41 @@ function signoffPage() {
   });
 }
 
+// ---- /done/approval/{id} (AD-078) ----
+function approvalPage() {
+  const form = $("approval-form");
+  if (!form) return;
+  const id = body.dataset.approvalId;
+  const signer = body.dataset.signer;
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    busy(form, true);
+    try {
+      const req = { kind: "approval", approvalId: id, decision: chosen(form, "decision"), note: $("note").value };
+      let prepared, sig;
+      if (chosen(form, "signer") === "passkey") {
+        const pk = await pickPasskey();
+        if (pk.principal.toLowerCase() !== signer.toLowerCase()) throw new Error("This passkey is not the one your agent asked. Use the wallet or passkey named in the request.");
+        prepared = await api("/done/v1/prepare", { ...req, principal: pk.principal });
+        sig = await signWithPasskey(pk, prepared.id);
+      } else {
+        const addr = await walletAddress();
+        if (addr.toLowerCase() !== signer.toLowerCase()) throw new Error("This wallet is not the one your agent asked. Switch to the account named in the request.");
+        prepared = await api("/done/v1/prepare", { ...req, principal: addr });
+        sig = await signWithWallet(addr, prepared);
+      }
+      const a = await postSigned(`/done/v1/approvals/${id}/decision`, (s) => ({ ...prepared.body, signature: s }), sig);
+      $("approval-state").textContent = a.state;
+      $("decide").hidden = true;
+      say(`Recorded: ${a.decision === "approve" ? "yes" : "no"}. Your agent sees it on its next check.`);
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy(form, false);
+    }
+  });
+}
+
 // ---- /done/app ----
 const loadSession = () => {
   try {
@@ -383,6 +418,8 @@ async function appPage() {
       { id: "groceries", effect: "allow", agent: "*", maxPerOrder: "3000000", maxTotal: "20000000", categories: ["groceries"], expiresAt: now + 30 * 86400 },
       { id: "reports", effect: "allow", agent: "*", maxPerOrder: "2000000", categories: ["report"], expiresAt: now + 30 * 86400 },
       { id: "no-big-orders", effect: "block", agent: "*", minAmount: "4000000" },
+      { id: "git-read", effect: "allow", agent: "0xYourAgentAddress", actions: ["tool-call"], tools: ["Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Read"], expiresAt: now + 30 * 86400 },
+      { id: "no-rm", effect: "block", agent: "*", actions: ["tool-call"], tools: ["Bash(rm *)", "Bash(sudo *)"] },
     ], null, 2);
   });
   $("rules-form").addEventListener("submit", async (ev) => {
@@ -464,12 +501,12 @@ async function appPage() {
         }),
       ],
     )));
-    const what = (x) => `${x.action.type}${x.action.amount ? ` of ${formatUsdc(x.action.amount)}` : ""}${x.action.payee ? ` to ${x.action.payee}` : ""}${x.action.skill ? ` (${x.action.skill})` : ""}`;
+    const what = (x) => x.action.type === "tool-call" ? `run ${x.action.tool}${x.action.host ? ` in ${x.action.host}` : ""}${x.action.subject ? `: ${x.action.subject.slice(0, 200)}` : ""}` : `${x.action.type}${x.action.amount ? ` of ${formatUsdc(x.action.amount)}` : ""}${x.action.payee ? ` to ${x.action.payee}` : ""}${x.action.skill ? ` (${x.action.skill})` : ""}`;
     fill("asks", "asks-empty", (me.approvalsWaiting ?? []).map((x) => li([`Agent ${x.agent} asks: ${what(x)}`, `Why it needs you: ${x.reasons.join(", ")}`, `Answer by ${formatTime(x.expiresAt)}`], x.reviewUrl ? [link("Review and answer", new URL(x.reviewUrl).pathname + new URL(x.reviewUrl).search + new URL(x.reviewUrl).hash)] : [])));
     const perms = me.permissions;
     const off = new Set(perms?.disabled ?? []);
     fill("rules", "rules-empty", (perms?.rules ?? []).map((r) => li(
-      [`${r.effect === "block" ? "Block" : "Allow"} ${r.id}${off.has(r.id) ? " (switched off)" : ""}${perms.active ? "" : " (stopped)"}`, `${r.agent === "*" ? "Any agent with a slip from you" : `Agent ${r.agent}`}; ${(r.actions ?? ["open-order", "pay-order"]).join(", ")}${r.maxPerOrder ? `; up to ${formatUsdc(r.maxPerOrder)} per order` : ""}${r.maxTotal ? `; ${formatUsdc(perms.spent?.[r.id] ?? "0")} used of ${formatUsdc(r.maxTotal)}` : ""}${r.minAmount ? `; from ${formatUsdc(r.minAmount)}` : ""}${r.sellers?.length ? `; sellers ${r.sellers.join(", ")}` : ""}${r.categories?.length ? `; categories ${r.categories.join(", ")}` : ""}${r.expiresAt ? `; until ${formatTime(r.expiresAt)}` : ""}`],
+      [`${r.effect === "block" ? "Block" : "Allow"} ${r.id}${off.has(r.id) ? " (switched off)" : ""}${perms.active ? "" : " (stopped)"}`, `${r.agent === "*" ? "Any agent with a slip from you" : `Agent ${r.agent}`}; ${(r.actions ?? ["open-order", "pay-order"]).join(", ")}${r.maxPerOrder ? `; up to ${formatUsdc(r.maxPerOrder)} per order` : ""}${r.maxTotal ? `; ${formatUsdc(perms.spent?.[r.id] ?? "0")} used of ${formatUsdc(r.maxTotal)}` : ""}${r.minAmount ? `; from ${formatUsdc(r.minAmount)}` : ""}${r.sellers?.length ? `; sellers ${r.sellers.join(", ")}` : ""}${r.categories?.length ? `; categories ${r.categories.join(", ")}` : ""}${r.tools?.length ? `; tools ${r.tools.join(", ")}` : ""}${r.hosts?.length ? `; apps ${r.hosts.join(", ")}` : ""}${r.expiresAt ? `; until ${formatTime(r.expiresAt)}` : ""}`],
       off.has(r.id) ? [] : [button("Switch off", "danger-button", async () => {
         try {
           await api(`/done/v1/rules/${encodeURIComponent(r.id)}/disable`, {}, session.token);
@@ -498,5 +535,5 @@ async function appPage() {
   if (session) await render();
 }
 
-const run = { review: reviewPage, signoff: signoffPage, app: appPage }[body.dataset.page];
+const run = { review: reviewPage, signoff: signoffPage, approval: approvalPage, app: appPage }[body.dataset.page];
 if (run) Promise.resolve(run()).catch(fail);

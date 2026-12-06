@@ -48,6 +48,8 @@ const usdc = (base) => {
 };
 const when = (t) => (Number.isFinite(Number(t)) && Number(t) > 0 ? new Date(Number(t) * 1000).toISOString().replace(".000Z", "Z").replace("T", " ") + " (UTC)" : "not stated");
 
+/** AD-078: only the public explainer pages are indexable; app, review, sign-off and approval pages stay noindex. */
+const INDEXABLE = new Set(["index", "quickstart"]);
 function shell({ title, page, chainId, rpId, body, attrs = {} }) {
   const extra = Object.entries(attrs).map(([k, v]) => ` data-${esc(k)}="${esc(v)}"`).join("");
   return `<!doctype html>
@@ -56,8 +58,7 @@ function shell({ title, page, chainId, rpId, body, attrs = {} }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="robots" content="noindex">
-<title>${esc(title)} · AgentKoin Done</title>
+${INDEXABLE.has(page) ? "" : '<meta name="robots" content="noindex">\n'}<title>${esc(title)} · AgentKoin Done</title>
 <link rel="stylesheet" href="/done/assets/done.css">
 <script type="module" src="/done/assets/done.js"></script>
 </head>
@@ -88,9 +89,12 @@ const PAGES = {
       ...c, title: "Permission slips for your agent", page: "index",
       body: `<h1>Permission slips for your agent</h1>
 <p>Your agent asks before it spends. You read one plain sentence, sign it with your wallet or a passkey, and the agent gets a slip it must show every time it acts. You can stop any slip, or everything, at any time.</p>
+<p>Tool calls work the same way. Permissions you load (for example "Bash(git status*)") get a yes at once. A call no permission covers waits for your signed yes or no, and block rules always say no.</p>
 <ul class="links">
 <li><a class="button" href="/done/app">See my slips and sign-offs</a></li>
+<li><a href="/done/quickstart">Quickstart: hooks for Claude Code, the OpenAI Agents SDK and x402 clients</a></li>
 <li><a href="/done/v1">For agents: the Done API index</a></li>
+<li><a href="/done/mcp">Done-only MCP endpoint (POST, streamable HTTP)</a></li>
 <li><a href="/done/v1/revocations.json">Public list of stopped slips (signed)</a></li>
 </ul>`,
     }),
@@ -208,9 +212,125 @@ ${signerChoice("signer", "Sign with")}
   });
 }
 
-/** Renders a page. name: index | review | app | signoff. c: { chainId, rpId }. */
+/** AD-078: server-rendered approval card for one pending (or decided) tool call. a is the DoneService _approvalView output. */
+function approvalPage(c, a) {
+  const pending = a.state === "pending";
+  const act = a.action ?? {};
+  const tool = act.type === "tool-call";
+  return shell({
+    ...c, title: "Approve a request from your agent", page: "approval",
+    attrs: { "approval-id": a.approvalId, signer: a.principal ?? "" },
+    body: `<h1>Approve a request from your agent</h1>
+${noscript}
+<section aria-labelledby="ask-h">
+<h2 id="ask-h">What your agent wants to do</h2>
+<dl class="facts">
+<dt>Status</dt><dd id="approval-state">${esc(a.state)}</dd>
+${tool ? `<dt>Tool</dt><dd><code>${esc(act.tool)}</code></dd>
+<dt>Agent app</dt><dd>${esc(act.host ?? "not stated")}</dd>
+<dt>Details</dt><dd><pre class="subject">${esc(act.subject ?? "(not sent; only a hash of the input)")}</pre></dd>
+${act.argsHash ? `<dt>Input hash</dt><dd><code>${esc(act.argsHash)}</code></dd>` : ""}` : `<dt>Action</dt><dd>${esc(act.type)}</dd><dt>Amount</dt><dd>${esc(usdc(act.amount))}</dd>`}
+<dt>Agent</dt><dd><code>${esc(a.agent)}</code></dd>
+<dt>Asked at</dt><dd>${esc(when(a.requestedAt))}</dd>
+<dt>Answer by</dt><dd>${esc(when(a.expiresAt))}. No answer counts as no.</dd>
+<dt>Why it needs you</dt><dd>${esc((a.reasons ?? []).join(", ") || "no loaded permission covers it")}</dd>
+</dl>
+${act.summary ? `<p class="agent-note">Your agent says:</p><blockquote>${esc(act.summary)}</blockquote>` : ""}
+${!pending && a.signedDecision ? `<p>Decided: <strong>${esc(a.decision)}</strong>.</p>` : ""}
+</section>
+${status}
+${pending && tool ? `<section id="decide" aria-labelledby="decide-h">
+<h2 id="decide-h">Your answer</h2>
+<form id="approval-form" novalidate>
+<fieldset class="choice">
+<legend>Answer</legend>
+<label class="opt"><input type="radio" name="decision" value="approve" checked> Yes, once</label>
+<label class="opt"><input type="radio" name="decision" value="deny"> No</label>
+</fieldset>
+<label for="note">Note for your agent (optional, up to 500 characters)</label>
+<textarea id="note" name="note" maxlength="500" rows="2"></textarea>
+${signerChoice("signer", "Sign with")}
+<div class="actions"><button type="submit" class="primary">Sign my answer</button></div>
+</form>
+<p class="agent-note">To say yes to calls like this every time, add a rule under Loaded permissions on <a href="/done/app">your Done page</a>.</p>
+</section>` : pending ? `<p><a href="${esc(a.reviewUrl ?? "/done/app")}">Review the one-off slip for this request</a></p>` : ""}`,
+  });
+}
+
+/** AD-078: /done/quickstart, rendered from the same markdown served at /done/quickstart.md (headings, paragraphs, lists, code). */
+export function markdownToHtml(md) {
+  const out = [];
+  const lines = String(md).replace(/\r\n/g, "\n").split("\n");
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+|\/[^)\s]*)\)/g, (_m, a, h) => `<a href="${h}">${a}</a>`);
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (l.startsWith("```")) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith("```")) buf.push(lines[i++]);
+      i++;
+      out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`);
+      continue;
+    }
+    let m;
+    if ((m = /^(#{1,4}) (.*)$/.exec(l))) {
+      const n = Math.min(4, m[1].length + (m[1].length === 1 ? 0 : 0));
+      out.push(`<h${n}>${inline(m[2])}</h${n}>`);
+      i++;
+      continue;
+    }
+    if (/^\|/.test(l)) {
+      const rows = [];
+      while (i < lines.length && /^\|/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r) => !/^\|[\s|:-]+\|$/.test(r));
+      out.push(`<table>${body.map((r, k) => `<tr>${cells(r).map((c) => (k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`)).join("")}</tr>`).join("")}</table>`);
+      continue;
+    }
+    if (/^(- |\d+\. )/.test(l)) {
+      const ordered = /^\d+\. /.test(l);
+      const items = [];
+      while (i < lines.length && /^(- |\d+\. |  \S)/.test(lines[i])) {
+        if (/^  \S/.test(lines[i]) && items.length) items[items.length - 1] += " " + lines[i].trim();
+        else items.push(lines[i].replace(/^(- |\d+\. )/, ""));
+        i++;
+      }
+      out.push(`<${ordered ? "ol" : "ul"}>${items.map((x) => `<li>${inline(x)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`);
+      continue;
+    }
+    if (l.startsWith("> ")) {
+      const buf = [];
+      while (i < lines.length && lines[i].startsWith("> ")) buf.push(lines[i++].slice(2));
+      out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`);
+      continue;
+    }
+    if (!l.trim()) {
+      i++;
+      continue;
+    }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4} |```|\||- |\d+\. |> )/.test(lines[i])) buf.push(lines[i++]);
+    out.push(`<p>${inline(buf.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+let quickstartMd = null;
+/** The quickstart markdown for this network (testnet or Base mainnet URLs first). */
+export function quickstartMarkdown(chainId) {
+  quickstartMd ??= readFileSync(new URL("./QUICKSTART.md", import.meta.url), "utf8");
+  return quickstartMd;
+}
+function quickstartPage(c) {
+  const html = markdownToHtml(quickstartMarkdown(c.chainId)).replace(/^<h1>[^<]*<\/h1>\n?/, "");
+  return shell({ ...c, title: "Quickstart", page: "quickstart", body: `<h1>AgentKoin Done quickstart</h1>\n<p><a href="/done/quickstart.md">This page as markdown</a></p>\n<article class="doc">\n${html}\n</article>` });
+}
+
+/** Renders a page. name: index | review | app | signoff | approval | quickstart. c: { chainId, rpId }. */
 export function donePage(name, c, card) {
   if (name === "signoff") return signoffPage(c, card);
+  if (name === "approval") return approvalPage(c, card);
+  if (name === "quickstart") return quickstartPage(c);
   const f = PAGES[name];
   return f ? f(c) : null;
 }

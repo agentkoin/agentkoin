@@ -95,9 +95,9 @@ export function doneTools(ctx) {
       offline: true,
       config: {
         title: "Ask whether an action is approved (answers at once)",
-        description: "Answers an approval prompt now. approve: the slip or a loaded rule covers it (logged with the rule id). pending: a person must say yes; returns a review link, approvalId and poll hints, so keep working. deny: block rule, bad signature, revoked or expired.",
+        description: "Answers an approval prompt now (pay, open order, publish or tool call). approve: the slip or a loaded rule covers it (logged with rule id). pending: a person must say yes; returns review link, approvalId and poll hints. deny: block rule, bad signature, revoked or expired.",
         inputSchema: {
-          presentation: obj.describe("agentkoin-done-presentation/v1 signed by the agent; its action is the request (open-order, pay-order or publish). mandateId = the slip id, or 0x00..00 with no slip"),
+          presentation: obj.describe("agentkoin-done-presentation/v1 signed by the agent; its action is the request (open-order, pay-order, publish, or tool-call {tool, host?, subject?, argsHash?, summary?}). mandateId = the slip id, or 0x00..00 with no slip"),
           slip: obj.optional().describe("signed agentkoin-done-mandate/v1, if the agent has one"),
           principal: address.optional().describe("the user's address; required without a slip"),
           reason: z.string().max(500).optional().describe("shown to the person, labeled as the agent's words"),

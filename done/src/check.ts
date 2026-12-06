@@ -13,7 +13,7 @@ import type { TypedDataVerifier } from "./eip712.ts";
 import { matchRules, type PermissionRule } from "./rules.ts";
 
 export const CHECK_VERSION = "agentkoin-done-check/v1" as const;
-export const ACTION_TYPES = ["open-order", "pay-order", "submit-for-signoff", "publish", "release"] as const;
+export const ACTION_TYPES = ["open-order", "pay-order", "submit-for-signoff", "publish", "release", "tool-call"] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 const MONEY: readonly string[] = ["open-order", "pay-order"];
 
@@ -30,6 +30,16 @@ export interface MandateAction {
   checklistHash?: string;
   /** If set, must equal mandate.agent. */
   agent?: string;
+  /** AD-078 tool-call: tool name (e.g. "Bash", "mcp__github__create_issue"). */
+  tool?: string;
+  /** AD-078 tool-call: the agent host (e.g. "claude-code", "openai-agents"). */
+  host?: string;
+  /** AD-078 tool-call: what rule argument patterns are matched against (Bash: the command; file tools: the path; fetch: the URL). */
+  subject?: string;
+  /** AD-078 tool-call: keccak256 of the RFC 8785 JSON of the full tool input. */
+  argsHash?: string;
+  /** AD-078 tool-call: a short line shown to the person. */
+  summary?: string;
 }
 
 export interface MandateState {
@@ -73,7 +83,7 @@ const UINT = /^(0|[1-9][0-9]{0,77})$/;
 const STEP = { allowed: "proceed", "needs-human": "ask-user", denied: "stop" } as const;
 
 /** Reasons a loaded allow rule may cover (limits, lists and always-ask items); anything else still needs the person. */
-const RULE_COVERABLE = /^(over-per-order|over-total|too-many-open|payee-not-allowed|skill-not-allowed|new-payee|payment-over-half-total|publish|anything-not-listed:.*)$/;
+const RULE_COVERABLE = /^(over-per-order|over-total|too-many-open|payee-not-allowed|skill-not-allowed|new-payee|payment-over-half-total|publish|tool-call|anything-not-listed:.*)$/;
 
 export async function checkMandate(mandate: Mandate, actionIn: MandateAction | undefined, state: MandateState = {}, opts: CheckOptions): Promise<CheckResult> {
   const done = (decision: CheckDecision, reasons: string[], id: Hex | null, remaining: CheckResult["remaining"], extra: { coveredBy?: "slip" | "rule" | null; ruleId?: string | null } = {}): CheckResult => ({
@@ -108,7 +118,7 @@ export async function checkMandate(mandate: Mandate, actionIn: MandateAction | u
   if (opts.now < mandate.notBefore) human.push("not-yet-valid");
   if (!action || typeof action !== "object" || !(ACTION_TYPES as readonly string[]).includes(action.type)) return done("needs-human", [...human, "unresolved:action-type"], id, remaining);
   // 3. explicit block rules (denied)
-  const ruleQuery = { agent: mandate.agent, agentHasSlip: true, action: { type: action.type, amount: action.amount, payee: action.payee, skill: action.skill }, now: opts.now, ruleSpent: opts.ruleSpent, disabled: opts.disabledRules };
+  const ruleQuery = { agent: mandate.agent, agentHasSlip: true, action: { type: action.type, amount: action.amount, payee: action.payee, skill: action.skill, tool: action.tool, host: action.host, subject: action.subject }, now: opts.now, ruleSpent: opts.ruleSpent, disabled: opts.disabledRules };
   const rm = opts.rules?.length ? matchRules(opts.rules, ruleQuery) : null;
   if (rm?.blocked) return done("denied", [`blocked-by-rule:${rm.blocked.id}`], id, remaining, { ruleId: rm.blocked.id });
   const rail = action.rail ?? "agentkoin";
@@ -147,6 +157,8 @@ export async function checkMandate(mandate: Mandate, actionIn: MandateAction | u
     if (has("payment-over-half-total") && amount * 2n > maxTot) human.push("payment-over-half-total");
   }
   if (action.type === "publish" && has("publish")) human.push("publish");
+  // AD-078: a slip never covers a tool call by itself; only a loaded tool-call rule does
+  if (action.type === "tool-call") human.push("tool-call");
   if (action.type === "release") {
     if (mandate.humanSignoff) human.push("human-signoff-required");
     else if (has("any-release")) human.push("any-release");

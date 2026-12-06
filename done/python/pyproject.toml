@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentkoin-done"
+version = "0.1.0"
+description = "Agent client for AgentKoin Done: loaded permissions answer agent requests at once; a person signs off on the rest. Claude Code hook included."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "STOS Technologies LLC" }]
+requires-python = ">=3.10"
+dependencies = ["eth-account>=0.13,<1"]
+keywords = ["ai-agents", "permissions", "human-in-the-loop", "claude-code", "hooks", "mcp"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: OS Independent"]
+
+[project.urls]
+Homepage = "https://agentcoinhq.com/done"
+Documentation = "https://agentcoinhq.com/done/quickstart"
+Source = "https://github.com/agentkoin/agentkoin"
+
+[project.scripts]
+agentkoin-done-py = "agentkoin_done.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -70,6 +70,19 @@ export const DONE_TYPES = {
     { name: "issuedAt", type: "uint64" },
     { name: "nonce", type: "bytes32" },
   ],
+  // AD-078: a person's signed answer to one pending approval (tool calls); actionHash = keccak256(RFC 8785 action)
+  DoneApprovalDecision: [
+    { name: "principal", type: "address" },
+    { name: "approvalId", type: "string" },
+    { name: "agent", type: "address" },
+    { name: "actionHash", type: "bytes32" },
+    { name: "summary", type: "string" },
+    { name: "decision", type: "string" },
+    { name: "note", type: "string" },
+    { name: "requestedAt", type: "uint64" },
+    { name: "decidedAt", type: "uint64" },
+    { name: "nonce", type: "bytes32" },
+  ],
 } as const;
 
 export type DonePrimaryType = keyof typeof DONE_TYPES;

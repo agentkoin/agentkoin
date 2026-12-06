@@ -135,6 +135,8 @@ export class DoneStore {
       challenges: this.db.prepare("DELETE FROM done_challenges WHERE created_at <= ?").run(now - DONE_RETENTION.challengeSeconds).changes,
       keptSlips: this.db.prepare("DELETE FROM done_slips WHERE expires_at <= ?").run(now - DONE_RETENTION.keptSlipDaysAfterExpiry * 86400).changes,
       callbacks: this.db.prepare("DELETE FROM done_callbacks WHERE created_at <= ?").run(now - 8 * 86400).changes,
+      // AD-078: approvals (tool-call subjects included) are kept 8 days, like callback URLs
+      approvals: this.db.prepare("DELETE FROM done_approvals WHERE created_at <= ?").run(now - 8 * 86400).changes,
     };
   }
 

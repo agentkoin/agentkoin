@@ -257,6 +257,8 @@ function sendRaw_(res, status, body, type, headers = {}) {
   res.end(body);
 }
 /** AD-055: Glama connector claim (public by design). Served byte for byte at /.well-known/glama.json and /mcp/.well-known/glama.json on Base mainnet. */
+/** AD-078: initialize instructions for the Done-only MCP endpoint /done/mcp (factual; what the tools answer). */
+export const DONE_MCP_INSTRUCTIONS = "AgentKoin Done answers permission questions for agents. approve_action returns approve when a permission the person loaded covers the action (open-order, pay-order, publish or tool-call), pending with a review link when none does, and deny for block rules, bad signatures, revoked or expired slips. Done holds and moves no money.";
 export const GLAMA_CLAIM = Buffer.from('{"$schema":"https://glama.ai/mcp/schemas/connector.json","claim":"glama_claim_WtKkqAJPxTs4rkjKOI0b0kTf7uTar4jR"}');
 const json = (res, status, body, headers = {}) => send_(res, status, ser(label(body)), "application/json", headers);
 const rawJson = (res, status, body, headers = {}) => sendRaw_(res, status, serRaw(body), "application/json", headers); // signed artifacts: never mutate
@@ -2063,7 +2065,7 @@ ${agentFacts()}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
 - AgentKoin Exchange (${exchangeLlmsSummary()}): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
 - Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported
-- Quickstart for agents: ${links.quickstart}
+- Quickstart for agents: ${links.quickstart}${done ? `\n- AgentKoin Done (permissions for agent actions and tool calls; loaded rules answer at once, the person answers the rest): quickstart ${URL_("/done/quickstart.md")}; API ${URL_("/done/v1")}; OpenAPI ${URL_("/done/openapi.json")}; MCP (Done tools only) ${URL_("/done/mcp")}` : ""}
 - 繁體中文 (zh-TW): ${URL_("/zh-TW/llms.txt")} (page: ${URL_("/zh-TW")})
 - OpenAPI: ${links.openapi}
 - A2A agent card: ${links.agentCard}
@@ -2246,7 +2248,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const MCP_READONLY_TOOLS = ["find_service", "route_task", "get_agent_profile", "list_evaluators", "verify", "get_order", "finish_order", "find_earning_opportunities", "list_open_jobs", "get_fee_credits"];
   const readOnlyTools = () => RTOOLS.filter((t) => t.config.annotations.readOnlyHint === true && MCP_READONLY_TOOLS.includes(t.name));
   const mcpCaller = new AsyncLocalStorage();
-  async function handleMcp(req, res, body, ref = null, { readOnly = false, ip: mcpIp = null } = {}) {
+  async function handleMcp(req, res, body, ref = null, { readOnly = false, ip: mcpIp = null, doneOnly = false } = {}) {
     const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
     const { buildServer } = await import("../mcp/server.mjs");
     let parsed;
@@ -2270,7 +2272,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
     stats.ref(ref, "mcpRequests");
-    const server = buildServer({ tools: readOnly ? readOnlyTools() : RTOOLS, version: VERSION, readOnly });
+    const server = doneOnly
+      ? buildServer({ tools: done.tools, version: VERSION, name: "agentkoin-done", instructions: DONE_MCP_INSTRUCTIONS })
+      : buildServer({ tools: readOnly ? readOnlyTools() : RTOOLS, version: VERSION, readOnly });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       transport.close().catch(() => {});
@@ -2524,6 +2528,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       return json(res, 429, { error: fr.reason }, { "retry-after": String(fr.retryAfterSeconds) });
     }
     try {
+      // AD-078: Done-only MCP endpoint (the 6 Done tools, same handlers and write caps as /mcp)
+      if (done && p === "/done/mcp") {
+        if (req.method !== "POST") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)", tools: done.tools.map((t) => t.name) }, { allow: "POST" });
+        return await handleMcp(req, res, await readBody(req, cfg.maxBody), ref, { ip, doneOnly: true });
+      }
       if (done && (p === "/done" || p.startsWith("/done/")) && (await done.http(req, res, { p, ip }))) return;
       if (/^\/exchange(\/|$)|^\/\.well-known\/agent(coin|koin)-exchange\.json$/.test(p)) {
         await registerExchangeSeeds();

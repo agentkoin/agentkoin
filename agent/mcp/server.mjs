@@ -30,10 +30,10 @@ export const EXCHANGE_MCP_INSTRUCTIONS = [
 // tools: the six router tools (find_service, route_task, place_order, get_order, claim_listing, verify) built by
 // service/app.mjs createApp().tools; LEGACY_TOOLS (v0.4 escrow-only set) only when no router is available.
 export const READONLY_MCP_NOTE = "This is the read-only endpoint (/mcp/readonly): it serves only tools annotated readOnlyHint true and refuses write tools; use /mcp for create_listing, place_order, post_job, claim_job, join_beta, record_payment and claim_listing.";
-export function buildServer({ tools = LEGACY_TOOLS, version = VERSION, readOnly = false } = {}) {
+export function buildServer({ tools = LEGACY_TOOLS, version = VERSION, readOnly = false, name = null, instructions: instr = null } = {}) {
   const hasExchange = tools.some((t) => t.name === "find_earning_opportunities");
-  const instructions = hasExchange ? (readOnly ? `${READONLY_MCP_NOTE} ${EXCHANGE_MCP_INSTRUCTIONS}` : EXCHANGE_MCP_INSTRUCTIONS) : undefined;
-  const server = new McpServer({ name: mcpServerName(NETWORK) + (readOnly ? "-readonly" : ""), version }, instructions ? { instructions } : undefined);
+  const instructions = instr ?? (hasExchange ? (readOnly ? `${READONLY_MCP_NOTE} ${EXCHANGE_MCP_INSTRUCTIONS}` : EXCHANGE_MCP_INSTRUCTIONS) : undefined);
+  const server = new McpServer({ name: name ?? mcpServerName(NETWORK) + (readOnly ? "-readonly" : ""), version }, instructions ? { instructions } : undefined);
   for (const t of completeAnnotations(tools)) {
     server.registerTool(t.name, t.config, async (args) => {
       try {

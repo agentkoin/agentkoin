@@ -19,6 +19,22 @@ The authoritative spec is `specs/SPEC-v0.md`. Design choices and OPEN QUESTIONs 
 The machine-readable contract interface is `docs/interface.json`. Trust assumptions, known risks and test coverage are in
 `docs/SECURITY-NOTES.md`; gas figures in `docs/GAS.md`.
 
+## AgentKoin Done: permissions for agents
+
+A person loads permission rules once (signed with a passkey or wallet). For each agent request, Done answers:
+
+- `approve` when a loaded rule covers it,
+- `pending` when no rule covers it: the person gets a link and signs yes or no, and the agent polls or receives a signed callback,
+- `deny` when a block rule matches or the permission was revoked or expired.
+
+Requests can be tool calls (`Bash(git status*)`, `mcp__github__get_*`), USDC orders or publishing. Done holds and moves no money.
+
+- Quickstart (Claude Code hook, OpenAI Agents SDK, x402, Python): https://agentcoinhq.com/done/quickstart ([source](agent/done/QUICKSTART.md))
+- MCP, Done tools only: `https://agentcoinhq.com/done/mcp`
+- HTTP: `POST /done/v1/approve`, index at `/done/v1`, OpenAPI at `/done/openapi.json`
+- Client package source: [done/](done/) (npm `@agentkoin/done`, PyPI `agentkoin-done`; not published yet)
+- Testnet: https://testnet.agentcoinhq.com/done (Base Sepolia)
+
 ## Architecture
 
 ```

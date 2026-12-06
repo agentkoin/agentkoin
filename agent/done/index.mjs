@@ -5,7 +5,8 @@ import { DoneService } from "./service.mjs";
 import { makeDoneHttp, DONE_PATH, DONE_WRITES_PER_IP_PER_HOUR } from "./http.mjs";
 import { doneTools, DONE_TOOL_NAMES } from "./tools.mjs";
 import { makeTypedDataVerifier, makeMessageVerifier } from "./verify.mjs";
-import { donePage, doneAsset } from "./pages.mjs";
+import { donePage, doneAsset, quickstartMarkdown } from "./pages.mjs";
+import { doneOpenapi } from "./openapi.mjs";
 import { makeCallbackSender } from "./callback.mjs";
 import { loadIssuer } from "./issuer.mjs";
 
@@ -61,7 +62,7 @@ export function createDone(o) {
     });
     return svc;
   };
-  const http = makeDoneHttp({ service, json: o.json, rawJson: o.rawJson, raw: o.raw, readBody: o.readBody, isOperator: o.isOperator ?? (() => false), admitWrite, page: donePage, asset: doneAsset, chainId: o.chainId, rpId: o.webauthn?.rpId });
+  const http = makeDoneHttp({ service, json: o.json, rawJson: o.rawJson, raw: o.raw, readBody: o.readBody, isOperator: o.isOperator ?? (() => false), admitWrite, page: donePage, asset: doneAsset, chainId: o.chainId, rpId: o.webauthn?.rpId, quickstart: quickstartMarkdown, openapi: () => doneOpenapi({ publicUrl: o.publicUrl, chainId: o.chainId, issuer: issuer()?.address ?? null }) });
   const tools = doneTools({ service, admitWrite, callerIp: o.callerIp });
   return { http, tools, service, hits, admitWrite };
 }

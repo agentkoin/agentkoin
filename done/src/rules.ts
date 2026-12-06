@@ -9,7 +9,9 @@ import { SUPPORTED_CHAIN_IDS } from "./eip712.ts";
 import { DEFAULT_LIMITS } from "./mandate.ts";
 
 export const PERMISSIONS_VERSION = "agentkoin-done-permissions/v1" as const;
-export const RULE_ACTIONS = ["open-order", "pay-order", "publish"] as const;
+export const RULE_ACTIONS = ["open-order", "pay-order", "publish", "tool-call"] as const;
+/** AD-078: tool-call rules. tools: "Name" or "Name(argGlob)" (Claude Code permission syntax); * and ? are globs; a trailing ":*" inside the parentheses means "this prefix, then a space and anything, or nothing". */
+export const TOOL_RULE_LIMITS = Object.freeze({ maxPatterns: 50, maxPatternChars: 300, maxHosts: 10 });
 export const RULE_LIMITS = Object.freeze({ maxRules: 100, maxListItems: 50, maxLabelChars: 120, maxPerOrderCap: DEFAULT_LIMITS.maxPerOrderCap, maxTotalCap: DEFAULT_LIMITS.maxTotalCap, maxValiditySeconds: 90 * 86400 });
 
 export interface PermissionRule {
@@ -32,6 +34,10 @@ export interface PermissionRule {
   categories?: string[];
   notBefore?: number;
   expiresAt?: number;
+  /** AD-078 tool-call rules only: tool patterns, e.g. ["Bash(git status*)", "mcp__github__*"]. Required for tool-call rules. */
+  tools?: string[];
+  /** AD-078 tool-call rules only: agent hosts the rule applies to (e.g. "claude-code", "openai-agents"). Empty or missing = any. */
+  hosts?: string[];
   /** Optional daily window in UTC hours [from, to), e.g. [9, 17]. */
   hoursUtc?: [number, number];
   label?: string;
@@ -63,7 +69,7 @@ export function validateRule(r: any, i = 0): string[] {
   const e: string[] = [];
   const at = (m: string) => e.push(`rules[${i}]:${m}`);
   if (!r || typeof r !== "object" || Array.isArray(r)) return [`rules[${i}]:not-an-object`];
-  const known = new Set(["id", "effect", "agent", "actions", "maxPerOrder", "maxTotal", "minAmount", "sellers", "categories", "notBefore", "expiresAt", "hoursUtc", "label"]);
+  const known = new Set(["id", "effect", "agent", "actions", "maxPerOrder", "maxTotal", "minAmount", "sellers", "categories", "notBefore", "expiresAt", "hoursUtc", "label", "tools", "hosts"]);
   for (const k of Object.keys(r)) if (!known.has(k)) at(`unknown-field:${k}`);
   if (typeof r.id !== "string" || !RULE_ID.test(r.id)) at("id");
   if (r.effect !== "allow" && r.effect !== "block") at("effect");
@@ -71,7 +77,21 @@ export function validateRule(r: any, i = 0): string[] {
   if (r.actions !== undefined && (!Array.isArray(r.actions) || r.actions.length === 0 || r.actions.some((a: any) => !(RULE_ACTIONS as readonly string[]).includes(a)))) at("actions");
   for (const k of ["maxPerOrder", "maxTotal", "minAmount"]) if (r[k] !== undefined && !(typeof r[k] === "string" && UINT.test(r[k]))) at(k);
   const acts: string[] = r.actions ?? ["open-order", "pay-order"];
-  const money = acts.some((a) => a !== "publish");
+  const toolRule = Array.isArray(r.actions) && r.actions.includes("tool-call");
+  if (toolRule) {
+    // tool-call rules stand alone: no money fields, at least one tool pattern
+    if (r.actions.length !== 1) at("actions:tool-call-alone");
+    for (const k of ["maxPerOrder", "maxTotal", "minAmount", "sellers", "categories"]) if (r[k] !== undefined) at(`${k}:not-for-tool-call`);
+    if (!Array.isArray(r.tools) || r.tools.length === 0 || r.tools.length > TOOL_RULE_LIMITS.maxPatterns) at("tools");
+    else r.tools.forEach((t: any, j: number) => {
+      if (typeof t !== "string" || t.length < 1 || t.length > TOOL_RULE_LIMITS.maxPatternChars || !parseToolPattern(t)) at(`tools[${j}]`);
+    });
+    if (r.hosts !== undefined && (!Array.isArray(r.hosts) || r.hosts.length > TOOL_RULE_LIMITS.maxHosts || r.hosts.some((h: any) => typeof h !== "string" || !TOOL_HOST.test(h)))) at("hosts");
+  } else {
+    if (r.tools !== undefined) at("tools:tool-call-only");
+    if (r.hosts !== undefined) at("hosts:tool-call-only");
+  }
+  const money = acts.some((a) => a !== "publish" && a !== "tool-call");
   if (r.effect === "allow") {
     if (r.minAmount !== undefined) at("minAmount:block-only");
     if (money && r.maxPerOrder === undefined) at("maxPerOrder:required");
@@ -136,11 +156,48 @@ export async function verifyPermissionSet(s: PermissionSet, opts: { verifier?: T
   return { valid: reasons.length === 0, setId: permissionSetId(b), reasons };
 }
 
+/** Tool names: letters, digits and _ . : / - (MCP tools look like mcp__server__tool). */
+export const TOOL_NAME = /^[A-Za-z0-9_.:\/-]{1,200}$/;
+export const TOOL_HOST = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+/** Shell control characters: an allow pattern with arguments never covers a subject that contains one (it could chain a second command). */
+export const SUBJECT_CONTROL = /[;&|`<>\n\r]|\$\(/;
+
+function globRe(glob: string): RegExp {
+  let src = "";
+  let g = glob;
+  let prefix = false;
+  if (g.endsWith(":*")) {
+    prefix = true;
+    g = g.slice(0, -2);
+  }
+  for (const ch of g) src += ch === "*" ? "[\\s\\S]*" : ch === "?" ? "[\\s\\S]" : ch.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  return new RegExp(prefix ? `^${src}(?: [\\s\\S]*)?$` : `^${src}$`);
+}
+export interface ToolPattern { name: RegExp; arg: RegExp | null; raw: string }
+/** "Bash", "mcp__github__*", "Bash(git status*)", "Bash(npm run test:*)". null when malformed. */
+export function parseToolPattern(p: string): ToolPattern | null {
+  const m = /^([A-Za-z0-9_.:\/*?-]{1,200})(?:\(([\s\S]{1,280})\))?$/.exec(p);
+  if (!m) return null;
+  return { name: globRe(m[1]), arg: m[2] === undefined ? null : globRe(m[2]), raw: p };
+}
+/** Segments of a shell-like subject, split on ; && || | newlines $( ` ( and ) (used so block rules also catch a chained command). */
+export function subjectSegments(subject: string): string[] {
+  return [subject, ...subject.split(/;|&&|\|\||\||\n|\r|\$\(|`|\(|\)/).map((x) => x.trim()).filter(Boolean)];
+}
+/** Does one tool pattern cover this call? allow=true applies the stricter rule for argument patterns. */
+export function toolPatternMatches(p: ToolPattern, tool: string, subject: string | undefined, allow: boolean): boolean {
+  if (!p.name.test(tool)) return false;
+  if (!p.arg) return true;
+  if (typeof subject !== "string") return false;
+  if (allow) return !SUBJECT_CONTROL.test(subject) && p.arg.test(subject);
+  return subjectSegments(subject).some((x) => p.arg!.test(x));
+}
+
 export interface RuleRequest {
   agent: string;
   /** true when a verified slip from this principal names this agent; "*" rules apply only then. */
   agentHasSlip: boolean;
-  action: { type: string; amount?: string; payee?: string; skill?: string };
+  action: { type: string; amount?: string; payee?: string; skill?: string; tool?: string; host?: string; subject?: string };
   now: number;
   /** USDC base units already auto-approved under each rule id. */
   ruleSpent?: Record<string, string>;
@@ -161,11 +218,14 @@ function inWindow(r: PermissionRule, now: number): boolean {
 }
 const sameAddr = (a: string, b?: string) => !!b && isAddress(a) && isAddress(b) && getAddress(a) === getAddress(b);
 
-/** Block rules first (any match = blocked), then the first allow rule that fully covers the request. */
+/** Block rules first (any match = blocked), then the first allow rule that fully covers the request. AD-078: a block rule
+ * with agent "*" applies to every agent, with or without a slip (blocking only narrows); an allow rule with "*" still
+ * needs a slip from this principal. */
 export function matchRules(rules: PermissionRule[], q: RuleRequest): RuleMatch {
   const off = new Set(q.disabled ?? []);
-  const live = rules.filter((r) => !off.has(r.id) && inWindow(r, q.now) && (r.agent === "*" ? q.agentHasSlip : sameAddr(r.agent, q.agent)) && (r.actions ?? ["open-order", "pay-order"]).includes(q.action.type));
+  const live = rules.filter((r) => !off.has(r.id) && inWindow(r, q.now) && (r.agent === "*" ? q.agentHasSlip || r.effect === "block" : sameAddr(r.agent, q.agent)) && (r.actions ?? ["open-order", "pay-order"]).includes(q.action.type));
   const amount = q.action.amount !== undefined && UINT.test(q.action.amount) ? BigInt(q.action.amount) : null;
+  if (q.action.type === "tool-call") return matchToolRules(live, q);
   for (const r of live.filter((x) => x.effect === "block")) {
     if (r.sellers?.length && !r.sellers.some((s) => sameAddr(s, q.action.payee))) continue;
     if (r.categories?.length && !(q.action.skill && r.categories.includes(q.action.skill))) continue;
@@ -197,6 +257,33 @@ export function matchRules(rules: PermissionRule[], q: RuleRequest): RuleMatch {
       continue;
     }
     return { blocked: null, allowed: r, notCovered: [] };
+  }
+  return { blocked: null, allowed: null, notCovered };
+}
+
+function hostOk(r: PermissionRule, host?: string): boolean {
+  return !r.hosts?.length || (!!host && r.hosts.includes(host));
+}
+/** AD-078: tool-call matching. Block rules first (any pattern on the full subject or any chained segment), then the first allow rule with a pattern that covers the call. */
+function matchToolRules(live: PermissionRule[], q: RuleRequest): RuleMatch {
+  const tool = String(q.action.tool ?? "");
+  if (!TOOL_NAME.test(tool)) return { blocked: null, allowed: null, notCovered: ["tool-call:tool-name"] };
+  const subject = typeof q.action.subject === "string" ? q.action.subject : undefined;
+  const pats = (r: PermissionRule) => (r.tools ?? []).map(parseToolPattern).filter((x): x is ToolPattern => !!x);
+  for (const r of live.filter((x) => x.effect === "block")) {
+    if (!hostOk(r, q.action.host)) continue;
+    if (pats(r).some((p) => toolPatternMatches(p, tool, subject, false))) return { blocked: r, allowed: null, notCovered: [] };
+  }
+  const notCovered: string[] = [];
+  for (const r of live.filter((x) => x.effect === "allow")) {
+    if (!hostOk(r, q.action.host)) {
+      notCovered.push(`${r.id}:host-not-listed`);
+      continue;
+    }
+    const ps = pats(r);
+    if (ps.some((p) => toolPatternMatches(p, tool, subject, true))) return { blocked: null, allowed: r, notCovered: [] };
+    if (subject !== undefined && SUBJECT_CONTROL.test(subject) && ps.some((p) => p.arg && p.name.test(tool) && p.arg.test(subject))) notCovered.push(`${r.id}:subject-has-shell-operators`);
+    else notCovered.push(`${r.id}:tool-not-listed`);
   }
   return { blocked: null, allowed: null, notCovered };
 }

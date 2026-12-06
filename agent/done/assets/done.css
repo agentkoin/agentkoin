@@ -49,3 +49,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .foot { max-width: 44rem; margin: 2rem auto; padding: 1rem; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* AD-078: approval card and quickstart */
+pre.subject { white-space: pre-wrap; word-break: break-all; margin: 0; }
+article.doc pre { overflow-x: auto; padding: 0.75rem; background: #f4f4f5; border-radius: 6px; }
+article.doc table { border-collapse: collapse; margin: 1rem 0; }
+article.doc th, article.doc td { border: 1px solid #d4d4d8; padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }

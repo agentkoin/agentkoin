@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agentkoin-done": {
+      "type": "http",
+      "url": "https://agentcoinhq.com/done/mcp"
+    },
+    "agentkoin": {
+      "type": "http",
+      "url": "https://agentcoinhq.com/mcp"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+[
+ {
+  "obj": {
+   "b": 1,
+   "a": [
+    true,
+    null,
+    "x"
+   ],
+   "é": "ü\u0001\n\"\\",
+   "€": 0,
+   "A": {
+    "z": -5,
+    "y": " "
+   }
+  },
+  "jcs": "{\"A\":{\"y\":\" \",\"z\":-5},\"a\":[true,null,\"x\"],\"b\":1,\"é\":\"ü\\u0001\\n\\\"\\\\\",\"€\":0}",
+  "keccak": "0xc96a10a343951dabaa0d3c5d84bd1885bd4e3abe33cb21600d1973a906d19a63"
+ },
+ {
+  "obj": {
+   "type": "tool-call",
+   "tool": "Bash",
+   "subject": "echo 'hi' && ls",
+   "argsHash": "0xabababababababababababababababababababababababababababababababab"
+  },
+  "jcs": "{\"argsHash\":\"0xabababababababababababababababababababababababababababababababab\",\"subject\":\"echo 'hi' && ls\",\"tool\":\"Bash\",\"type\":\"tool-call\"}",
+  "keccak": "0xcee796b5da23edf8fc4b32b7bd72f76157b1eed2c1f6d8b78595e25ee402dd8f"
+ },
+ {
+  "obj": {
+   "command": "git status",
+   "description": "Show status 🙂"
+  },
+  "jcs": "{\"command\":\"git status\",\"description\":\"Show status 🙂\"}",
+  "keccak": "0xd36a84e5d8ad60c7bec9991ffbbfbca11b79f6b78f8af6c26037eb5320e6272f"
+ },
+ {
+  "obj": {},
+  "jcs": "{}",
+  "keccak": "0xb48d38f93eaa084033fc5970bf96e559c33c4cdc07d889ab00b4d63f9590739d"
+ }
+]

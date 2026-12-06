@@ -3,16 +3,32 @@
   "version": "0.0.1-local",
   "private": true,
   "type": "module",
-  "description": "AgentKoin Done: done-checklist/v1 schema, a keyless local deterministic checker, EIP-191 signed proofs with offline verify, and EIP-712 permission objects (mandate, sign-off, revocation) with check_mandate and agent-drafted setup. Local only; nothing is uploaded. Not published.",
+  "description": "AgentKoin Done: permission objects (slips, sign-offs, revocations, permission sets, approval decisions), check_mandate, the agent SDK (DoneClient, hooks for Claude Code, the OpenAI Agents SDK and x402) and the agentkoin-done CLI. The publishable package is built by scripts/build-package.mjs; this repo copy stays private.",
   "license": "MIT",
   "main": "src/index.ts",
-  "bin": { "agentkoin-done": "bin/done.ts" },
-  "engines": { "node": ">=22.18" },
+  "bin": {
+    "agentkoin-done": "bin/agentkoin-done.ts",
+    "done-mandate": "bin/done.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "build:package": "node scripts/build-package.mjs ../../ad078/pkg-npm"
   },
-  "dependencies": { "ajv": "^8.20.0", "canonicalize": "^4.0.0", "ox": "0.14.57", "viem": "^2.57.11" },
-  "devDependencies": { "typescript": "^5.9.3", "@types/node": "^22.0.0" },
-  "author": "STOS Technologies LLC"
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "canonicalize": "^4.0.0",
+    "ox": "0.14.57",
+    "viem": "^2.57.11"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "@types/node": "^22.0.0"
+  },
+  "author": "STOS Technologies LLC",
+  "publishVersion": "0.1.0",
+  "mcpName": "com.agentcoinhq/done"
 }
