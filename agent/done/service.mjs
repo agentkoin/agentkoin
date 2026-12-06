@@ -5,6 +5,34 @@ import { createHash, randomBytes } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import { getAddress, isAddress } from "viem";
 import { DoneStore } from "./store.mjs";
+import { approvalEmail, pushEndpointOk, tokenHash } from "./notify.mjs";
+
+/** AD-079: alert defaults. An unanswered request counts as No (on_timeout "deny"); "wait" keeps it open up to 24 h. */
+export const NOTIFY_DEFAULTS = Object.freeze({ push: true, email: true, remind: true, onTimeout: "deny", quietFrom: null, quietTo: null, tz: "UTC" });
+export const NOTIFY_LIMITS = Object.freeze({ perPrincipalPerHour: 30, reminderSeconds: 300, waitSeconds: 24 * 3600, emailTokenSeconds: 24 * 3600 });
+const EMAIL_RE = /^[^\s@<>",;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
+const V2_RULE_FIELDS = ["mode", "period", "tz", "days", "hours"];
+const usesV2 = (rules) => Array.isArray(rules) && rules.some((r) => r && typeof r === "object" && (r.effect === "ask" || V2_RULE_FIELDS.some((k) => r[k] !== undefined)));
+const usdText = (b) => (b === null || b === undefined ? "" : `$${(Number(BigInt(b)) / 1e6).toFixed(2)}`);
+/** AD-079: a plain sentence for an approval ("pay $4.00 to 0x…", "run Bash: git push"). Agent text is passed through as text only. */
+export function actionSentence(a) {
+  if (!a || typeof a !== "object") return "do something";
+  if (a.type === "tool-call") return `run ${a.tool}${typeof a.subject === "string" && a.subject ? `: ${a.subject.slice(0, 120)}` : ""}`;
+  if (a.type === "publish") return "publish";
+  const amt = a.amount !== undefined && UINT_RE.test(String(a.amount)) ? usdText(String(a.amount)) : "";
+  return `${a.type === "pay-order" ? "pay" : "open an order"}${amt ? ` ${amt}` : ""}${a.payee ? ` to ${String(a.payee).slice(0, 6)}…${String(a.payee).slice(-4)}` : ""}`;
+}
+const UINT_RE = /^(0|[1-9][0-9]{0,30})$/;
+/** AD-079: the rule "Always allow" suggests for a tool call: the tool plus the first word(s) of the command. */
+export function suggestRule(action, agent, now) {
+  if (action?.type !== "tool-call" || !/^[A-Za-z0-9_.:\/-]{1,200}$/.test(String(action.tool ?? ""))) return null;
+  const words = typeof action.subject === "string" ? action.subject.trim().split(/\s+/).filter(Boolean) : [];
+  const safe = (w) => /^[A-Za-z0-9_.\/=@+-]{1,60}$/.test(w);
+  let pat = action.tool;
+  if (words.length && safe(words[0])) pat = `${action.tool}(${words.length > 1 && safe(words[1]) && !words[1].startsWith("-") ? `${words[0]} ${words[1]}` : words[0]}:*)`;
+  const id = `always-${createHash("sha256").update(pat).digest("hex").slice(0, 8)}`;
+  return { id, effect: "allow", agent: getAddress(agent), actions: ["tool-call"], tools: [pat], expiresAt: now + 30 * 86400, label: `Always allow ${pat}`.slice(0, 120) };
+}
 
 /** AD-078: one plain line for a tool-call approval (shown to the person, signed in the decision). */
 export function approvalSummary(action) {
@@ -63,6 +91,11 @@ export class DoneService {
     this.sessions = new Map();
     this.callback = o.callback ?? null;
     this.pendingCallbacks = [];
+    /** AD-079: { push(sub, payload, now), email({to,subject,html,text}), pushPublicKey(), pushConfigured(), emailConfigured() } (notify.mjs) */
+    this.notifier = o.notifier ?? null;
+    /** AD-079: () => active Exchange listings [{ address, title, skills, minPrice }] */
+    this.sellerSource = o.sellers ?? null;
+    this.pendingAlerts = [];
     this._list = null;
   }
   url(p) {
@@ -327,7 +360,18 @@ export class DoneService {
     const revocationId = core.revocationId(r);
     const added = this.store.addRevocation({ id: revocationId, principal: getAddress(r.principal), scope: r.scope, mandateId: r.mandateId, revokedAt: r.revokedAt, chainId: r.chainId, revocation: r }, now);
     if (added) this._list = null;
-    return { accepted: true, revocationId, alreadyKnown: !added, list: this.url("/done/v1/revocations.json"), nextStep: "stop" };
+    // AD-079: "stop everything" also answers No to every request still waiting for this person
+    let deniedPending = 0;
+    if (added && r.scope === "all" && r.chainId === this.chainId) {
+      for (const row of this.store.approvalsFor(getAddress(r.principal), 200).filter((x) => x.state === "pending")) {
+        if (this.store.setApprovalState(row.id, "pending", "denied", { stopped: true, revocationId }, now)) {
+          deniedPending++;
+          const view = this._approvalView(this.store.getApproval(row.id));
+          this._notify(row.id, "approval.decided", { state: view.state, decision: view.decision, approval: view });
+        }
+      }
+    }
+    return { accepted: true, revocationId, alreadyKnown: !added, deniedPending, list: this.url("/done/v1/revocations.json"), nextStep: "stop" };
   }
 
   /** Signed agentkoin-done-revocation-list/v1 (EIP-191 by the issuer key), rebuilt at most every 60 s or after a new revocation. */
@@ -429,7 +473,10 @@ export class DoneService {
       return { kind: "revocation", body, id: core.revocationId(body), typedData: typed("DoneRevocation", core.revocationMessage(body)), nextStep: "sign" };
     }
     if (a.kind === "permissions") {
-      const body = { v: core.PERMISSIONS_VERSION, chainId: this.chainId, principal: getAddress(principal), rules: Array.isArray(a.rules) ? a.rules : [], issuedAt: now, nonce: "0x" + randomBytes(32).toString("hex") };
+      const rules = Array.isArray(a.rules) ? a.rules : [];
+      // AD-079: a set signed in the same second as the loaded one must still be newer
+      const issuedAt = Math.max(now, (this.store.getPermissions(getAddress(principal))?.issuedAt ?? 0) + 1);
+      const body = { v: usesV2(rules) ? core.PERMISSIONS_VERSION_V2 : core.PERMISSIONS_VERSION, chainId: this.chainId, principal: getAddress(principal), rules, issuedAt, nonce: "0x" + randomBytes(32).toString("hex") };
       const val = core.validatePermissionSetBody(body);
       if (!val.valid) throw new DoneError(422, "PERMISSIONS_INVALID", "rules are not valid", { errors: val.errors.slice(0, 20) });
       return { kind: "permissions", body, id: core.permissionSetId(body), typedData: typed("DonePermissionSet", core.permissionSetMessage(body)), nextStep: "sign" };
@@ -444,9 +491,26 @@ export class DoneService {
       const note = a.note === undefined ? "" : String(a.note);
       if (note.length > 500) throw new DoneError(400, "BAD_INPUT", "note: at most 500 chars");
       const body = { v: core.APPROVAL_DECISION_VERSION, chainId: this.chainId, principal: row.principal, approvalId: row.id, agent: row.agent, actionHash: core.actionHash(action), summary: approvalSummary(action), decision: a.decision, note, requestedAt: row.created_at, decidedAt: now, nonce: "0x" + randomBytes(32).toString("hex") };
+      // AD-079: "approve and always allow": one signature covers the decision and the new permission set (current live rules + alsoRule)
+      let permissionSet = null;
+      if (a.alsoRule !== undefined && a.alsoRule !== null) {
+        if (a.decision !== "approve") throw new DoneError(400, "BAD_INPUT", "alsoRule goes with decision approve");
+        if (!isObj(a.alsoRule)) throw new DoneError(400, "BAD_INPUT", "alsoRule must be a permission rule");
+        const live = this._rules(row.principal);
+        const keep = live ? live.rules.filter((r) => !(live.disabledRules ?? []).includes(r.id)) : [];
+        const extra = { ...a.alsoRule };
+        if (keep.some((r) => r.id === extra.id)) extra.id = `${String(extra.id).slice(0, 33)}-${randomBytes(3).toString("hex")}`;
+        const rules = [...keep, extra];
+        permissionSet = { v: core.PERMISSIONS_VERSION_V2, chainId: this.chainId, principal: row.principal, rules, issuedAt: Math.max(now, (this.store.getPermissions(row.principal)?.issuedAt ?? 0) + 1), nonce: "0x" + randomBytes(32).toString("hex") };
+        const pv = core.validatePermissionSetBody(permissionSet);
+        if (!pv.valid) throw new DoneError(422, "PERMISSIONS_INVALID", "the new rule is not valid", { errors: pv.errors.slice(0, 20) });
+        Object.assign(body, { v: core.APPROVAL_DECISION_VERSION_V2, permissionSetId: core.permissionSetId(permissionSet) });
+      }
       const val = core.validateApprovalDecisionBody(body);
       if (!val.valid) throw new DoneError(422, "DECISION_INVALID", "decision body invalid", { errors: val.errors });
-      return { kind: "approval", body, id: core.approvalDecisionId(body), typedData: typed("DoneApprovalDecision", core.approvalDecisionMessage(body)), nextStep: "sign" };
+      const out = { kind: "approval", body, id: core.approvalDecisionId(body), typedData: typed(core.approvalDecisionType(body), core.approvalDecisionMessage(body)), nextStep: "sign" };
+      if (permissionSet) out.permissionSet = permissionSet;
+      return out;
     }
     throw new DoneError(400, "BAD_INPUT", "kind: mandate, signoff, revocation, permissions or approval");
   }
@@ -529,6 +593,7 @@ export class DoneService {
   // ---- M2b: dashboard data ----
   async me(token) {
     const core = await loadCore();
+    this._core = core;
     const s = this.session(token);
     const now = this.now();
     const revocations = this.store.revocationEntries(s.principal);
@@ -543,8 +608,10 @@ export class DoneService {
     const approvals = this.store.approvalsFor(s.principal).map((r) => this._approvalView(r));
     const perms = this.store.getPermissions(s.principal);
     const live = this._rules(s.principal);
-    const permissions = perms ? { setId: perms.setId, issuedAt: perms.issuedAt, rules: perms.set.rules, disabled: perms.disabled, spent: perms.ruleSpent, active: !!live } : null;
-    return { principal: s.principal, kind: s.kind, chainId: this.chainId, permissions, approvalsWaiting: approvals.filter((x) => x.state === "pending"), autoApprovals: approvals.filter((x) => x.auto && x.state !== "pending").slice(0, 50), needsYou: cards.filter((c) => c.state === "pending"), recent: cards.filter((c) => c.state !== "pending").slice(0, 20), slips, stoppedEverythingAt: revocations.filter((r) => r.scope === "all").reduce((x, r) => Math.max(x, r.revokedAt), 0) || null, sessionExpiresAt: s.exp };
+    const permissions = perms ? { setId: perms.setId, issuedAt: perms.issuedAt, rules: perms.set.rules, disabled: perms.disabled, spent: this._spentNow(perms.set.rules, perms.ruleSpent, now), active: !!live } : null;
+    const fullAuth = live ? live.rules.filter((r) => r.mode === "full" && !(live.disabledRules ?? []).includes(r.id) && now < r.expiresAt && (r.notBefore ?? 0) <= now)
+      .map((r) => ({ ruleId: r.id, agent: r.agent, spent: perms.ruleSpent?.[r.id] ?? "0", ceiling: r.maxTotal, maxPerOrder: r.maxPerOrder ?? "5000000", expiresAt: r.expiresAt })) : [];
+    return { principal: s.principal, kind: s.kind, chainId: this.chainId, permissions, fullAuth, agents: this.store.agentsFor(s.principal), approvalsWaiting: approvals.filter((x) => x.state === "pending"), autoApprovals: approvals.filter((x) => x.auto && x.state !== "pending").slice(0, 50), needsYou: cards.filter((c) => c.state === "pending"), recent: cards.filter((c) => c.state !== "pending").slice(0, 20), slips, stoppedEverythingAt: revocations.filter((r) => r.scope === "all").reduce((x, r) => Math.max(x, r.revokedAt), 0) || null, sessionExpiresAt: s.exp };
   }
   async keepSlip(token, mandate) {
     const core = await loadCore();
@@ -609,6 +676,7 @@ export class DoneService {
     const res = row.result_json ? JSON.parse(row.result_json) : null;
     if (res?.slip) out.slip = res.slip;
     if (res?.decision) Object.assign(out, { decidedBy: "person", signedDecision: res.decision, note: res.decision.note || null });
+    if (state === "pending" && out.action?.type === "tool-call") out.suggestedRule = suggestRule(out.action, row.agent, now);
     if (state === "pending" && out.action?.type === "tool-call") out.decide = { method: "POST", url: this.url(`/done/v1/approvals/${row.id}/decision`), signer: row.principal, body: "signed agentkoin-done-approval-decision/v1 (prepare it with POST /done/v1/prepare kind approval)" };
     return out;
   }
@@ -677,6 +745,7 @@ export class DoneService {
       const rules = this._rules(principal);
       const m = rules ? core.matchRules(rules.rules, { agent, agentHasSlip: false, action, now, ruleSpent: rules.ruleSpent, disabled: rules.disabledRules }) : null;
       res = m?.blocked ? { decision: "denied", reasons: [`blocked-by-rule:${m.blocked.id}`], ruleId: m.blocked.id, coveredBy: null }
+        : m?.asked ? { decision: "needs-human", reasons: ["no-slip", `asked-by-rule:${m.asked.id}`], ruleId: m.asked.id, coveredBy: null }
         : m?.allowed ? { decision: "allowed", reasons: [], ruleId: m.allowed.id, coveredBy: "rule" }
         : { decision: "needs-human", reasons: ["no-slip", ...(m?.notCovered ?? []).map((x) => `rule-not-covering:${x}`)], ruleId: null, coveredBy: null };
     }
@@ -684,8 +753,9 @@ export class DoneService {
     const amount = action.amount !== undefined && UINT.test(String(action.amount)) ? String(action.amount) : null;
     const row = { id, principal, agent, mandate_id: mandateId ? String(mandateId).toLowerCase() : null, action_json: JSON.stringify(action), amount, auto: 1, covered_by: null, rule_id: res.ruleId ?? null, reasons_json: JSON.stringify(res.reasons), draft_nonce: null, review_url: null, callback_url: callbackUrl, result_json: null, created_at: now, expires_at: now + 3600, decided_at: now };
     if (callbackUrl) this.store.putCallback(id, callbackUrl, now);
+    this.store.touchAgent(principal, agent, { host: action.type === "tool-call" && typeof action.host === "string" ? action.host.slice(0, 40) : null, tool: action.type === "tool-call" ? String(action.tool).slice(0, 200) : null }, now);
     if (res.decision === "allowed") {
-      if (res.coveredBy === "rule" && amount && action.type !== "publish") this.store.addRuleSpend(principal, res.ruleId, amount);
+      if (res.coveredBy === "rule" && amount && action.type !== "publish") this._addSpend(core, principal, res.ruleId, amount, now);
       this.store.insertApproval({ ...row, state: "approved", covered_by: res.coveredBy });
       return this._approvalView(this.store.getApproval(id));
     }
@@ -697,6 +767,7 @@ export class DoneService {
     // signature (approve or deny); no slip is drafted because a slip never covers a tool call
     if (action.type === "tool-call") {
       this.store.insertApproval({ ...row, auto: 0, state: "pending", review_url: this.url(`/done/approval/${id}`), decided_at: null });
+      this._alert(id, "new");
       return this._approvalView(this.store.getApproval(id));
     }
     // needs a person: a narrow one-off slip for exactly this request, reviewed and signed on the review page
@@ -716,6 +787,7 @@ export class DoneService {
       res.reasons.push(`cannot-draft:${String(e.code ?? e.message).slice(0, 60)}`);
     }
     this.store.insertApproval({ ...row, auto: 0, state: "pending", reasons_json: JSON.stringify(res.reasons), draft_nonce: draftNonce, review_url: reviewUrl, decided_at: null });
+    this._alert(id, "new");
     return this._approvalView(this.store.getApproval(id));
   }
   /** Mailbox hook: a person signed (or declined) the one-off slip for a pending approval. */
@@ -729,10 +801,11 @@ export class DoneService {
     }
   }
   /** AD-078: the person's signed answer to a pending approval (approve: tool calls only; deny: any pending approval). */
-  async decideApproval(id, d) {
+  async decideApproval(id, dIn) {
     const core = await loadCore();
     if (!/^ap_[0-9a-f]{32}$/.test(String(id))) throw new DoneError(400, "BAD_ID", "approvalId looks like ap_ + 32 hex chars");
-    if (!isObj(d)) throw new DoneError(400, "BAD_INPUT", "body must be a signed agentkoin-done-approval-decision/v1");
+    if (!isObj(dIn)) throw new DoneError(400, "BAD_INPUT", "body must be a signed agentkoin-done-approval-decision/v1");
+    const { permissionSet, ...d } = dIn;
     const row = this.store.getApproval(String(id));
     if (!row) throw new DoneError(404, "NOT_FOUND", "no such approval");
     const now = this.now();
@@ -752,7 +825,24 @@ export class DoneService {
     const v = await core.verifyApprovalDecision(d, { verifier: this.verifier, webauthn: this.webauthn, chainId: this.chainId });
     if (!v.valid) throw new DoneError(422, "DECISION_INVALID", "decision does not verify", { reasons: v.reasons });
     const to = d.decision === "approve" ? "approved" : "denied";
-    if (!this.store.setApprovalState(row.id, "pending", to, { decision: d, decisionId: v.id }, now)) throw new DoneError(409, "ALREADY_DECIDED", "approval was decided by another request");
+    if (d.v === core.APPROVAL_DECISION_VERSION_V2) {
+      // AD-079: the same signature loads the new permission set (permissionSetId binds it)
+      if (!isObj(permissionSet)) throw new DoneError(400, "BAD_INPUT", "permissionSet (the set from prepare) is required with a v2 decision");
+      const ps = { v: permissionSet.v, chainId: permissionSet.chainId, principal: permissionSet.principal, rules: permissionSet.rules, issuedAt: permissionSet.issuedAt, nonce: permissionSet.nonce };
+      const pv = core.validatePermissionSetBody(ps);
+      if (!pv.valid) throw new DoneError(422, "PERMISSIONS_INVALID", "permission set invalid", { errors: pv.errors.slice(0, 20) });
+      if (Buffer.byteLength(JSON.stringify(ps)) > 65_536) throw new DoneError(413, "TOO_LARGE", "permission set is larger than 64 KB");
+      if (ps.chainId !== this.chainId || getAddress(ps.principal) !== row.principal) throw new DoneError(422, "PERMISSIONS_MISMATCH", "permission set is for another chain or person");
+      if (core.permissionSetId(ps).toLowerCase() !== String(d.permissionSetId).toLowerCase()) throw new DoneError(422, "PERMISSIONS_MISMATCH", "permissionSetId does not match the permission set");
+      if (!(Number.isInteger(ps.issuedAt) && ps.issuedAt <= now + DONE_LIMITS.clockSkewSeconds && ps.issuedAt >= now - 3600)) throw new DoneError(422, "ISSUED_AT", "issuedAt must be now (within 5 min ahead, 1 h behind)");
+      const setId = core.permissionSetId(ps);
+      const ok = this.store.db.transaction(() => {
+        if (!this.store.putPermissions({ principal: row.principal, setId, set: { ...ps, signedWith: { approvalDecisionId: v.id, signature: d.signature } }, issuedAt: ps.issuedAt }, now)) throw new DoneError(409, "PERMISSIONS_STALE", "a newer permission set is already loaded");
+        if (!this.store.setApprovalState(row.id, "pending", to, { decision: d, decisionId: v.id, permissionSetId: setId }, now)) throw new DoneError(409, "ALREADY_DECIDED", "approval was decided by another request");
+        return true;
+      })();
+      void ok;
+    } else if (!this.store.setApprovalState(row.id, "pending", to, { decision: d, decisionId: v.id }, now)) throw new DoneError(409, "ALREADY_DECIDED", "approval was decided by another request");
     const out = this._approvalView(this.store.getApproval(row.id));
     this._notify(row.id, "approval.decided", { state: out.state, decision: out.decision, approval: out });
     return out;
@@ -765,6 +855,223 @@ export class DoneService {
     const v = this._approvalView(this.store.getApproval(row.id));
     this._notify(row.id, "approval.revoked", { state: v.state, decision: v.decision, approval: v });
     return v;
+  }
+
+  // ---- AD-079: spend per period, agents, sellers, tools, activity ----
+  _addSpend(core, principal, ruleId, amount, now) {
+    const rule = this.store.getPermissions(principal)?.set.rules.find((r) => r.id === ruleId);
+    this.store.addRuleSpend(principal, rule ? core.spendKey(rule, now) : ruleId, amount);
+  }
+  /** Spend shown per rule id: the current period's counter for day/week/month budgets, the lifetime counter otherwise. */
+  _spentNow(rules, ruleSpent = {}, now) {
+    const out = {};
+    for (const r of rules ?? []) {
+      const per = r.period ?? "total";
+      if (per === "total") {
+        if (ruleSpent[r.id] !== undefined) out[r.id] = ruleSpent[r.id];
+        continue;
+      }
+      const prefix = `${r.id}@`;
+      // current period = the newest key for this id (keys are ISO dates); a past period reads as 0
+      const cur = this._periodKeySync(r, now);
+      out[r.id] = ruleSpent[`${prefix}${cur}`] ?? "0";
+    }
+    return out;
+  }
+  _periodKeySync(r, now) {
+    // same as core.periodKey, without awaiting the lazy import (me() already loaded it)
+    return this._core?.periodKey(r, now) ?? "total";
+  }
+  agents(token) {
+    const s = this.session(token);
+    return { principal: s.principal, agents: this.store.agentsFor(s.principal) };
+  }
+  labelAgent(token, address, a = {}) {
+    const s = this.session(token);
+    if (!isAddress(String(address))) throw new DoneError(400, "BAD_INPUT", "agent address");
+    const label = String(a.label ?? "").trim();
+    if (label.length < 1 || label.length > 40 || /[\u0000-\u001f<>]/.test(label)) throw new DoneError(400, "BAD_INPUT", "label: 1..40 chars, no control characters or < >");
+    this.store.labelAgent(s.principal, getAddress(address), label, this.now());
+    return { address: getAddress(address), label };
+  }
+  sellers() {
+    let list = [];
+    try {
+      list = this.sellerSource ? this.sellerSource() : [];
+    } catch {
+      list = [];
+    }
+    const seen = new Set();
+    const out = [];
+    for (const x of list) {
+      if (!isAddress(String(x?.address ?? ""))) continue;
+      const a = getAddress(x.address);
+      if (seen.has(a)) continue;
+      seen.add(a);
+      out.push({ address: a, title: String(x.title ?? "").slice(0, 120), skills: Array.isArray(x.skills) ? x.skills.slice(0, 10).map(String) : [], minPrice: x.minPrice ?? null });
+      if (out.length >= 50) break;
+    }
+    return { v: "agentkoin-done-sellers/v1", chainId: this.chainId, sellers: out };
+  }
+  tools(token, agent) {
+    const s = this.session(token);
+    if (agent !== undefined && agent !== null && agent !== "" && !isAddress(String(agent))) throw new DoneError(400, "BAD_INPUT", "agent address");
+    const counts = new Map();
+    for (const a of this.store.toolsFor(s.principal, agent ? getAddress(agent) : null)) {
+      const words = typeof a.subject === "string" ? a.subject.trim().split(/\s+/) : [];
+      const label = a.tool === "Bash" && words[0] ? `Bash(${words.slice(0, words[1] && !words[1].startsWith("-") ? 2 : 1).join(" ")}:*)` : a.tool;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return { tools: [...counts.entries()].sort((x, y) => y[1] - x[1]).slice(0, 30).map(([pattern, seen]) => ({ pattern, seen })) };
+  }
+  activity(token, before) {
+    const s = this.session(token);
+    const b = before === undefined || before === null || before === "" ? this.now() + 1 : Number(before);
+    if (!Number.isInteger(b) || b <= 0) throw new DoneError(400, "BAD_INPUT", "before: unix seconds");
+    const rows = this.store.approvalsBefore(s.principal, b, 30).map((r) => this._approvalView(r));
+    return { items: rows, next: rows.length === 30 ? rows[rows.length - 1].requestedAt : null };
+  }
+
+  // ---- AD-079: alerts (web push + email) ----
+  notifySettings(token) {
+    const s = this.session(token);
+    const prefs = { ...NOTIFY_DEFAULTS, ...(this.store.getNotifyPrefs(s.principal) ?? {}) };
+    const c = this.store.getContact(s.principal);
+    return {
+      v: "agentkoin-done-notify/v1", prefs, email: c ? { address: c.email, verified: !!c.verifiedAt } : null, pushSubscriptions: this.store.pushSubsFor(s.principal).length,
+      channels: { push: !!this.notifier?.pushConfigured?.(), email: !!this.notifier?.emailConfigured?.() }, pushPublicKey: this.notifier?.pushPublicKey?.() ?? null,
+    };
+  }
+  setNotifySettings(token, a = {}) {
+    const s = this.session(token);
+    const cur = { ...NOTIFY_DEFAULTS, ...(this.store.getNotifyPrefs(s.principal) ?? {}) };
+    const next = { ...cur };
+    for (const k of ["push", "email", "remind"]) if (a[k] !== undefined) {
+      if (typeof a[k] !== "boolean") throw new DoneError(400, "BAD_INPUT", `${k}: true or false`);
+      next[k] = a[k];
+    }
+    if (a.onTimeout !== undefined) {
+      if (!["deny", "wait"].includes(a.onTimeout)) throw new DoneError(400, "BAD_INPUT", "onTimeout: deny or wait");
+      next.onTimeout = a.onTimeout;
+    }
+    for (const k of ["quietFrom", "quietTo"]) if (a[k] !== undefined) {
+      if (!(a[k] === null || (Number.isInteger(a[k]) && a[k] >= 0 && a[k] <= 23))) throw new DoneError(400, "BAD_INPUT", `${k}: an hour 0..23 or null`);
+      next[k] = a[k];
+    }
+    if (a.tz !== undefined) {
+      let ok = false;
+      try {
+        ok = typeof a.tz === "string" && a.tz.length <= 64 && (a.tz === "UTC" || Intl.supportedValuesOf("timeZone").includes(a.tz));
+      } catch {}
+      if (!ok) throw new DoneError(400, "BAD_INPUT", "tz: an IANA time zone");
+      next.tz = a.tz;
+    }
+    this.store.putNotifyPrefs(s.principal, next, this.now());
+    return this.notifySettings(token);
+  }
+  async setEmail(token, a = {}) {
+    const s = this.session(token);
+    if (a.email === null || a.email === "") return { deleted: this.store.deleteContact(s.principal) };
+    const email = String(a.email ?? "").trim();
+    if (!EMAIL_RE.test(email) || email.length > 254) throw new DoneError(400, "BAD_INPUT", "email address");
+    if (!this.notifier?.emailConfigured?.()) throw new DoneError(503, "EMAIL_NOT_CONFIGURED", "email alerts are not set up on this service yet; use push alerts");
+    const now = this.now();
+    const token2 = randomBytes(24).toString("hex");
+    this.store.putContact(s.principal, email, tokenHash(token2), now + NOTIFY_LIMITS.emailTokenSeconds, now);
+    const link = this.url(`/done/v1/notify/email/verify?t=${token2}`);
+    const r = await this.notifier.email({ to: email, subject: "Confirm email alerts for AgentKoin Done", text: `Confirm this address for AgentKoin Done alerts: ${link}\n\nThe link works for 24 hours. If you did not ask for this, ignore this email.`, html: `<p>Confirm this address for AgentKoin Done alerts.</p><p><a href="${link}">Confirm email alerts</a></p><p>The link works for 24 hours. If you did not ask for this, ignore this email.</p>` });
+    if (r.status !== "sent") throw new DoneError(502, "EMAIL_FAILED", "the confirmation email could not be sent; try again later");
+    return { email, verified: false, nextStep: "open-the-link-in-the-email" };
+  }
+  verifyEmail(t) {
+    if (!/^[0-9a-f]{48}$/.test(String(t ?? ""))) throw new DoneError(400, "BAD_INPUT", "t");
+    const r = this.store.verifyContact(tokenHash(t), this.now());
+    if (!r) throw new DoneError(404, "NOT_FOUND", "link unknown, used or expired");
+    return { verified: true, email: r.email };
+  }
+  pushKey() {
+    const k = this.notifier?.pushPublicKey?.() ?? null;
+    if (!k) throw new DoneError(503, "PUSH_NOT_CONFIGURED", "push alerts are not set up on this service");
+    return { publicKey: k };
+  }
+  pushSubscribe(token, a = {}) {
+    const s = this.session(token);
+    const sub = isObj(a.subscription) ? a.subscription : a;
+    const endpoint = String(sub.endpoint ?? "");
+    const keys = isObj(sub.keys) ? sub.keys : {};
+    if (!pushEndpointOk(endpoint)) throw new DoneError(400, "BAD_ENDPOINT", "endpoint must be an https URL of a browser push service");
+    if (!/^[A-Za-z0-9_-]{80,100}$/.test(String(keys.p256dh ?? "")) || !/^[A-Za-z0-9_-]{16,32}$/.test(String(keys.auth ?? ""))) throw new DoneError(400, "BAD_INPUT", "keys.p256dh and keys.auth (base64url)");
+    const id = createHash("sha256").update(endpoint).digest("hex").slice(0, 32);
+    this.store.putPushSub({ id, principal: s.principal, endpoint, p256dh: keys.p256dh, auth: keys.auth }, this.now());
+    return { subscribed: true, id };
+  }
+  pushUnsubscribe(token, a = {}) {
+    const s = this.session(token);
+    const id = createHash("sha256").update(String(a.endpoint ?? "")).digest("hex").slice(0, 32);
+    return { unsubscribed: this.store.deletePushSub(id, s.principal) };
+  }
+  _quiet(prefs, now) {
+    if (!Number.isInteger(prefs.quietFrom) || !Number.isInteger(prefs.quietTo) || prefs.quietFrom === prefs.quietTo) return false;
+    const h = this._core ? this._core.localParts(now, prefs.tz || "UTC").h : new Date(now * 1000).getUTCHours();
+    const [a, b] = [prefs.quietFrom, prefs.quietTo];
+    return a < b ? h >= a && h < b : h >= a || h < b;
+  }
+  _alert(approvalId, kind) {
+    const p = this._sendAlerts(approvalId, kind).catch(() => {});
+    this.pendingAlerts.push(p);
+    if (this.pendingAlerts.length > 100) this.pendingAlerts.splice(0, 50);
+    return p;
+  }
+  /** Sends at most one push and one email per request and kind ("new" or "reminder"); at most 30 per person per hour; quiet hours skip alerts (the request still waits). */
+  async _sendAlerts(approvalId, kind) {
+    if (!this.notifier) return [];
+    this._core ??= await loadCore();
+    const row = this.store.getApproval(approvalId);
+    if (!row || row.state !== "pending") return [];
+    const now = this.now();
+    const prefs = { ...NOTIFY_DEFAULTS, ...(this.store.getNotifyPrefs(row.principal) ?? {}) };
+    if (kind === "reminder" && !prefs.remind) return [];
+    if (this._quiet(prefs, now)) return [];
+    const label = this.store.agentsFor(row.principal).find((x) => x.address === row.agent)?.label;
+    const who = label || `Agent ${row.agent.slice(0, 6)}…${row.agent.slice(-4)}`;
+    const sentence = actionSentence(JSON.parse(row.action_json));
+    const reviewUrl = this.url(`/done/approval/${row.id}`);
+    const out = [];
+    const room = () => this.store.notifyCountSince(row.principal, now - 3600) < NOTIFY_LIMITS.perPrincipalPerHour;
+    if (prefs.push && this.notifier.pushConfigured?.() && this.store.notifySent(row.id, "push", kind) === 0 && room()) {
+      const subs = this.store.pushSubsFor(row.principal);
+      let status = subs.length ? "failed" : "no-subscription";
+      for (const sub of subs) {
+        const r = await this.notifier.push(sub, { title: `${who} wants to ${sentence}`.slice(0, 120), body: kind === "reminder" ? "5 minutes left to answer. No answer counts as No." : "Review and answer.", url: `/done/approval/${row.id}`, tag: row.id }, now);
+        if (r.status === "gone") this.store.deletePushSub(sub.id);
+        if (r.status === "sent") status = "sent";
+      }
+      this.store.logNotify(row.principal, row.id, "push", kind, status, now);
+      out.push({ channel: "push", status });
+    }
+    const c = this.store.getContact(row.principal);
+    if (prefs.email && c?.verifiedAt && this.notifier.emailConfigured?.() && this.store.notifySent(row.id, "email", kind) === 0 && room()) {
+      const m = approvalEmail({ who, sentence, reviewUrl, expiresAt: row.expires_at, reminder: kind === "reminder" });
+      const r = await this.notifier.email({ to: c.email, ...m });
+      this.store.logNotify(row.principal, row.id, "email", kind, r.status, now);
+      out.push({ channel: "email", status: r.status });
+    }
+    return out;
+  }
+  /** Runs every 30 s: reminders 5 min before expiry; "keep waiting" (onTimeout wait) extends a request once to 24 h. Expired requests already read as denied. */
+  async notifyTick() {
+    const now = this.now();
+    const sent = [];
+    for (const row of this.store.pendingApprovals(now)) {
+      const prefs = { ...NOTIFY_DEFAULTS, ...(this.store.getNotifyPrefs(row.principal) ?? {}) };
+      const left = row.expires_at - now;
+      if (prefs.onTimeout === "wait" && JSON.parse(row.action_json).type === "tool-call" && left <= NOTIFY_LIMITS.reminderSeconds && row.expires_at < row.created_at + NOTIFY_LIMITS.waitSeconds) {
+        this.store.extendApproval(row.id, row.created_at + NOTIFY_LIMITS.waitSeconds);
+        continue;
+      }
+      if (left <= NOTIFY_LIMITS.reminderSeconds) sent.push(...(await this._sendAlerts(row.id, "reminder")).map((x) => ({ ...x, approvalId: row.id })));
+    }
+    return sent;
   }
 
   prune() {

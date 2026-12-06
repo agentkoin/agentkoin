@@ -81,11 +81,11 @@ test("M2a flag: AGENTCOIN_DONE_ENABLED must be exactly 1; default off", () => {
   assert.equal(doneConfig({ AGENTCOIN_DONE_ISSUER_KEY_FILE: "/run/secrets/done-issuer.key" }).issuerKeyFile, "/run/secrets/done-issuer.key");
 });
 
-test("M2a store: done_* tables only (five from M2a, the rest from M2b), additive (IF NOT EXISTS, re-open safe)", () => {
+test("M2a store: done_* tables only (five from M2a, the rest from M2b and AD-079), additive (IF NOT EXISTS, re-open safe)", () => {
   const db = new Database(":memory:");
   new DoneStore(db);
   new DoneStore(db);
-  assert.deepEqual(tables(db), ["done_approvals", "done_callbacks", "done_challenges", "done_drafts", "done_mailbox", "done_nonces", "done_passkeys", "done_permissions", "done_revocations", "done_rule_disabled", "done_rule_spend", "done_signoffs", "done_slips", "done_spend"]);
+  assert.deepEqual(tables(db), ["done_agents", "done_approvals", "done_callbacks", "done_challenges", "done_contacts", "done_drafts", "done_mailbox", "done_nonces", "done_notify_log", "done_notify_prefs", "done_passkeys", "done_permissions", "done_push_subs", "done_revocations", "done_rule_disabled", "done_rule_spend", "done_signoffs", "done_slips", "done_spend"]);
 });
 
 // ---------------- draft ----------------

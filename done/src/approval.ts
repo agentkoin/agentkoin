@@ -7,10 +7,12 @@ import { signTyped, typedDigest, verifyTyped, SUPPORTED_CHAIN_IDS, type Signer, 
 import type { WebAuthnOptions } from "./webauthn.ts";
 
 export const APPROVAL_DECISION_VERSION = "agentkoin-done-approval-decision/v1" as const;
+/** AD-079: v2 = the decision plus permissionSetId, the EIP-712 id of a new permission set the person loads with the same signature ("approve and always allow"). */
+export const APPROVAL_DECISION_VERSION_V2 = "agentkoin-done-approval-decision/v2" as const;
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
 
 export interface ApprovalDecisionBody {
-  v: typeof APPROVAL_DECISION_VERSION;
+  v: typeof APPROVAL_DECISION_VERSION | typeof APPROVAL_DECISION_VERSION_V2;
   chainId: number;
   principal: string;
   approvalId: string;
@@ -22,6 +24,8 @@ export interface ApprovalDecisionBody {
   requestedAt: number;
   decidedAt: number;
   nonce: string;
+  /** v2 only: permissionSetId of the set loaded with this decision. */
+  permissionSetId?: string;
 }
 export interface ApprovalDecision extends ApprovalDecisionBody { signature: TypedSignature }
 
@@ -29,19 +33,28 @@ const HEX32 = /^0x[0-9a-fA-F]{64}$/;
 export const actionHash = (action: unknown): Hex => keccakJcs(action);
 
 export function approvalDecisionBody(d: ApprovalDecisionBody | ApprovalDecision): ApprovalDecisionBody {
-  return { v: d.v, chainId: d.chainId, principal: d.principal, approvalId: d.approvalId, agent: d.agent, actionHash: d.actionHash, summary: d.summary, decision: d.decision, note: d.note, requestedAt: d.requestedAt, decidedAt: d.decidedAt, nonce: d.nonce };
+  const out: ApprovalDecisionBody = { v: d.v, chainId: d.chainId, principal: d.principal, approvalId: d.approvalId, agent: d.agent, actionHash: d.actionHash, summary: d.summary, decision: d.decision, note: d.note, requestedAt: d.requestedAt, decidedAt: d.decidedAt, nonce: d.nonce };
+  if (d.v === APPROVAL_DECISION_VERSION_V2) out.permissionSetId = d.permissionSetId;
+  return out;
 }
+export const approvalDecisionType = (b: Pick<ApprovalDecisionBody, "v">) => (b.v === APPROVAL_DECISION_VERSION_V2 ? "DoneApprovalDecisionWithRules" : "DoneApprovalDecision") as "DoneApprovalDecision" | "DoneApprovalDecisionWithRules";
 export function approvalDecisionMessage(b: ApprovalDecisionBody): Record<string, unknown> {
-  return { principal: getAddress(b.principal), approvalId: b.approvalId, agent: getAddress(b.agent), actionHash: b.actionHash, summary: b.summary, decision: b.decision, note: b.note, requestedAt: b.requestedAt, decidedAt: b.decidedAt, nonce: b.nonce };
+  const m: Record<string, unknown> = { principal: getAddress(b.principal), approvalId: b.approvalId, agent: getAddress(b.agent), actionHash: b.actionHash, summary: b.summary, decision: b.decision, note: b.note, requestedAt: b.requestedAt, decidedAt: b.decidedAt, nonce: b.nonce };
+  if (b.v === APPROVAL_DECISION_VERSION_V2) m.permissionSetId = b.permissionSetId;
+  return m;
 }
-export const approvalDecisionId = (b: ApprovalDecisionBody | ApprovalDecision): Hex => typedDigest("DoneApprovalDecision", b.chainId, approvalDecisionMessage(approvalDecisionBody(b)));
+export const approvalDecisionId = (b: ApprovalDecisionBody | ApprovalDecision): Hex => typedDigest(approvalDecisionType(b), b.chainId, approvalDecisionMessage(approvalDecisionBody(b)));
 
 export function validateApprovalDecisionBody(b: any): { valid: boolean; errors: string[] } {
   const e: string[] = [];
   if (!b || typeof b !== "object") return { valid: false, errors: ["not-an-object"] };
-  const known = new Set(["v", "chainId", "principal", "approvalId", "agent", "actionHash", "summary", "decision", "note", "requestedAt", "decidedAt", "nonce", "signature"]);
+  const known = new Set(["v", "chainId", "principal", "approvalId", "agent", "actionHash", "summary", "decision", "note", "requestedAt", "decidedAt", "nonce", "signature", ...(b.v === APPROVAL_DECISION_VERSION_V2 ? ["permissionSetId"] : [])]);
   for (const k of Object.keys(b)) if (!known.has(k)) e.push(`unknown-field:${k}`);
-  if (b.v !== APPROVAL_DECISION_VERSION) e.push("v");
+  if (b.v !== APPROVAL_DECISION_VERSION && b.v !== APPROVAL_DECISION_VERSION_V2) e.push("v");
+  if (b.v === APPROVAL_DECISION_VERSION_V2) {
+    if (typeof b.permissionSetId !== "string" || !HEX32.test(b.permissionSetId)) e.push("permissionSetId");
+    if (b.decision !== "approve") e.push("decision:v2-is-approve");
+  }
   if (!(SUPPORTED_CHAIN_IDS as readonly number[]).includes(b.chainId)) e.push("chainId:unsupported");
   for (const k of ["principal", "agent"]) if (typeof b[k] !== "string" || !isAddress(b[k])) e.push(k);
   if (typeof b.approvalId !== "string" || !/^ap_[0-9a-f]{32}$/.test(b.approvalId)) e.push("approvalId");
@@ -58,7 +71,7 @@ export function validateApprovalDecisionBody(b: any): { valid: boolean; errors: 
 export async function signApprovalDecision(body: ApprovalDecisionBody, signer: Signer): Promise<ApprovalDecision> {
   const v = validateApprovalDecisionBody(body);
   if (!v.valid) throw new Error(`approval decision invalid: ${v.errors.join("; ")}`);
-  const signature = await signTyped("DoneApprovalDecision", body.chainId, approvalDecisionMessage(body), signer);
+  const signature = await signTyped(approvalDecisionType(body), body.chainId, approvalDecisionMessage(body), signer);
   if (getAddress(signature.signer) !== getAddress(body.principal)) throw new Error("signing key is not the principal");
   return { ...approvalDecisionBody(body), signature };
 }
@@ -69,7 +82,7 @@ export async function verifyApprovalDecision(d: ApprovalDecision, opts: { verifi
   const b = approvalDecisionBody(d);
   const reasons: string[] = [];
   if (opts.chainId !== undefined && opts.chainId !== b.chainId) reasons.push("wrong-chain");
-  const sig = await verifyTyped("DoneApprovalDecision", b.chainId, approvalDecisionMessage(b), d.signature, b.principal, { verifier: opts.verifier, webauthn: opts.webauthn });
+  const sig = await verifyTyped(approvalDecisionType(b), b.chainId, approvalDecisionMessage(b), d.signature, b.principal, { verifier: opts.verifier, webauthn: opts.webauthn });
   if (!sig.ok) reasons.push(sig.reason ?? "signature-invalid");
   return { valid: reasons.length === 0, id: approvalDecisionId(b), reasons };
 }

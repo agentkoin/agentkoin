@@ -83,6 +83,20 @@ export const DONE_TYPES = {
     { name: "decidedAt", type: "uint64" },
     { name: "nonce", type: "bytes32" },
   ],
+  // AD-079: "approve and always allow" in one signature: the decision plus the id (EIP-712 digest) of the new permission set
+  DoneApprovalDecisionWithRules: [
+    { name: "principal", type: "address" },
+    { name: "approvalId", type: "string" },
+    { name: "agent", type: "address" },
+    { name: "actionHash", type: "bytes32" },
+    { name: "summary", type: "string" },
+    { name: "decision", type: "string" },
+    { name: "note", type: "string" },
+    { name: "requestedAt", type: "uint64" },
+    { name: "decidedAt", type: "uint64" },
+    { name: "nonce", type: "bytes32" },
+    { name: "permissionSetId", type: "bytes32" },
+  ],
 } as const;
 
 export type DonePrimaryType = keyof typeof DONE_TYPES;

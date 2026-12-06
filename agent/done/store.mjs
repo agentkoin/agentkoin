@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS done_approvals (
 CREATE INDEX IF NOT EXISTS done_approvals_principal ON done_approvals(principal, created_at);
 CREATE INDEX IF NOT EXISTS done_approvals_nonce ON done_approvals(draft_nonce);
 CREATE TABLE IF NOT EXISTS done_callbacks (ref_id TEXT PRIMARY KEY, url TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS done_agents (
+  principal TEXT NOT NULL, agent TEXT NOT NULL, label TEXT, host TEXT, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, last_tool TEXT,
+  PRIMARY KEY (principal, agent)
+);
+CREATE TABLE IF NOT EXISTS done_notify_prefs (principal TEXT PRIMARY KEY, prefs_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS done_contacts (
+  principal TEXT PRIMARY KEY, email TEXT NOT NULL, verified_at INTEGER, token_hash TEXT, token_expires_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS done_push_subs (
+  id TEXT PRIMARY KEY, principal TEXT NOT NULL, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS done_push_subs_principal ON done_push_subs(principal);
+CREATE TABLE IF NOT EXISTS done_notify_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, principal TEXT NOT NULL, approval_id TEXT NOT NULL, channel TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, sent_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS done_notify_log_principal ON done_notify_log(principal, sent_at);
+CREATE INDEX IF NOT EXISTS done_notify_log_approval ON done_notify_log(approval_id);
 `;
 
 export const DONE_RETENTION = Object.freeze({ mailboxSeconds: 3600, nonceSeconds: 3600, signoffSummaryDays: 90, draftSeconds: 3600, challengeSeconds: 300, keptSlipDaysAfterExpiry: 30 });
@@ -137,6 +154,7 @@ export class DoneStore {
       callbacks: this.db.prepare("DELETE FROM done_callbacks WHERE created_at <= ?").run(now - 8 * 86400).changes,
       // AD-078: approvals (tool-call subjects included) are kept 8 days, like callback URLs
       approvals: this.db.prepare("DELETE FROM done_approvals WHERE created_at <= ?").run(now - 8 * 86400).changes,
+      notifyLog: this.pruneNotify(now),
     };
   }
 
@@ -187,6 +205,86 @@ export class DoneStore {
   }
   getCallback(refId) {
     return this.db.prepare("SELECT url FROM done_callbacks WHERE ref_id = ?").get(refId)?.url ?? null;
+  }
+
+  approvalsBefore(principal, before, limit = 30) {
+    return this.db.prepare("SELECT * FROM done_approvals WHERE principal = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?").all(principal, before, limit);
+  }
+  /** AD-079: approvals still pending and not yet expired (for reminders and timeouts). */
+  pendingApprovals(now) {
+    return this.db.prepare("SELECT * FROM done_approvals WHERE state = 'pending' AND expires_at > ? ORDER BY expires_at LIMIT 500").all(now);
+  }
+  extendApproval(id, expiresAt) {
+    return this.db.prepare("UPDATE done_approvals SET expires_at = ? WHERE id = ? AND state = 'pending'").run(expiresAt, id).changes === 1;
+  }
+
+  // ---- AD-079: agents seen per principal ----
+  touchAgent(principal, agent, { host = null, tool = null } = {}, now) {
+    this.db.prepare(`INSERT INTO done_agents (principal, agent, label, host, first_seen, last_seen, last_tool) VALUES (?, ?, NULL, ?, ?, ?, ?)
+      ON CONFLICT(principal, agent) DO UPDATE SET last_seen = excluded.last_seen, host = COALESCE(excluded.host, host), last_tool = COALESCE(excluded.last_tool, last_tool)`).run(principal, agent, host, now, now, tool);
+  }
+  agentsFor(principal) {
+    return this.db.prepare("SELECT agent, label, host, first_seen, last_seen, last_tool FROM done_agents WHERE principal = ? ORDER BY last_seen DESC LIMIT 100").all(principal)
+      .map((r) => ({ address: r.agent, label: r.label, host: r.host, firstSeen: r.first_seen, lastSeen: r.last_seen, lastTool: r.last_tool }));
+  }
+  labelAgent(principal, agent, label, now) {
+    return this.db.prepare(`INSERT INTO done_agents (principal, agent, label, host, first_seen, last_seen, last_tool) VALUES (?, ?, ?, NULL, ?, ?, NULL)
+      ON CONFLICT(principal, agent) DO UPDATE SET label = excluded.label`).run(principal, agent, label, now, now).changes === 1;
+  }
+  toolsFor(principal, agent) {
+    const rows = agent
+      ? this.db.prepare("SELECT action_json FROM done_approvals WHERE principal = ? AND agent = ? ORDER BY created_at DESC LIMIT 200").all(principal, agent)
+      : this.db.prepare("SELECT action_json FROM done_approvals WHERE principal = ? ORDER BY created_at DESC LIMIT 200").all(principal);
+    return rows.map((r) => JSON.parse(r.action_json)).filter((a) => a.type === "tool-call");
+  }
+
+  // ---- AD-079: notification settings, contacts, push subscriptions, send log ----
+  getNotifyPrefs(principal) {
+    const r = this.db.prepare("SELECT prefs_json FROM done_notify_prefs WHERE principal = ?").get(principal);
+    return r ? JSON.parse(r.prefs_json) : null;
+  }
+  putNotifyPrefs(principal, prefs, now) {
+    this.db.prepare("INSERT INTO done_notify_prefs (principal, prefs_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(principal) DO UPDATE SET prefs_json = excluded.prefs_json, updated_at = excluded.updated_at").run(principal, JSON.stringify(prefs), now);
+  }
+  getContact(principal) {
+    const r = this.db.prepare("SELECT * FROM done_contacts WHERE principal = ?").get(principal);
+    return r ? { email: r.email, verifiedAt: r.verified_at, tokenHash: r.token_hash, tokenExpiresAt: r.token_expires_at, createdAt: r.created_at } : null;
+  }
+  putContact(principal, email, tokenHash, tokenExpiresAt, now) {
+    this.db.prepare(`INSERT INTO done_contacts (principal, email, verified_at, token_hash, token_expires_at, created_at) VALUES (?, ?, NULL, ?, ?, ?)
+      ON CONFLICT(principal) DO UPDATE SET email = excluded.email, verified_at = NULL, token_hash = excluded.token_hash, token_expires_at = excluded.token_expires_at, created_at = excluded.created_at`).run(principal, email, tokenHash, tokenExpiresAt, now);
+  }
+  verifyContact(tokenHash, now) {
+    return this.db.transaction(() => {
+      const r = this.db.prepare("SELECT principal, email FROM done_contacts WHERE token_hash = ? AND token_expires_at > ?").get(tokenHash, now);
+      if (!r) return null;
+      this.db.prepare("UPDATE done_contacts SET verified_at = ?, token_hash = NULL, token_expires_at = NULL WHERE principal = ?").run(now, r.principal);
+      return { principal: r.principal, email: r.email };
+    })();
+  }
+  deleteContact(principal) {
+    return this.db.prepare("DELETE FROM done_contacts WHERE principal = ?").run(principal).changes === 1;
+  }
+  putPushSub({ id, principal, endpoint, p256dh, auth }, now) {
+    this.db.prepare("INSERT INTO done_push_subs (id, principal, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET principal = excluded.principal, p256dh = excluded.p256dh, auth = excluded.auth").run(id, principal, endpoint, p256dh, auth, now);
+  }
+  pushSubsFor(principal) {
+    return this.db.prepare("SELECT id, endpoint, p256dh, auth FROM done_push_subs WHERE principal = ? ORDER BY created_at DESC LIMIT 10").all(principal);
+  }
+  deletePushSub(id, principal) {
+    return (principal ? this.db.prepare("DELETE FROM done_push_subs WHERE id = ? AND principal = ?").run(id, principal) : this.db.prepare("DELETE FROM done_push_subs WHERE id = ?").run(id)).changes === 1;
+  }
+  logNotify(principal, approvalId, channel, kind, status, now) {
+    this.db.prepare("INSERT INTO done_notify_log (principal, approval_id, channel, kind, status, sent_at) VALUES (?, ?, ?, ?, ?, ?)").run(principal, approvalId, channel, kind, status, now);
+  }
+  notifySent(approvalId, channel, kind) {
+    return this.db.prepare("SELECT COUNT(*) n FROM done_notify_log WHERE approval_id = ? AND channel = ? AND kind = ?").get(approvalId, channel, kind).n;
+  }
+  notifyCountSince(principal, since) {
+    return this.db.prepare("SELECT COUNT(*) n FROM done_notify_log WHERE principal = ? AND sent_at > ? AND status = 'sent'").get(principal, since).n;
+  }
+  pruneNotify(now) {
+    return this.db.prepare("DELETE FROM done_notify_log WHERE sent_at <= ?").run(now - 8 * 86400).changes;
   }
 
   // ---- presentation nonces (replay) ----

@@ -121,6 +121,8 @@ export async function checkMandate(mandate: Mandate, actionIn: MandateAction | u
   const ruleQuery = { agent: mandate.agent, agentHasSlip: true, action: { type: action.type, amount: action.amount, payee: action.payee, skill: action.skill, tool: action.tool, host: action.host, subject: action.subject }, now: opts.now, ruleSpent: opts.ruleSpent, disabled: opts.disabledRules };
   const rm = opts.rules?.length ? matchRules(opts.rules, ruleQuery) : null;
   if (rm?.blocked) return done("denied", [`blocked-by-rule:${rm.blocked.id}`], id, remaining, { ruleId: rm.blocked.id });
+  // AD-079: an "ask" rule that names this request always sends it to the person (block wins over ask; full authorization skips ask)
+  if (rm?.asked) return done("needs-human", [...human, `asked-by-rule:${rm.asked.id}`], id, remaining, { ruleId: rm.asked.id });
   const rail = action.rail ?? "agentkoin";
   if (!(mandate.rails as string[]).includes(rail)) human.push("rail-not-allowed");
   // 4. checklist binding

@@ -2327,7 +2327,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
   const doneCfg = { ...doneConfig(env), ...(opts.done ?? {}) };
   const done = doneCfg.enabled
     ? createDone({
-        db: router.db, chainId: CHAIN_ID, publicUrl: cfg.publicUrl, publicClient: opts.donePublicClient ?? publicClient, issuerKeyFile: doneCfg.issuerKeyFile, now: opts.doneNow,
+        db: router.db, chainId: CHAIN_ID, publicUrl: cfg.publicUrl, publicClient: opts.donePublicClient ?? publicClient, issuerKeyFile: doneCfg.issuerKeyFile, vapidKeyFile: opts.doneVapidKeyFile ?? doneCfg.vapidKeyFile, resendKeyFile: opts.doneResendKeyFile ?? doneCfg.resendKeyFile, notifyFetch: opts.doneNotifyFetch, notifier: opts.doneNotifier, notifyTimer: opts.doneNotifyTimer,
+        sellers: () => exchange.search({ limit: 50, sort: "jobs" }).results.map((x) => ({ address: x.seller, title: x.title, skills: (x.skills ?? []).map((k) => k.skill_id), minPrice: x.min_price })), now: opts.doneNow,
         json, rawJson, raw: sendRaw_, readBody: readBodyBuf, webauthn: opts.doneWebauthn, callbackPost: opts.doneCallbackPost, isOperator: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), callerIp: () => mcpCaller.getStore()?.ip ?? null,
         log: (o) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o })),
       })

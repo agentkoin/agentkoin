@@ -3,9 +3,10 @@
 // script and one stylesheet, both served from /done/assets on this origin. No inline script, no inline style, no third
 // party origin. Everything a page shows that came from an agent or a request is escaped here or set with textContent.
 import { readFileSync } from "node:fs";
+import { appPage, approvalAppPage } from "./app-page.mjs";
 
 export const DONE_PAGE_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'";
 
 export const DONE_PAGE_HEADERS = Object.freeze({
   "content-security-policy": DONE_PAGE_CSP,
@@ -20,6 +21,13 @@ export const DONE_ASSETS = Object.freeze({
   "done.js": "text/javascript; charset=utf-8",
   "done-core.js": "text/javascript; charset=utf-8",
   "done.css": "text/css; charset=utf-8",
+  // AD-079: the dashboard
+  "done-app.js": "text/javascript; charset=utf-8",
+  "done-rules.js": "text/javascript; charset=utf-8",
+  "done-app.css": "text/css; charset=utf-8",
+  "symbol.svg": "image/svg+xml",
+  "symbol-on-dark.svg": "image/svg+xml",
+  "sw.js": "text/javascript; charset=utf-8",
 });
 const assetCache = new Map();
 /** Returns { body, type, headers } for /done/assets/{name}, or null. Files are read once, on first request. */
@@ -91,7 +99,7 @@ const PAGES = {
 <p>Your agent asks before it spends. You read one plain sentence, sign it with your wallet or a passkey, and the agent gets a slip it must show every time it acts. You can stop any slip, or everything, at any time.</p>
 <p>Tool calls work the same way. Permissions you load (for example "Bash(git status*)") get a yes at once. A call no permission covers waits for your signed yes or no, and block rules always say no.</p>
 <ul class="links">
-<li><a class="button" href="/done/app">See my slips and sign-offs</a></li>
+<li><a class="button" href="/done/app">Open the dashboard: rules, requests, activity</a></li>
 <li><a href="/done/quickstart">Quickstart: hooks for Claude Code, the OpenAI Agents SDK and x402 clients</a></li>
 <li><a href="/done/v1">For agents: the Done API index</a></li>
 <li><a href="/done/mcp">Done-only MCP endpoint (POST, streamable HTTP)</a></li>
@@ -123,47 +131,6 @@ ${signerChoice("signer", "Sign with")}
 </form>
 </section>
 <section id="done" hidden aria-labelledby="done-h"><h2 id="done-h">Sent</h2><p id="done-text"></p><p><a href="/done/app">See my slips</a></p></section>`,
-    }),
-  app: (c) =>
-    shell({
-      ...c, title: "My slips and sign-offs", page: "app",
-      body: `<h1>My slips and sign-offs</h1>
-${noscript}
-${status}
-<section id="signin" aria-labelledby="signin-h">
-<h2 id="signin-h">Sign in</h2>
-<p>Sign in with the wallet or passkey you used to sign your slips. Signing in moves no money and lasts 30 minutes.</p>
-<div class="actions">
-<button type="button" id="signin-wallet" class="primary">Sign in with my wallet</button>
-<button type="button" id="signin-passkey" class="secondary">Sign in with a passkey</button>
-</div>
-</section>
-<section id="dash" hidden aria-labelledby="dash-h">
-<h2 id="dash-h" class="sr-only">Overview</h2>
-<p>Signed in as <code id="who"></code>. <button type="button" id="signout" class="link">Sign out</button></p>
-<section aria-labelledby="needs-h"><h3 id="needs-h">Needs you</h3><ul id="needs" class="items"></ul><p id="needs-empty" hidden>Nothing is waiting for you.</p></section>
-<section aria-labelledby="slips-h"><h3 id="slips-h">Slips you kept a copy of</h3><ul id="slips" class="items"></ul><p id="slips-empty" hidden>No kept slips. Tick "Keep a copy" when you sign one.</p></section>
-<section aria-labelledby="ask-h"><h3 id="ask-h">Your agents are asking</h3><ul id="asks" class="items"></ul><p id="asks-empty" hidden>No open questions from your agents.</p></section>
-<section aria-labelledby="rules-h">
-<h3 id="rules-h">Loaded permissions</h3>
-<p>When a loaded permission covers a request, your agent gets a yes at once and keeps working. Anything not covered comes to you first. Block rules always say no.</p>
-<ul id="rules" class="items"></ul><p id="rules-empty" hidden>No permissions loaded yet.</p>
-<form id="rules-form" novalidate>
-<label for="rules-json">Permissions to load (replaces the current set; one signature)</label>
-<textarea id="rules-json" name="rules" rows="10" spellcheck="false" aria-describedby="rules-help"></textarea>
-<p id="rules-help" class="agent-note">A JSON list. Each rule: id, effect ("allow" or "block"), agent (address or "*"), and optional maxPerOrder and maxTotal (USDC base units, 1000000 = 1 USDC), sellers (addresses), categories, actions, notBefore, expiresAt (unix seconds; required for allow), hoursUtc ([from, to]).</p>
-<div class="actions"><button type="button" id="rules-example" class="secondary">Fill in an example</button><button type="submit" class="primary">Sign and load these permissions</button></div>
-</form>
-</section>
-<section aria-labelledby="auto-h"><h3 id="auto-h">Said yes for you</h3><ul id="auto" class="items"></ul><p id="auto-empty" hidden>Nothing approved automatically yet.</p></section>
-<section aria-labelledby="recent-h"><h3 id="recent-h">Recent decisions</h3><ul id="recent" class="items"></ul><p id="recent-empty" hidden>No decisions yet.</p></section>
-<section class="danger" aria-labelledby="stop-h">
-<h3 id="stop-h">Stop everything</h3>
-<p>Stops every slip you signed before now, including ones not listed here. Agents see it on their next check, and the public list updates within a minute.</p>
-<button type="button" id="stop-all" class="danger-button">Stop everything</button>
-<button type="button" id="stop-all-confirm" class="danger-button" hidden>Yes, sign to stop everything</button>
-</section>
-</section>`,
     }),
 };
 
@@ -209,51 +176,6 @@ ${signerChoice("signer", "Sign with")}
 <div class="actions"><button type="submit" class="primary">Sign my decision</button></div>
 </form>
 </section>` : ""}`,
-  });
-}
-
-/** AD-078: server-rendered approval card for one pending (or decided) tool call. a is the DoneService _approvalView output. */
-function approvalPage(c, a) {
-  const pending = a.state === "pending";
-  const act = a.action ?? {};
-  const tool = act.type === "tool-call";
-  return shell({
-    ...c, title: "Approve a request from your agent", page: "approval",
-    attrs: { "approval-id": a.approvalId, signer: a.principal ?? "" },
-    body: `<h1>Approve a request from your agent</h1>
-${noscript}
-<section aria-labelledby="ask-h">
-<h2 id="ask-h">What your agent wants to do</h2>
-<dl class="facts">
-<dt>Status</dt><dd id="approval-state">${esc(a.state)}</dd>
-${tool ? `<dt>Tool</dt><dd><code>${esc(act.tool)}</code></dd>
-<dt>Agent app</dt><dd>${esc(act.host ?? "not stated")}</dd>
-<dt>Details</dt><dd><pre class="subject">${esc(act.subject ?? "(not sent; only a hash of the input)")}</pre></dd>
-${act.argsHash ? `<dt>Input hash</dt><dd><code>${esc(act.argsHash)}</code></dd>` : ""}` : `<dt>Action</dt><dd>${esc(act.type)}</dd><dt>Amount</dt><dd>${esc(usdc(act.amount))}</dd>`}
-<dt>Agent</dt><dd><code>${esc(a.agent)}</code></dd>
-<dt>Asked at</dt><dd>${esc(when(a.requestedAt))}</dd>
-<dt>Answer by</dt><dd>${esc(when(a.expiresAt))}. No answer counts as no.</dd>
-<dt>Why it needs you</dt><dd>${esc((a.reasons ?? []).join(", ") || "no loaded permission covers it")}</dd>
-</dl>
-${act.summary ? `<p class="agent-note">Your agent says:</p><blockquote>${esc(act.summary)}</blockquote>` : ""}
-${!pending && a.signedDecision ? `<p>Decided: <strong>${esc(a.decision)}</strong>.</p>` : ""}
-</section>
-${status}
-${pending && tool ? `<section id="decide" aria-labelledby="decide-h">
-<h2 id="decide-h">Your answer</h2>
-<form id="approval-form" novalidate>
-<fieldset class="choice">
-<legend>Answer</legend>
-<label class="opt"><input type="radio" name="decision" value="approve" checked> Yes, once</label>
-<label class="opt"><input type="radio" name="decision" value="deny"> No</label>
-</fieldset>
-<label for="note">Note for your agent (optional, up to 500 characters)</label>
-<textarea id="note" name="note" maxlength="500" rows="2"></textarea>
-${signerChoice("signer", "Sign with")}
-<div class="actions"><button type="submit" class="primary">Sign my answer</button></div>
-</form>
-<p class="agent-note">To say yes to calls like this every time, add a rule under Loaded permissions on <a href="/done/app">your Done page</a>.</p>
-</section>` : pending ? `<p><a href="${esc(a.reviewUrl ?? "/done/app")}">Review the one-off slip for this request</a></p>` : ""}`,
   });
 }
 
@@ -329,7 +251,8 @@ function quickstartPage(c) {
 /** Renders a page. name: index | review | app | signoff | approval | quickstart. c: { chainId, rpId }. */
 export function donePage(name, c, card) {
   if (name === "signoff") return signoffPage(c, card);
-  if (name === "approval") return approvalPage(c, card);
+  if (name === "approval") return approvalAppPage(c, card);
+  if (name === "app") return appPage(c);
   if (name === "quickstart") return quickstartPage(c);
   const f = PAGES[name];
   return f ? f(c) : null;

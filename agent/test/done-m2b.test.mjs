@@ -386,23 +386,26 @@ function issuerFile() {
   return keyFile;
 }
 function checkPageHtml(html, name) {
+  // AD-079: /done/app and /done/approval/{id} are the dashboard (done-app.js + done-app.css); one h1 per screen, screens are hidden until shown
+  const dash = name === "/done/app" || name.startsWith("/done/approval/");
   assert.match(html, /^<!doctype html>\n<html lang="en">/, `${name}: lang`);
-  assert.equal((html.match(/<h1[ >]/g) ?? []).length, 1, `${name}: one h1`);
+  if (dash) assert.ok((html.match(/<h1[ >]/g) ?? []).length >= 1, `${name}: has an h1`);
+  else assert.equal((html.match(/<h1[ >]/g) ?? []).length, 1, `${name}: one h1`);
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
   assert.equal(scripts.length, 1, `${name}: one script`);
-  assert.match(scripts[0][1], /^ type="module" src="\/done\/assets\/done\.js"$/, `${name}: script from /done/assets`);
+  assert.match(scripts[0][1], dash ? /^ type="module" src="\/done\/assets\/done-app\.js"$/ : /^ type="module" src="\/done\/assets\/done\.js"$/, `${name}: script from /done/assets`);
   assert.equal(scripts[0][2], "", `${name}: no inline script`);
   assert.equal(/<style\b/i.test(html), false, `${name}: no inline style element`);
   assert.equal(/\sstyle=/i.test(html), false, `${name}: no style attribute`);
   assert.equal(/<[^>]*\son[a-z]+=/i.test(html), false, `${name}: no inline event handler`);
   assert.equal(/(src|href|action)="(https?:)?\/\//i.test(html), false, `${name}: nothing from another origin`);
-  assert.match(html, /<link rel="stylesheet" href="\/done\/assets\/done\.css">/);
+  assert.match(html, dash ? /<link rel="stylesheet" href="\/done\/assets\/done-app\.css">/ : /<link rel="stylesheet" href="\/done\/assets\/done\.css">/);
   assert.match(html, /<a class="skip" href="#main">/, `${name}: skip link`);
   for (const m of html.matchAll(/<input\b[^>]*>/g)) {
     const tag = m[0];
     const id = tag.match(/\sid="([^"]+)"/)?.[1];
     const wrapped = new RegExp(`<label[^>]*>\\s*${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(html);
-    assert.ok(wrapped || (id && html.includes(`<label for="${id}">`)), `${name}: input has a label: ${tag}`);
+    assert.ok(wrapped || (id && html.includes(`<label for="${id}">`)) || /\saria-label="[^"]+"/.test(tag), `${name}: input has a label: ${tag}`);
   }
   if (/<form/.test(html)) assert.match(html, /role="status" aria-live="polite"/, `${name}: live status`);
   for (const bad of ["AgentCoin", "escrow fee", "audited"]) assert.equal(html.includes(bad), false, `${name}: no "${bad}"`);

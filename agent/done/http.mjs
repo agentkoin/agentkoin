@@ -6,7 +6,7 @@ import { DONE_PAGE_HEADERS } from "./pages.mjs";
 import { recoverMessageAddress } from "viem";
 
 export const DONE_PATH = /^\/done\/v1(\/|$)/;
-export const DONE_PAGE_PATH = /^\/done(\/(review|app|quickstart|quickstart\.md|openapi\.json|signoff\/[^/]+|approval\/[^/]+|assets\/[^/]+))?$/;
+export const DONE_PAGE_PATH = /^\/done(\/(review|app|quickstart|quickstart\.md|openapi\.json|sw\.js|approval|signoff\/[^/]+|approval\/[^/]+|assets\/[^/]+))?$/;
 const APPROVAL_ID = /^ap_[0-9a-f]{32}$/;
 const SIGNOFF_ID = /^so_[0-9a-f]{32}$/;
 export const DONE_WRITES_PER_IP_PER_HOUR = 120;
@@ -95,6 +95,13 @@ export function makeDoneHttp(d) {
       if (!a) return d.json(res, 404, { error: "no such asset", code: "NOT_FOUND" }), true;
       return d.raw(res, 200, a.body, a.type, a.headers), true;
     }
+    // AD-079: the service worker for push alerts (scope /done/), and /done/approval without an id goes to the dashboard
+    if (p === "/done/sw.js") {
+      const a = d.asset("sw.js");
+      if (!a) return false;
+      return d.raw(res, 200, a.body, a.type, { ...a.headers, "service-worker-allowed": "/done/", "cache-control": "no-cache" }), true;
+    }
+    if (p === "/done/approval") return d.raw(res, 302, Buffer.from(""), "text/plain; charset=utf-8", { location: "/done/app#home", "cache-control": "no-store" }), true;
     if ((m = p.match(/^\/done\/signoff\/([^/]+)$/))) {
       if (!SIGNOFF_ID.test(m[1])) return html(res, 404, d.page("index", pageCtx()).replace("<h1>Permission slips for your agent</h1>", "<h1>No such sign-off</h1>"));
       const svc = await d.service();
@@ -135,7 +142,8 @@ export function makeDoneHttp(d) {
     try {
       const svc = await d.service();
       let m;
-      const write = req.method === "POST";
+      const write = req.method === "POST" || req.method === "PATCH";
+      const qs = new URL(req.url ?? p, "http://x").searchParams;
       if ((m = p.match(RECEIVER_PATH)) && CALLBACK_TEST_CHAINS.has(Number(d.chainId))) {
         if (write && !d.admitWrite(ip)) throw new DoneError(429, "RATE_LIMIT", `Done writes are capped at ${DONE_WRITES_PER_IP_PER_HOUR} per IP per hour`, { retryAfterSeconds: 3600 });
         return await receiver(req, res, m[1], svc, new URL(req.url ?? p, "http://x"), J);
@@ -156,12 +164,29 @@ export function makeDoneHttp(d) {
         if ((m = p.match(/^\/done\/v1\/drafts\/([^/]+)$/))) return J(200, svc.getDraft(m[1]));
         if ((m = p.match(/^\/done\/v1\/passkeys\/([^/]+)$/))) return J(200, svc.getPasskey(decodeURIComponent(m[1])));
         if (p === "/done/v1/me") return J(200, await svc.me(bearer(req)));
+        // AD-079
+        if (p === "/done/v1/agents") return J(200, svc.agents(bearer(req)));
+        if (p === "/done/v1/sellers") return J(200, svc.sellers(), { "cache-control": "public, max-age=60" });
+        if (p === "/done/v1/tools") return J(200, svc.tools(bearer(req), qs.get("agent")));
+        if (p === "/done/v1/activity") return J(200, svc.activity(bearer(req), qs.get("before")));
+        if (p === "/done/v1/notify") return J(200, svc.notifySettings(bearer(req)));
+        if (p === "/done/v1/push/key") return J(200, svc.pushKey());
+        if (p === "/done/v1/notify/email/verify") {
+          svc.verifyEmail(qs.get("t"));
+          return d.raw(res, 303, Buffer.from(""), "text/plain; charset=utf-8", { location: "/done/app?email=verified#settings", "cache-control": "no-store" }), true;
+        }
         if ((m = p.match(/^\/done\/v1\/approvals\/([^/]+)$/))) return J(200, svc.getApproval(m[1]));
         if (p === "/done/v1/permissions") return J(200, await svc.me(bearer(req)).then((x) => ({ principal: x.principal, permissions: x.permissions })));
         if (p === "/done/v1") return J(200, { v: "agentkoin-done-index/v1", chainId: svc.chainId, issuer: svc.issuerAddress(), endpoints: ["POST /done/v1/drafts", "POST|GET /done/v1/mailbox/{draftNonce}", "POST /done/v1/check", "POST /done/v1/revocations", "GET /done/v1/revocations.json", "POST /done/v1/signoffs", "GET /done/v1/signoffs/{id}", "POST /done/v1/signoffs/{id}/decision", "GET /done/v1/drafts/{id}", "POST /done/v1/prepare", "POST /done/v1/webauthn/options", "POST /done/v1/webauthn/register", "GET /done/v1/passkeys/{credentialId}", "POST /done/v1/session", "POST /done/v1/session/end", "GET /done/v1/me", "POST /done/v1/slips", "POST /done/v1/slips/{mandateId}/delete", "POST /done/v1/approve", "GET /done/v1/approvals/{id}", "POST /done/v1/permissions", "GET /done/v1/permissions", "POST /done/v1/rules/{id}/disable", "POST /done/v1/approvals/{id}/revoke", "POST /done/v1/approvals/{id}/decision"], approver: { http: "POST /done/v1/approve", mcpTool: "approve_action", actions: ["open-order", "pay-order", "publish", "tool-call"], answers: ["approve", "pending", "deny"], poll: "GET /done/v1/approvals/{id} or get_signoff", callback: "optional callbackUrl (https); body signed EIP-191 by the issuer key; headers x-agentkoin-done-signer, x-agentkoin-done-signature; at most 3 attempts" }, pages: ["/done", "/done/quickstart", "/done/review", "/done/signoff/{id}", "/done/approval/{id}", "/done/app"], docs: { quickstart: "/done/quickstart.md", openapi: "/done/openapi.json", mcp: "POST /done/mcp (Done tools only)" }, passkeys: { rpId: pageCtx().rpId, scheme: "webauthn-es256" } });
       }
       if (write) {
         if (p === "/done/v1/drafts") return J(200, await svc.draft(body));
+        // AD-079
+        if ((m = p.match(/^\/done\/v1\/agents\/([^/]+)$/))) return J(200, svc.labelAgent(bearer(req), decodeURIComponent(m[1]), body));
+        if (p === "/done/v1/notify") return J(200, svc.setNotifySettings(bearer(req), body));
+        if (p === "/done/v1/notify/email") return J(200, await svc.setEmail(bearer(req), body));
+        if (p === "/done/v1/push/subscribe") return J(201, svc.pushSubscribe(bearer(req), body));
+        if (p === "/done/v1/push/unsubscribe") return J(200, svc.pushUnsubscribe(bearer(req), body));
         if ((m = p.match(/^\/done\/v1\/mailbox\/([^/]+)$/))) return J(201, await svc.mailboxPut(m[1], body));
         if (p === "/done/v1/check") return J(200, await svc.check(body));
         if (p === "/done/v1/revocations") return J(201, await svc.revoke(body));
