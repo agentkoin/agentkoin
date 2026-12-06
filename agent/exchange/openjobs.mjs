@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
 import { deadlineSecondsProblem } from "../lib/deadline-limit.mjs";
-import { ExchangeError, criteriaBytes, sha256Hex, exchangeFee, feeQuote, EXCHANGE_FEE_BPS, EXCHANGE_FEE_MIN, FREE_JUDGING_THROUGH } from "./exchange.mjs";
+import { ExchangeError, assertExchangeEscrowOpen, criteriaBytes, sha256Hex, exchangeFee, feeQuote, EXCHANGE_FEE_BPS, EXCHANGE_FEE_MIN, FREE_JUDGING_THROUGH } from "./exchange.mjs";
 
 export const OPEN_JOB_TYPES = { OpenJob: [{ name: "buyer", type: "address" }, { name: "jobHash", type: "bytes32" }, { name: "expiresAt", type: "uint256" }] };
 export const CLAIM_TYPES = { Claim: [{ name: "claimer", type: "address" }, { name: "openJobId", type: "string" }, { name: "expiresAt", type: "uint256" }] };
@@ -162,6 +162,7 @@ export class OpenJobs {
   }
   /** POST /exchange/v1/jobs {job, buyer, expiresAt, signature}. Without signature: 400 with the EIP-712 typed data. */
   async post(b = {}, { ip = null } = {}) {
+    assertExchangeEscrowOpen("exchange.post_job"); // AD-080: open jobs are escrow jobs
     const job = this.normalise(b.job);
     if (!b.buyer || !isAddress(b.buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that will fund the escrow) required");
     const buyer = getAddress(b.buyer);
@@ -227,6 +228,7 @@ export class OpenJobs {
    * (provider = claimer) the buyer funds; the claim lapses if unfunded by then.
    */
   async claim(id, b = {}) {
+    assertExchangeEscrowOpen("exchange.claim_job"); // AD-080: a claim creates an escrow order
     let r = this._sync(this._row(id));
     if (!b.claimer || !isAddress(b.claimer, { strict: false })) throw new ExchangeError(400, "claimer (EVM address; becomes the escrow provider and is paid on a complete verdict) required");
     const claimer = getAddress(b.claimer);

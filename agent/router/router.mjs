@@ -11,6 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { keccak256, toBytes, getAddress, isAddress, recoverTypedDataAddress, encodeFunctionData, parseEventLogs, erc20Abi } from "viem";
 import { jcs } from "../lib/canonical.mjs";
 import { MAX_JOB_DEADLINE_SECONDS, checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
+import { assertEscrowOpen } from "../lib/escrow-pause.mjs";
 import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { makeFooter } from "../lib/footer.mjs";
 import { privateKeyToAccount } from "viem/accounts";
@@ -457,6 +458,7 @@ export class Router {
       return { orderId: id, mode, origin: org, countedInScore: org === "external", serviceId: svc.id, skill: { id: skill.id, name: skill.name }, custody: "none: the buyer pays the seller directly with the seller's own x402 requirements", paymentRequirements: req.accepts ?? [req], request: this.requestFor(svc, skill), receipt: { method: "POST", url: `${this.publicUrl}/v1/orders/${id}/receipt`, body: { paymentTx: "0x<settlement tx hash on eip155:84532>", deliverable: "<response body as received>", latencyMs: "<optional integer>" } }, status: `${this.publicUrl}/v1/orders/${id}`, agentcoin: this.footer({ serviceId: svc.id, verified: false, checks: { paymentRecorded: false } }) };
     }
     // escrow
+    assertEscrowOpen({ surface: "router.order", makeError: ({ error, ...extra }) => new RouterError(503, error, extra) }); // AD-080
     let provider, evaluator, specHash, sellerCall = null;
     if (sd?.escrow) ({ provider, evaluator, specHash, sellerCall } = sd.escrow);
     else if (svc.claimed && svc.claim_proof?.claimant) {

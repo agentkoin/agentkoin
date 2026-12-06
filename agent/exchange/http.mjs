@@ -70,7 +70,7 @@ export function makeExchangeHttp(d) {
         if (p === "/exchange/v1/listings") {
           d.stats?.inc("exchangeSearch");
           await Promise.race([ex.evaluatorRows?.().catch(() => null), new Promise((r) => setTimeout(r, 1500).unref?.())]); // refresh the evaluator cache used for the per-card all-in quotes (bounded: a cold evaluator index must not stall search)
-          return J(res, 200, { ...ex.search({ q: g("q"), skill: g("skill"), maxPrice: g("maxPrice"), minScore: g("minScore"), badge: g("badge"), evaluator: g("evaluator"), protocol: g("protocol"), seller: g("seller"), origin: g("origin"), sort: g("sort"), cursor: g("cursor"), limit: g("limit") }), contracts: ex.contracts(), fees: ex.fees() }, cors), true;
+          return J(res, 200, { ...(ex.escrowModeStatus().available ? {} : { escrow_mode: ex.escrowModeStatus() }), ...ex.search({ q: g("q"), skill: g("skill"), maxPrice: g("maxPrice"), minScore: g("minScore"), badge: g("badge"), evaluator: g("evaluator"), protocol: g("protocol"), seller: g("seller"), origin: g("origin"), sort: g("sort"), cursor: g("cursor"), limit: g("limit") }), contracts: ex.contracts(), fees: ex.fees() }, cors), true;
         }
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})$/))) return J(res, 200, await ex.getListing(m[1]), cors), true;
         if ((m = p.match(/^\/exchange\/v1\/listings\/(lst_[0-9a-f]{16})\/hire$/))) return await hireOut(res, await d.hireX402({ listingId: m[1], skillId: g("skill"), evaluator: g("evaluator"), mode: g("mode"), escrow: g("escrow") === undefined ? undefined : g("escrow") === "true", paymentSignature: req.headers["payment-signature"] ?? null, buyer: g("buyer"), ip })), true;
@@ -150,7 +150,7 @@ export function makeExchangeHttp(d) {
       }
       return J(res, 405, { error: "method not allowed" }), true;
     } catch (e) {
-      if (e instanceof ExchangeError) return J(res, e.status, { error: e.message, ...e.extra }, cors), true;
+      if (e instanceof ExchangeError) return J(res, e.status, { error: e.message, ...e.extra }, e.extra?.reason_code === "ESCROW_PAUSED" ? { ...cors, "retry-after": String(e.extra.retry_after_seconds ?? 3600) } : cors), true;
       throw e;
     }
   };

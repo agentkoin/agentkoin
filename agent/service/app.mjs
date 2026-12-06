@@ -49,7 +49,7 @@ import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escro
 import { ExposureAlert, makeExposureWatcher } from "./exposure-alert.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
-import { Exchange, ExchangeError, exchangeFee, usdc as usdcStr } from "../exchange/exchange.mjs";
+import { Exchange, ExchangeError, assertExchangeEscrowOpen, exchangeFee, usdc as usdcStr } from "../exchange/exchange.mjs";
 import { OpenJobs } from "../exchange/openjobs.mjs";
 import { Beta } from "../exchange/beta.mjs";
 import { OrderIntents } from "../exchange/orderintent.mjs";
@@ -63,6 +63,7 @@ import { resolveExchangeFeeRecipient, TESTNET, netCopy, netHide, JUDGE_KIT_REF, 
 import { assertNotSanctioned, sdnMatch } from "../lib/ofac.mjs";
 import { headerCopy } from "../lib/header402.mjs";
 import { makeChainCache, FRESH_MS_DEFAULT, STALE_MS_DEFAULT } from "../lib/chain-cache.mjs";
+import { configureEscrowPause, escrowPaused as escrowPausedAsync, escrowPauseFlagFromEnv, escrowPausedProblem, escrowPauseStatus, escrowPausedRefusals, refreshEscrowPause, EscrowPausedError } from "../lib/escrow-pause.mjs";
 import { DeadlineTooFarError, deadlineProblem, deadlineSecondsProblem, deadlineRefusals, capOwnDeadlineSeconds } from "../lib/deadline-limit.mjs";
 import { agcConfig, agcExactRequirements, isAgcExact, orderAccepts, agcSwapEntry, agcExactPaymentRecord, agcSwapPaymentRecord, agcReserve, agcQuoteParams, AGC_ABI } from "../lib/agc.mjs";
 import { multiAssetConfig, parseQuoteParams, fxQuote, QuoteBook, QuoteError, swapRequirements, slimSwapForHeader, verifySwapPayload, settlementFromReceipt, paymentRecord, paymentFromReceipt, resolveAsset, SETTLER_ABI, BASE_SEPOLIA } from "../lib/multiasset.mjs";
@@ -890,6 +891,7 @@ export function createApp(opts = {}) {
       const m = exchange.resolveMode({ mode, escrow });
       if (m === "direct") throw new ExchangeError(400, "direct_not_via_x402_hire", { code: "DIRECT_USE_ORDERS", detail: "x402 hire opens an escrow job; for direct pay POST /exchange/v1/orders with mode \"direct\"", orders: { method: "POST", url: URL_("/exchange/v1/orders"), body: { listing_id: listingId, skill_id: skillId ?? "<skill_id>", mode: "direct", buyer: "<address>" } }, options: exchange.modeOptions() });
     }
+    assertExchangeEscrowOpen(orderId ? "exchange.x402_pay" : "exchange.x402_hire"); // AD-080
     let offer, reqs, resource, provider, evAddr, sellerSide = { seller: order?.seller ?? null };
     if (order && listingId.startsWith("oj_")) {
       // open-jobs board order: provider = claimer, evaluator/amount/spec fixed at claim time
@@ -2335,6 +2337,20 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     : null;
   const RTOOLS = [...routerTools(toolCtx), ...(done?.tools ?? [])];
   const A2A_ADVERTISED = RTOOLS.map((t) => t.name);
+  // AD-080: escrow pause mode = AGENTCOIN_ESCROW_PAUSED=1 (operator flag) OR JobEscrow.paused() on chain (60 s cache)
+  configureEscrowPause({
+    flag: opts.escrowPaused ?? escrowPauseFlagFromEnv(env),
+    readPaused: opts.escrowPausedRead !== undefined ? opts.escrowPausedRead : () => read(contracts().escrow, "paused"),
+    ttlMs: opts.escrowPausedTtlMs ?? 60_000,
+    contract: (() => { try { return getAddress(contracts().escrow.address); } catch { return null; } })(),
+    directAvailable: () => exchange?.escrowMode === "optin",
+  });
+  refreshEscrowPause().catch(() => {});
+  if (opts.escrowPausedRead !== null) setInterval(() => refreshEscrowPause().catch(() => {}), opts.escrowPausedTtlMs ?? 60_000).unref(); // keep the cached paused() warm
+  const pausedOut = (res, surface) => {
+    const b = escrowPausedProblem({ surface });
+    return b ? (json(res, 503, b, { "Retry-After": String(b.retry_after_seconds) }), true) : false;
+  };
   const exchangeHttp = makeExchangeHttp({
     exchange, json, send: send_, stats, version: VERSION, links, mcpTools: () => RTOOLS,
     readBody: readBodyBuf, hireX402: exchangeHireX402, payView: exchangePayView, caps: contractCaps, isOperatorCheck: (req) => isOperatorCheck(req, { trustProxy: cfg.trustProxy }), afterFunding, afterDeliverable: (id) => afterDeliverable(id),
@@ -2366,6 +2382,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && COPY_ROUTES.test(p)) res.__copy = true;
     if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
     if (req.method === "HEAD" && p === "/v1/notarize") {
+      if (pausedOut(res, "notary")) return; // AD-080: the notary's payment opens an escrow job
       const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
       if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
       const cr = critFrom(u);
@@ -2548,7 +2565,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       }
       if (req.method === "GET") {
         if (p === "/healthz") return json(res, 200, { ok: true });
+        if (p === "/v1/escrow/status") return await escrowPausedAsync(), json(res, 200, { ...escrowPauseStatus(), refusals: escrowPausedRefusals() }, { "cache-control": "no-store" }); // AD-080
         if (p === "/v1/notarize") {
+          if (pausedOut(res, "notary")) return; // AD-080
           const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
           if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
           const cr = critFrom(u);
@@ -2740,6 +2759,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         if (p === "/v1/notarize") {
           const hdr = req.headers["payment-signature"];
           if (!hdr) {
+            if (pausedOut(res, "notary")) return; // AD-080
             const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
             if (ch.error) return json(res, 400, { error: ch.error, evaluators: links.evaluators });
             const cr = critFrom(u);
@@ -2763,6 +2783,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             return json(res, 400, { error: "PAYMENT-SIGNATURE is not base64 JSON" });
           }
           const scheme = pp?.accepted?.scheme;
+          // AD-080: refuse before any settle would open a new escrow job; a job the payer already opened on chain (agentcoin-escrow) is still served
+          if (scheme !== "agentcoin-escrow" && pausedOut(res, "notary")) return;
           const choice = scheme === "agentcoin-escrow" ? { ev: null } : await resolveEvaluator(chosenFrom(u, pp));
           if (choice.error) return json(res, 400, { error: choice.error, evaluators: links.evaluators });
           const cr = critFrom(u, pp);
@@ -2924,6 +2946,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           }
           const { paymentPayload, paymentRequirements } = b ?? {};
           stats.inc(p.endsWith("verify") ? "facilitatorVerify" : "facilitatorSettle");
+          const paused = escrowPausedProblem({ surface: "facilitator" }); // AD-080: settle into an EscrowDepositRoute opens an escrow job
+          if (paused) { const { error: pe, ...px } = paused; return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: `${paused.reason_code}: ${pe}`, ...px } : { success: false, errorReason: `${paused.reason_code}: ${pe}`, transaction: "", network: paymentRequirements?.network ?? null, ...px }); }
           const rc = await factoryRouteCheck(paymentRequirements).catch((e) => ({ ok: false, reason: String(e.shortMessage ?? e.message).slice(0, 200) }));
           if (!rc.ok) return json(res, 200, p.endsWith("verify") ? { isValid: false, invalidReason: rc.reason, ...(rc.extra ?? {}) } : { success: false, errorReason: rc.reason, transaction: "", network: paymentRequirements?.network ?? null, ...(rc.extra ?? {}) });
           const v = await verifyExactFull(paymentPayload, paymentRequirements);
@@ -3036,6 +3060,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       }
       return json(res, 405, { error: "method not allowed" });
     } catch (e) {
+      if (e instanceof EscrowPausedError || ((e instanceof RouterError || e instanceof ExchangeError) && e.extra?.reason_code === "ESCROW_PAUSED")) return json(res, e.status, { error: e.message, ...e.extra }, { "Retry-After": String(e.extra?.retry_after_seconds ?? 3600) });
       if (e instanceof RouterError || e instanceof ExchangeError || e instanceof DeadlineTooFarError) return json(res, e.status, { error: e.message, ...e.extra });
       if (e?.name === "ChainUnavailableError") return json(res, 503, { error: e.message, ...e.body }, { "Retry-After": String(e.retryAfterSeconds) });
       if (e.status) return json(res, e.status, { error: e.message, ...(e.reason ? { reason: e.reason } : {}) });

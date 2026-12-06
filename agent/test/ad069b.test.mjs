@@ -103,7 +103,7 @@ const rpc = http.createServer((req, res) => {
       let d; try { d = decodeFunctionData({ abi: ALL, data: m.params[0].data }); } catch { return { jsonrpc: "2.0", id: m.id, error: { code: 3, message: "execution reverted", data: "0x" } }; }
       seen[d.functionName] = (seen[d.functionName] ?? 0) + 1;
       const f = ALL.find((x) => x.name === d.functionName);
-      const v = f.outputs.length === 1 ? val(f.outputs[0]) : f.outputs.map(val);
+      const v = d.functionName === "paused" ? false : f.outputs.length === 1 ? val(f.outputs[0]) : f.outputs.map(val); // AD-080: the escrow is not paused here
       return ok(encodeFunctionResult({ abi: ALL, functionName: d.functionName, result: v }));
     };
     res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(Array.isArray(q) ? q.map(one) : one(q)));

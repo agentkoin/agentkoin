@@ -9,6 +9,7 @@ import { quote, jobStatus, envelope } from "../lib/protocol.mjs";
 import { evaluatorReputation } from "../lib/indexer.mjs";
 import { verifyDocument } from "../lib/verify.mjs";
 import { checkDeadlineSeconds } from "../lib/deadline-limit.mjs";
+import { assertEscrowOpen } from "../lib/escrow-pause.mjs";
 
 const uint = z.string().regex(/^[0-9]+$/).describe("unsigned integer, decimal string");
 const usdc = z.string().regex(/^[0-9]+$/).describe("USDC base units (6 decimals), decimal string");
@@ -225,6 +226,7 @@ export const TOOLS = [
 
 /** A-6: build unsigned approve + createAndFund txs. Server-side signing only behind AGENTCOIN_DEMO_SIGN=1. */
 export async function openJob(a) {
+  assertEscrowOpen({ surface: "mcp.raw_escrow_job" }); // AD-080
   const c = contracts();
   const specHash = a.specHash ?? (a.spec ? keccak256(toBytes(a.spec)) : null);
   if (!specHash) throw new Error("specHash or spec required");

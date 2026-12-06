@@ -90,6 +90,8 @@ const tie = (id, seed) => createHash("sha256").update(`${seed}:${id}`).digest().
 const TERMINAL = new Set(["Settled", "Expired", "Cancelled"]);
 const STATE_OUTCOME = { Completed: "complete", Rejected: "reject", Partial: "partial" };
 
+import { assertEscrowOpen, escrowPausedSync, ESCROW_PAUSED, ESCROW_PAUSED_MESSAGE } from "../lib/escrow-pause.mjs";
+
 export class ExchangeError extends Error {
   constructor(status, message, extra = {}) {
     super(message);
@@ -97,6 +99,10 @@ export class ExchangeError extends Error {
     this.extra = extra;
   }
 }
+
+/** AD-080: ESCROW_PAUSED as an ExchangeError (status 503, uniform body in `extra`). */
+export const exchangePausedError = ({ error, ...extra }) => new ExchangeError(503, error, extra);
+export const assertExchangeEscrowOpen = (surface) => assertEscrowOpen({ surface, makeError: exchangePausedError });
 
 /** AD-076: DEADLINE_TOO_FAR as an ExchangeError (status 400, uniform body in `extra`). */
 export const exchangeDeadlineError = ({ error, ...extra }) => new ExchangeError(400, error, extra);
@@ -232,10 +238,20 @@ export class Exchange {
   bpsFor(mode) {
     return mode === "escrow" && this.escrowMode === "optin" ? this.escrowFeeBps : this.feeBps;
   }
+  /** AD-080: escrow-mode availability (paused by the operator flag or JobEscrow.paused()). */
+  escrowModeStatus() {
+    return escrowPausedSync()
+      ? { available: false, reason_code: ESCROW_PAUSED, retryable: true, message: ESCROW_PAUSED_MESSAGE, direct_mode_available: this.escrowMode === "optin" }
+      : { available: true };
+  }
+  /** Modes this instance offers by configuration (fee terms and quotes use this, so they do not change while escrow is paused). */
+  configuredModes() {
+    return this.escrowMode === "optin" ? ["escrow", "direct"] : ["escrow"];
+  }
   modeOptions() {
     const direct = this.escrowMode === "optin";
     return [
-      { mode: "escrow", available: true, fee_bps: Number(this.bpsFor("escrow")), fee_min: String(this.feeMin), evaluator: "staked EvaluatorRegistry evaluator judges the deliverable against pinned criteria", refund: "reject verdict, missed verdict or missed deadline refunds the buyer from JobEscrow", appeal: this.appeal(), request: { orders: { mode: "escrow" }, hireX402: "POST /exchange/v1/listings/{listing_id}/hire?skill={skill_id}&mode=escrow" } },
+      { mode: "escrow", available: !escrowPausedSync(), ...(escrowPausedSync() ? { unavailable: ESCROW_PAUSED_MESSAGE, reason_code: ESCROW_PAUSED, retryable: true } : {}), fee_bps: Number(this.bpsFor("escrow")), fee_min: String(this.feeMin), evaluator: "staked EvaluatorRegistry evaluator judges the deliverable against pinned criteria", refund: "reject verdict, missed verdict or missed deadline refunds the buyer from JobEscrow", appeal: this.appeal(), request: { orders: { mode: "escrow" }, hireX402: "POST /exchange/v1/listings/{listing_id}/hire?skill={skill_id}&mode=escrow" } },
       { mode: "direct", available: direct, fee_bps: Number(this.feeBps), fee_min: String(this.feeMin), evaluator: null, refund: "none through AgentKoin", appeal: "none (direct pay)", request: { orders: { mode: "direct" }, hireX402: "not available: x402 hire settles into an escrow route; use POST /exchange/v1/orders with mode direct" }, ...(direct ? {} : { unavailable: "this instance is escrow-only (AGENTCOIN_ESCROW_DEFAULT=always)" }) },
     ];
   }
@@ -526,7 +542,7 @@ export class Exchange {
       ev = this._pickEvaluator(this.evCache, r, s, {});
     } catch {}
     const out = {};
-    for (const m of this.modeOptions().filter((x) => x.available).map((x) => x.mode)) {
+    for (const m of this.configuredModes()) {
       const fee = this.feeRecipient ? exchangeFee(s.price, this.bpsFor(m), this.feeMin) : 0n;
       const evf = m === "escrow" && ev ? this.evaluatorFacts(ev.address, { seller: r.seller, provider: this.provider(r) }) : null;
       out[m] = { ...this.checkoutHead({ mode: m, total: BigInt(s.price) + fee, evaluator: evf }), price_usdc: usdc(s.price), fee_usdc: usdc(fee), fee_bps: Number(this.bpsFor(m)), ...(m === "escrow" && !ev ? { evaluator_note: "no eligible evaluator in the cached registry view; GET the listing for a live pick" } : {}) };
@@ -538,7 +554,7 @@ export class Exchange {
     const tr = rec ?? this.trackRecord(r.seller, { asSeller: true });
     return {
       listing_id: r.id, seller: r.seller, title: d.title, status: r.status, origin: r.origin, protocols: d.protocols, endpoint: d.endpoint,
-      network: this.networkLabel, appeal: this.appeal(), modes: this.modeOptions().filter((x) => x.available).map((x) => x.mode),
+      network: this.networkLabel, appeal: this.appeal(), modes: this.modeOptions().filter((x) => x.available).map((x) => x.mode), ...(escrowPausedSync() ? { escrow_mode: this.escrowModeStatus() } : {}),
       skills: d.skills.map((s) => {
         const q = this.cardQuotes(r, s);
         const first = q.escrow ?? q.direct;
@@ -615,7 +631,8 @@ export class Exchange {
     const skills = [];
     for (const s of d.skills) {
       let x402 = null;
-      if (withX402 && r.status === "active") {
+      if (withX402 && r.status === "active" && escrowPausedSync()) x402 = { unavailable: ESCROW_PAUSED_MESSAGE, reason_code: ESCROW_PAUSED, retryable: true }; // AD-080
+      else if (withX402 && r.status === "active") {
         try {
           const ev = await this.selectEvaluator(r, s, { buyer: null, evaluator: null });
           x402 = { mode: "escrow", evaluator: ev.address, accepts: [await this.exactRequirements(r, s, ev.address)] };
@@ -640,7 +657,7 @@ export class Exchange {
       });
     }
     return {
-      network: this.networkLabel, appeal: this.appeal(), modes: this.modeOptions().filter((x) => x.available).map((x) => x.mode),
+      network: this.networkLabel, appeal: this.appeal(), modes: this.modeOptions().filter((x) => x.available).map((x) => x.mode), ...(escrowPausedSync() ? { escrow_mode: this.escrowModeStatus() } : {}),
       listing_id: r.id, seller: r.seller, provider: this.provider(r), title: d.title, description: d.description, display_name: d.display_name ?? null, labels: d.labels,
       status: r.status, origin: r.origin, protocols: d.protocols, endpoint: d.endpoint, payTo: d.payTo, erc8004_id: d.erc8004_id,
       acceptable_evaluators: d.acceptable_evaluators, skills, created_at: iso(r.created_at), updated_at: iso(r.updated_at), metadata_hash: r.metadata_hash,
@@ -675,7 +692,7 @@ export class Exchange {
   }
   fees() {
     // AD-047d: when escrow and direct differ (optin), every top-level fee number is per mode; no single rate is shown
-    const byMode = Object.fromEntries(this.modeOptions().filter((x) => x.available).map((x) => [x.mode, Number(this.bpsFor(x.mode))]));
+    const byMode = Object.fromEntries(this.configuredModes().map((m) => [m, Number(this.bpsFor(m))]));
     const split = Object.keys(byMode).length > 1 && new Set(Object.values(byMode)).size > 1;
     const per = (fn) => (split ? Object.fromEntries(Object.entries(byMode).map(([m, b]) => [m, fn(BigInt(b))])) : fn(this.feeBps));
     return {
@@ -683,7 +700,7 @@ export class Exchange {
       exchangeFee: {
         bps: per((b) => Number(b)), percent: split ? Object.entries(byMode).map(([m, b]) => `${b / 100}% ${m}`).join(" / ") : `${Number(this.feeBps) / 100}%`, min: String(this.feeMin), minUsdc: String(Number(this.feeMin) / 1e6), minAppliesBelow: per((b) => (b > 0n ? String((this.feeMin * 10_000n) / b) : null)), cap: null, payer: "buyer", unit: "USDC base units (6 decimals)",
         rule: `fee = max(ceil(price * bps / 10000), ${this.feeMin}) with bps ${this.escrowMode === "optin" ? `${this.escrowFeeBps} for escrow orders and ${this.feeBps} for direct orders` : this.feeBps}, no cap; total charged to the buyer = price + fee; the seller receives the price`,
-        byMode: Object.fromEntries(this.modeOptions().filter((x) => x.available).map((x) => [x.mode, { bps: Number(this.bpsFor(x.mode)), min: String(this.feeMin), cap: null }])),
+        byMode: Object.fromEntries(this.configuredModes().map((m) => [m, { bps: Number(this.bpsFor(m)), min: String(this.feeMin), cap: null }])),
         firstJobFree: FIRST_JOB_FREE_RULE,
         recipient: this.feeRecipient, value: TESTNET ? "test USDC on Base Sepolia (testnet); no real value" : "Circle USDC on Base mainnet; real value",
         appliesTo: ["Exchange listing hires", "Exchange open-jobs board jobs"], notAppliedTo: ["JobEscrow protocol fee (feeBps 0)", "evaluator judging (evaluatorFeeBps 0)", "direct escrow jobs outside the Exchange (/v1/notarize, /v1/quote, createJob)"],
@@ -802,6 +819,7 @@ export class Exchange {
     const r = this._row(listing_id);
     if (r.status !== "active") throw new ExchangeError(409, `listing is ${r.status}`);
     const m = this.resolveMode({ mode, escrow });
+    if (m === "escrow") assertExchangeEscrowOpen(`exchange.order:${channel}`); // AD-080
     if (!buyer || !isAddress(buyer, { strict: false })) throw new ExchangeError(400, "buyer (EVM address that funds the escrow) required");
     buyer = getAddress(buyer);
     const skill = this._skill(r, skill_id);
