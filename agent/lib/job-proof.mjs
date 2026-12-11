@@ -71,6 +71,10 @@ export const ESCROW_ABI = parseAbi([
   "event Verdict(uint256 indexed jobId, address indexed evaluator, uint8 outcome, uint16 payoutBps, bytes32 reasonHash)",
   "event Settled(uint256 indexed jobId, uint16 payoutBps)",
   "event Ruled(uint256 indexed jobId, address indexed arbitrator, uint16 verdictPayoutBps, uint16 rulingPayoutBps, bool overturned)",
+  "event Refunded(uint256 indexed jobId, address indexed client, uint256 amount)",
+  "event JobExpired(uint256 indexed jobId)",
+  "event JobCancelled(uint256 indexed jobId)",
+  "event VerdictTimedOut(uint256 indexed jobId, address indexed evaluator, uint256 slashed)",
 ]);
 const REGISTRY_ABI = parseAbi([
   "function minStake() view returns (uint256)",
@@ -142,8 +146,22 @@ function eventIn(facts, escrow, name, jobId) {
   return hit ? { ...hit.args, logIndex: hit.logIndex, name } : null;
 }
 
+/** AD-084: how the job ended, from on-chain state plus the events found. Values:
+ *  settled | expired_refunded (no submission, deadline passed) | verdict_timeout_refunded (submitted, no verdict within evalWindow;
+ *  evaluator slashed) | cancelled_refunded | cancelled | instant_released | pending (not terminal yet). An Expired job whose refund
+ *  event was not located still reads expired_refunded / verdict_timeout_refunded from state (the contract refunds in the same call). */
+export function resolutionOf(job, { timedOut = false, refunded = false } = {}) {
+  switch (job?.state) {
+    case "Settled": return "settled";
+    case "Expired": return timedOut || job.submittedAt > 0 ? "verdict_timeout_refunded" : "expired_refunded";
+    case "Cancelled": return refunded ? "cancelled_refunded" : "cancelled";
+    case "Completed": return job.instant ? "instant_released" : "pending";
+    default: return "pending";
+  }
+}
+
 /**
- * Gather every fact a proof needs. `hints` = { fundTx, submitTx, verdictTx, settleTx, criteriaUrls[], deliverableUrls[] } (all optional).
+ * Gather every fact a proof needs. `hints` = { fundTx, submitTx, verdictTx, settleTx, refundTx, criteriaUrls[], deliverableUrls[] } (all optional).
  * Returns evidence; never throws for a missing optional part (the matching check reports it).
  */
 export async function collect({ client, escrow, jobId, hints = {}, window = 200, fetchBytes = fetchBytesDefault, fetchJson = null, sourcify = true, maxCalls = 60, sourcifyUrl = "https://sourcify.dev/server/v2/contract", logs = true }) {
@@ -262,6 +280,37 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       if (rl) ruled = { ...rl, tx: f };
     }
   }
+  // --- refund without settlement (AD-084): Expired (claimRefund / cancel after deadline / timeoutRelease) or Cancelled ---
+  // The contract emits Refunded(jobId, client, amount) in the same tx as JobExpired / JobCancelled; a settled job's client leg
+  // (if any) is a Refunded event inside the Settled tx.
+  let refund = null;
+  let refundTrigger = null;
+  let timedOut = null;
+  if (ev.job.state === "Expired" || ev.job.state === "Cancelled") {
+    const trig = ev.job.state === "Expired" ? "JobExpired" : "JobCancelled";
+    let f = await getFacts(hints.refundTx);
+    let e = eventIn(f, escrow, "Refunded", id);
+    let t = eventIn(f, escrow, trig, id);
+    if (!e && !t && logs) {
+      // earliest block the terminal tx can be in: claimRefund/cancel need block.timestamp >= deadline, timeoutRelease needs > submittedAt + evalWindow
+      let start = created ? created.tx.blockNumber : dep;
+      if (ev.job.state === "Expired") {
+        const evalWindow = cfg ? Number(cfg.evalWindow) : 0;
+        const ts = ev.job.submittedAt > 0 ? ev.job.submittedAt + evalWindow + 1 : ev.job.deadline;
+        if (ts > 0) { const b = await blockAtOrAfter(client, ts, { lo: start }); if (b > start) start = b; }
+      }
+      const r = await findLogs({ address: escrow, event: trig, jobId: id, from: start, to: head.number, window: W, maxCalls });
+      const lg = r.logs[0];
+      if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Refunded", id); t = eventIn(f, escrow, trig, id); }
+    }
+    if (t) refundTrigger = { ...t, tx: f };
+    if (e) refund = { ...e, tx: f, trigger: trig };
+    const vt = t ? eventIn(f, escrow, "VerdictTimedOut", id) : null;
+    if (vt) timedOut = { evaluator: getAddress(vt.evaluator), slashed: String(vt.slashed) };
+  } else if (settled) {
+    const e = eventIn(settled.tx, escrow, "Refunded", id);
+    if (e) refund = { ...e, tx: settled.tx, trigger: "Settled" };
+  }
   // --- payment path inside the fund tx ---
   let payment = null;
   if (created) {
@@ -286,7 +335,10 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       facilitator: routeIn || !first || same(first.args.from, ev.job.client) ? (same(tf.from, ev.job.client) ? null : tf.from) : tf.from,
     };
   }
-  ev.txs = { fund: created && { hash: created.tx.hash, block: String(created.tx.blockNumber), logIndex: created.logIndex, event: "JobCreated" }, submit: submit && { hash: submit.tx.hash, block: String(submit.tx.blockNumber), logIndex: submit.logIndex, event: "JobSubmitted", from: submit.tx.from }, verdict: verdict && { hash: verdict.tx.hash, block: String(verdict.tx.blockNumber), logIndex: verdict.logIndex, event: "Verdict", from: verdict.tx.from }, settle: settled && { hash: settled.tx.hash, block: String(settled.tx.blockNumber), logIndex: settled.logIndex, event: "Settled", from: settled.tx.from } };
+  ev.txs = { fund: created && { hash: created.tx.hash, block: String(created.tx.blockNumber), logIndex: created.logIndex, event: "JobCreated" }, submit: submit && { hash: submit.tx.hash, block: String(submit.tx.blockNumber), logIndex: submit.logIndex, event: "JobSubmitted", from: submit.tx.from }, verdict: verdict && { hash: verdict.tx.hash, block: String(verdict.tx.blockNumber), logIndex: verdict.logIndex, event: "Verdict", from: verdict.tx.from }, settle: settled && { hash: settled.tx.hash, block: String(settled.tx.blockNumber), logIndex: settled.logIndex, event: "Settled", from: settled.tx.from },
+    refund: refund ? { hash: refund.tx.hash, block: String(refund.tx.blockNumber), logIndex: refund.logIndex, event: "Refunded", from: refund.tx.from, recipient: getAddress(refund.client), amount: String(refund.amount), token: USDC_BY_CHAIN[ev.chainId] ?? null, trigger: refund.trigger, ...(timedOut ? { verdictTimedOut: timedOut } : {}) } : null };
+  if (!ev.txs.refund && refundTrigger) ev.txs.terminal = { hash: refundTrigger.tx.hash, block: String(refundTrigger.tx.blockNumber), logIndex: refundTrigger.logIndex, event: refundTrigger.name, from: refundTrigger.tx.from };
+  ev.resolution = resolutionOf(ev.job, { settled: !!settled, refunded: !!refund, timedOut: !!timedOut, terminalFound: !!(refund || refundTrigger) });
   ev.created = created && { blockNumber: String(created.tx.blockNumber), amount: String(created.amount), client: created.client, provider: created.provider, evaluator: created.evaluator, specHash: created.specHash, deadline: Number(created.deadline) };
   ev.submit = submit && { provider: submit.provider, deliverableHash: submit.deliverableHash, timestamp: submit.tx.timestamp, blockNumber: String(submit.tx.blockNumber) };
   ev.verdict = verdict && { evaluator: verdict.evaluator, outcome: OUTCOMES[verdict.outcome], payoutBps: Number(verdict.payoutBps), reasonHash: verdict.reasonHash, txFrom: verdict.tx.from, timestamp: verdict.tx.timestamp, blockNumber: String(verdict.tx.blockNumber) };
@@ -306,6 +358,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   if ((ev.job.submittedAt > 0 || ev.job.state === "Submitted") && !submit) missing.push("submit");
   if (ev.job.verdictAt > 0 && !verdict) missing.push("verdict");
   if (ev.job.state === "Settled" && !settled) missing.push("settle");
+  if (ev.job.state === "Expired" && !refund) missing.push("refund");
   ev.historyUnavailable = missing.length > 0 && (!logs || !!ev.logReadError);
   if (ev.historyUnavailable) ev.historyMissing = missing;
 
@@ -427,6 +480,15 @@ export function evaluateChecks(ev) {
     const s = ev.settled;
     add("settlement", "Settled(jobId, payoutBps) was emitted and equals the job's payoutBps", "locate the Settled log after verdictAt + challengeWindow", { payoutBps: j.payoutBps }, s && { payoutBps: s.payoutBps }, pass(!!s && s.payoutBps === j.payoutBps));
   } else add("settlement", "Settled event", "job not settled", null, null, "skip", `job state is ${j.state}`);
+  // refund without settlement (AD-084)
+  if (j.state === "Expired") {
+    const r = ev.txs?.refund;
+    add("refund", "Refunded(jobId, client, amount) was emitted with JobExpired; recipient is job.client and amount is job.amount", "locate the JobExpired log (at or after the deadline, or after submittedAt + evalWindow); the same tx holds Refunded(jobId, client, amount)", { recipient: j.client, amount: j.amount }, r && { recipient: r.recipient, amount: r.amount, hash: r.hash, block: r.block }, pass(!!r && same(r.recipient, j.client) && String(r.amount) === String(j.amount)));
+  } else if (j.state === "Cancelled") {
+    const r = ev.txs?.refund;
+    if (r) add("refund", "Refunded(jobId, client, amount) was emitted with JobCancelled; recipient is job.client and amount is job.amount", "locate the JobCancelled log; the same tx holds Refunded(jobId, client, amount)", { recipient: j.client, amount: j.amount }, { recipient: r.recipient, amount: r.amount, hash: r.hash, block: r.block }, pass(same(r.recipient, j.client) && String(r.amount) === String(j.amount)));
+    else add("refund", "Refunded event", "no Refunded event located for this cancelled job (an Open job cancels without a refund)", null, null, "skip", "no refund located");
+  }
   // evaluator stake
   const e = ev.evaluator;
   if (e?.stake !== undefined) add("evaluator-stake", "the evaluator had at least minStake in the registry at the verdict block", "EvaluatorRegistry.evaluatorInfo(evaluator).stake and minStake read at the verdict block", { minStake: e.minStake }, { stake: e.stake, atBlock: e.atBlock }, pass(BigInt(e.stake) >= BigInt(e.minStake)));
@@ -447,7 +509,7 @@ export function proofBundle(ev, extra = {}) {
   return {
     schema: PROOF_SCHEMA,
     escrow: ev.escrow, escrowVersion: ev.escrowVersion, chainId: ev.chainId, jobId: ev.jobId, blockNumber: ev.blockNumber,
-    job: ev.job, txs: ev.txs,
+    job: ev.job, resolution: ev.resolution ?? null, txs: ev.txs,
     payment: ev.payment && { scheme: ev.payment.path, amount: ev.payment.amount, payer: ev.payment.client, payTo: ev.payment.route ?? ev.escrow, depositRoute: ev.payment.route, facilitator: ev.payment.facilitator, token: ev.payment.token, fundTx: ev.payment.txHash, transfers: ev.payment.transfers },
     criteria: { specHash: ev.criteria?.specHash, url: ev.criteria?.url ?? null, byteLength: ev.criteria?.length ?? null, hashAlgorithm: ev.criteria?.url ? "sha256" : "keccak256(default notary spec text)", ...(ev.criteria?.url ? {} : { defaultSpecText: NOTARY_SPEC_TEXT }) },
     deliverable: { deliverableHash: ev.deliverable?.deliverableHash, url: ev.deliverable?.url ?? null, byteLength: ev.deliverable?.length ?? null, hashAlgorithm: ev.deliverable?.hashAlgorithm ?? null },

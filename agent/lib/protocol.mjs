@@ -201,7 +201,7 @@ export async function jobHistory(c, id, state, head, fromBlock, { logs = LOG_REA
     if (evidence.length) sources.push("cache");
   }
   const seen = new Set(evidence.map((e) => `${String(e.txHash).toLowerCase()}:${e.logIndex}`));
-  const hashes = [...new Set(["fundTx", "submitTx", "verdictTx", "settleTx"].map((k) => hints?.[k]).filter((h) => TX_HASH.test(String(h ?? ""))).map((h) => h.toLowerCase()))];
+  const hashes = [...new Set(["fundTx", "submitTx", "verdictTx", "settleTx", "refundTx"].map((k) => hints?.[k]).filter((h) => TX_HASH.test(String(h ?? ""))).map((h) => h.toLowerCase()))];
   for (const h of hashes) {
     let rc;
     try { rc = await getReceipt(h); } catch { continue; }

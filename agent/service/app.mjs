@@ -1360,11 +1360,11 @@ export function createApp(opts = {}) {
       for (const k of ["fundTx", "submitTx", "verdictTx", "settleTx"]) if (xh[k]) hints[k] = xh[k];
     }
     if (st?.kind === "exchange") {
-      for (const [k, v] of [["fundTx", st.settleTx], ["submitTx", st.submitTx], ["verdictTx", st.verdictTx], ["settleTx", st.finalizeTx]]) if (v && !hints[k]) hints[k] = v;
+      for (const [k, v] of [["fundTx", st.settleTx], ["submitTx", st.submitTx], ["verdictTx", st.verdictTx], ["settleTx", st.finalizeTx], ["refundTx", st.refundTx ?? st.timeoutTx]]) if (v && !hints[k]) hints[k] = v;
     } else if (xh) {
       // Exchange job with an outside evaluator: hints come from the order only
     } else if (st) {
-      Object.assign(hints, { fundTx: st.settleTx, submitTx: st.submitTx, verdictTx: st.verdictTx, settleTx: st.finalizeTx });
+      Object.assign(hints, { fundTx: st.settleTx, submitTx: st.submitTx, verdictTx: st.verdictTx, settleTx: st.finalizeTx, refundTx: st.refundTx ?? st.timeoutTx }); // AD-084: refund tx of an auto-refunded / timed-out job
       if (st.criteria) {
         hints.deliverableUrls.push(URL_("/v1/deliverables/" + st.criteria.id));
         hints.criteriaUrls.push(URL_("/v1/criteria/" + st.criteria.specHash.slice(2)));
@@ -1420,7 +1420,7 @@ export function createApp(opts = {}) {
     let out = bundleB;
     if (wallets().operatorKey) out = await signJobProof(bundleB, wallets().operatorKey, CHAIN_ID);
     else out = { ...jobProofWireForm(bundleB), signature: null };
-    if (["Settled", "Expired", "Cancelled"].includes(ev.job.state) && !ev.historyUnavailable) proofCache.set(key, out);
+    if (["Settled", "Expired", "Cancelled"].includes(ev.job.state) && !ev.historyUnavailable && !(ev.job.state === "Expired" && !ev.txs?.refund)) proofCache.set(key, out); // AD-084: an Expired proof without its refund tx is not cached
     return out;
   }
 
