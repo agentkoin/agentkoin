@@ -1372,6 +1372,7 @@ export function createApp(opts = {}) {
     } else if (isDefault) { hints.deliverableUrls.push(URL_("/v1/notarize/" + jobId)); // default-mode notarize jobs: receipt at the status URL
       if (NETWORK === "base-sepolia") Object.assign(hints, LEGACY_JOB_HINTS[escrow]?.[String(jobId)] ?? {}); // jobs 1-4 predate local job state: chain tx hashes found by an event scan
     }
+    if (hints.refundTx && !hints.refundTxSource) hints.refundTxSource = "store"; // AD-084: provenance reported in txs.refund.source
     return hints;
   }
   async function buildJobProof(escrowAddr, jobId) {

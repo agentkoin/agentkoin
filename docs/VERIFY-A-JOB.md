@@ -11,7 +11,7 @@ npx @agentkoin/judge-kit@testnet verify <jobId> [--escrow <addr>] [--rpc <url>] 
 (Inside the repo: `node agent/bin/agentkoin-verify.mjs <jobId> …`.)
 
 ## What the proof contains
-`agentkoin-job-proof/v1`: job state at `blockNumber`; `resolution` (`settled` | `expired_refunded` | `verdict_timeout_refunded` | `cancelled_refunded` | `cancelled` | `instant_released` | `pending`); `txs` (fund `JobCreated`, `JobSubmitted`, `Verdict`, `Settled`: hash, block, logIndex, event; `null` when the event did not happen); `txs.refund` (`Refunded` event: hash, block, logIndex, event, from, recipient, amount in USDC base units, token, trigger `JobExpired` | `JobCancelled` | `Settled`, and `verdictTimedOut {evaluator, slashed}` when `timeoutRelease` ended the job; `null` when no refund); `txs.terminal` (the `JobCancelled` tx of a cancel without a refund); `payment` (path, amount, payer, deposit route, facilitator);
+`agentkoin-job-proof/v1`: job state at `blockNumber`; `resolution` (`settled` | `expired_refunded` | `verdict_timeout_refunded` | `cancelled_refunded` | `cancelled` | `instant_released` | `pending`); `txs` (fund `JobCreated`, `JobSubmitted`, `Verdict`, `Settled`: hash, block, logIndex, event; `null` when the event did not happen); `txs.refund` (`Refunded` event: hash, block, logIndex, event, from, recipient, amount in USDC base units, token, trigger `JobExpired` | `JobCancelled` | `Settled`, `verdictTimedOut {evaluator, slashed}` when `timeoutRelease` ended the job, and `source`: how the tx was located (`store` = the service's job record, `hint` = the static known-refund list in job-proof.mjs, `logs` = an event-log search, `settle-tx` = the Settled tx itself); every located tx is verified from its receipt before it is shown; `null` when no refund); `refundHintRejected` (only present when a stored or listed refund tx failed receipt verification: hash, source, reason; it is then not shown as a refund); `txs.terminal` (the `JobCancelled` tx of a cancel without a refund); `payment` (path, amount, payer, deposit route, facilitator);
 `criteria` and `deliverable` (hash, URL, byte length, hash algorithm); `evaluator` (stake at the verdict block, `stosOperated`, track-record URL);
 `checks[]` = `{id, claim, how, expected}`; `signature` (EIP-191 over keccak256 of the RFC 8785 proof without `signature`; `kid` = `did:pkh:eip155:84532:<signer>#secp256k1`, the key in `/.well-known/jwks.json` and the agent card).
 
@@ -28,7 +28,7 @@ fetches the raw criteria and receipt bytes, and hashes them itself. It never nee
 | `submit-tx` | `JobSubmitted(jobId, provider, deliverableHash)` matches the job |
 | `verdict-signer` | the `Verdict` tx was sent by the job's evaluator; outcome and payout match |
 | `settlement` | `Settled(jobId, payoutBps)` emitted and equal to the job's payout |
-| `refund` | Expired or Cancelled job: `Refunded(jobId, client, amount)` emitted with `JobExpired` / `JobCancelled`; recipient is the job's client and amount is the job's amount |
+| `refund` | Expired or Cancelled job: `Refunded(jobId, client, amount)` emitted with `JobExpired` / `JobCancelled`; recipient is the job's client and amount is the job's amount; a failure names the reason (not located, or a rejected hint) |
 | `evaluator-stake` | evaluator stake ≥ registry `minStake` at the verdict block (skipped if the RPC lacks that state) |
 | `escrow-bytecode` | Sourcify reports an exact match for the escrow address |
 | `proof-signature`, `proof-claims:*` | the bundle is signed by the published key; its `expected` values equal the independent ones |

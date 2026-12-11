@@ -3,9 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { encodeEventTopics, encodeAbiParameters, parseAbi, getAddress } from "viem";
-import { collect, proofBundle, evaluateChecks, resolutionOf, ESCROW_ABI, USDC_BY_CHAIN } from "../lib/job-proof.mjs";
+import { collect, proofBundle, evaluateChecks, resolutionOf, ESCROW_ABI, USDC_BY_CHAIN, KNOWN_REFUND_TXS } from "../lib/job-proof.mjs";
 
-const ESCROW = getAddress("0xb647158de59588e1070d616bdb31459d610ce885"); // mainnet v0.6 (deployBlock 61301651)
+const ESCROW = getAddress("0x5555555555555555555555555555555555555555"); // not a known escrow (no KNOWN_REFUND_TXS entry unless a test adds one)
 const USDC = USDC_BY_CHAIN[8453];
 const CLIENT = getAddress("0x1111111111111111111111111111111111111111");
 const PROVIDER = getAddress("0x2222222222222222222222222222222222222222");
@@ -79,7 +79,7 @@ test("expired + refunded (job-1 style): txs.refund names the refund tx, resoluti
   const e = await run(client);
   assert.equal(e.job.state, "Expired");
   assert.equal(e.txs.settle, null);
-  assert.deepEqual(e.txs.refund, { hash: f.refund, block: "61705563", logIndex: 5, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "JobExpired" });
+  assert.deepEqual(e.txs.refund, { hash: f.refund, block: "61705563", logIndex: 5, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "JobExpired", source: "logs" });
   assert.equal(e.resolution, "expired_refunded");
   assert.equal(e.historyUnavailable, false);
   const b = proofBundle(e);
@@ -123,7 +123,7 @@ test("refunded without a verdict (submitted, evalWindow passed, timeoutRelease):
   assert.equal(e.txs.verdict, null);
   assert.equal(e.txs.settle, null);
   assert.equal(e.txs.submit.hash, sub);
-  assert.deepEqual(e.txs.refund, { hash: out, block: String(outB), logIndex: 4, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "JobExpired", verdictTimedOut: { evaluator: EVALUATOR, slashed: "500000" } });
+  assert.deepEqual(e.txs.refund, { hash: out, block: String(outB), logIndex: 4, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "JobExpired", source: "logs", verdictTimedOut: { evaluator: EVALUATOR, slashed: "500000" } });
   assert.equal(evaluateChecks(e).find((x) => x.id === "refund").status, "pass");
 });
 
@@ -174,7 +174,7 @@ test("settled after a Reject verdict: the client leg is named as txs.refund insi
   const e = await run(stubClient(f));
   assert.equal(e.resolution, "settled");
   assert.equal(e.txs.settle.hash, f.hashes.set);
-  assert.deepEqual(e.txs.refund, { hash: f.hashes.set, block: String(f.sB), logIndex: 3, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "Settled" });
+  assert.deepEqual(e.txs.refund, { hash: f.hashes.set, block: String(f.sB), logIndex: 3, event: "Refunded", from: RELAYER, recipient: CLIENT, amount: "10000", token: USDC, trigger: "Settled", source: "settle-tx" });
   assert.equal(e.settlement.toClient, "10000");
 });
 
@@ -210,4 +210,54 @@ test("pruned history (block headers unavailable, receipts served): the proof is 
   const e2 = await run(client); // no hint: the log search needs pruned headers -> noted, refund null, no throw
   assert.equal(e2.txs.refund, null);
   assert.ok(e2.errors.some((m) => m.startsWith("refund lookup")), JSON.stringify(e2.errors));
+});
+
+// ---- AD-084 hint list: provenance and verification ----
+const KEY = `8453:${ESCROW.toLowerCase()}`;
+test("known-refund list: used when the store has no refund hash; verified from the receipt; source hint", async () => {
+  const f = expiredFixture();
+  KNOWN_REFUND_TXS[KEY] = { "1": f.refund };
+  try {
+    const client = stubClient(f);
+    const e = await collect({ client, escrow: ESCROW, jobId: 1, logs: false, sourcify: false, fetchBytes: async () => { throw new Error("offline"); } });
+    assert.equal(client.calls.getLogs, 0);
+    assert.equal(e.txs.refund.hash, f.refund); assert.equal(e.txs.refund.source, "hint");
+    assert.equal(e.refundHintRejected, undefined);
+    assert.equal(evaluateChecks(e).find((c) => c.id === "refund").status, "pass");
+  } finally { delete KNOWN_REFUND_TXS[KEY]; }
+});
+
+test("store hint wins over the list and is reported as source store", async () => {
+  const f = expiredFixture();
+  KNOWN_REFUND_TXS[KEY] = { "1": H(0xdead) };
+  try {
+    const e = await collect({ client: stubClient(f), escrow: ESCROW, jobId: 1, hints: { refundTx: f.refund, refundTxSource: "store" }, logs: false, sourcify: false, fetchBytes: async () => { throw new Error("offline"); } });
+    assert.equal(e.txs.refund.source, "store"); assert.equal(e.refundHintRejected, undefined);
+  } finally { delete KNOWN_REFUND_TXS[KEY]; }
+});
+
+test("a listed tx that fails verification is not shown as a refund: refund null, refundHintRejected, check fails with the reason", async () => {
+  const f = expiredFixture();
+  const bad = H(0xbad1), wrongAmt = H(0xbad2);
+  f.txs[bad] = { from: RELAYER, blockNumber: 61_705_600n, logs: [L.expired(2n, 61_705_600n, bad, 0), L.refunded(2n, 61_705_600n, bad, 10000n, 1)] }; // another job's refund
+  f.txs[wrongAmt] = { from: RELAYER, blockNumber: 61_705_601n, logs: [L.expired(1n, 61_705_601n, wrongAmt, 0), L.refunded(1n, 61_705_601n, wrongAmt, 9999n, 1)] };
+  for (const [h, why] of [[bad, /no JobExpired\(jobId\)/], [wrongAmt, /recipient or amount differs/], [H(0x404), /not readable/]]) {
+    KNOWN_REFUND_TXS[KEY] = { "1": h };
+    try {
+      const e = await collect({ client: stubClient(f), escrow: ESCROW, jobId: 1, logs: false, sourcify: false, fetchBytes: async () => { throw new Error("offline"); } });
+      assert.equal(e.txs.refund, null);
+      assert.equal(e.refundHintRejected.hash, h); assert.equal(e.refundHintRejected.source, "hint"); assert.match(e.refundHintRejected.reason, why);
+      const c = evaluateChecks(e).find((x) => x.id === "refund");
+      assert.equal(c.status, "fail"); assert.match(c.reason, /rejected/);
+      assert.deepEqual(proofBundle(e).refundHintRejected, e.refundHintRejected);
+    } finally { delete KNOWN_REFUND_TXS[KEY]; }
+  }
+});
+
+test("known-refund list entries are well-formed (chainId:escrow keys, 32-byte tx hashes)", () => {
+  for (const [k, m] of Object.entries(KNOWN_REFUND_TXS)) {
+    assert.match(k, /^(8453|84532):0x[0-9a-f]{40}$/);
+    for (const [id, h] of Object.entries(m)) { assert.match(id, /^\d+$/); assert.match(h, /^0x[0-9a-f]{64}$/); }
+  }
+  assert.equal(KNOWN_REFUND_TXS["8453:0xb647158de59588e1070d616bdb31459d610ce885"]["1"], "0x08e9881304a3d07865c5419c540476c0e868dde40f3adb01822eb876964493df");
 });

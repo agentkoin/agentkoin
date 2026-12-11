@@ -13,6 +13,14 @@ export const ESCROWS = {
   "0xd6e00d3419c16a3bee1b8cc030a7062bf2014b2c": { version: "v0.6", deployBlock: 59708557 },
   "0xb647158de59588e1070d616bdb31459d610ce885": { version: "v0.6-mainnet", deployBlock: 61301651 }, // Base mainnet (8453)
 };
+// AD-084: refund txs of Expired jobs whose service job store has no refund hash, found once by read-only lookups (explorer log index for
+// JobExpired(jobId), then eth_getTransactionReceipt). Key "<chainId>:<escrow lowercase>" -> { jobId: txHash }. Every entry is re-verified
+// from its receipt at proof time (JobExpired + Refunded(jobId, job.client, job.amount)); an entry that fails is not shown as a refund.
+export const KNOWN_REFUND_TXS = {
+  "8453:0xb647158de59588e1070d616bdb31459d610ce885": { "1": "0x08e9881304a3d07865c5419c540476c0e868dde40f3adb01822eb876964493df" }, // Base block 61705563
+  "84532:0x4eaf6d09f8c22980bb16e719779ace73a7b1cb3d": { "17": "0x30516fc5200bb5b954a217cd73d22794463758ec866018160654fa5f4fbfaff7" }, // Base Sepolia block 53235627
+  "84532:0xd6e00d3419c16a3bee1b8cc030a7062bf2014b2c": { "1": "0x7186ff2f0cdbd8422cec3aacd7405e08d2370fef615af468e719ec38512976a7" }, // Base Sepolia block 60638319 (timeoutRelease)
+};
 // Known CrossCurrencySettler contracts (AD-009). A job funded through one of these is paid in another token by the client, swapped to USDC by the settler,
 // and the settler transfers the USDC into the escrow. The path is accepted only when ALL on-chain facts below hold in the fund tx.
 export const CROSS_CURRENCY_SETTLERS = ["0x6258d112bf27006287253424a1fa877c607b564a"];
@@ -162,7 +170,7 @@ export function resolutionOf(job, { timedOut = false, refunded = false } = {}) {
 }
 
 /**
- * Gather every fact a proof needs. `hints` = { fundTx, submitTx, verdictTx, settleTx, refundTx, criteriaUrls[], deliverableUrls[] } (all optional).
+ * Gather every fact a proof needs. `hints` = { fundTx, submitTx, verdictTx, settleTx, refundTx, refundTxSource, criteriaUrls[], deliverableUrls[] } (all optional).
  * Returns evidence; never throws for a missing optional part (the matching check reports it).
  */
 export async function collect({ client, escrow, jobId, hints = {}, window = 200, fetchBytes = fetchBytesDefault, fetchJson = null, sourcify = true, maxCalls = 60, sourcifyUrl = "https://sourcify.dev/server/v2/contract", logs = true }) {
@@ -289,9 +297,25 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
   let timedOut = null;
   if (ev.job.state === "Expired" || ev.job.state === "Cancelled") {
     const trig = ev.job.state === "Expired" ? "JobExpired" : "JobCancelled";
-    let f = await getFacts(hints.refundTx);
-    let e = eventIn(f, escrow, "Refunded", id);
-    let t = eventIn(f, escrow, trig, id);
+    // candidates: the caller's hint (service job store -> source "store"), else the static KNOWN_REFUND_TXS list (source "hint");
+    // each is verified from its receipt: trigger event + Refunded(jobId) with recipient == job.client and amount == job.amount
+    const cands = [];
+    if (hints.refundTx) cands.push([hints.refundTx, hints.refundTxSource ?? "hint"]);
+    else { const k = KNOWN_REFUND_TXS[`${ev.chainId}:${lc(escrow)}`]?.[String(id)]; if (k) cands.push([k, "hint"]); }
+    let f = null, e = null, t = null, src = null;
+    const verifyTx = async (h) => {
+      const fx = await getFacts(h);
+      const ex = eventIn(fx, escrow, "Refunded", id), tx = eventIn(fx, escrow, trig, id);
+      const ok = !!ex && !!tx && same(ex.client, ev.job.client) && String(ex.amount) === ev.job.amount;
+      const reason = !fx ? "tx receipt not readable" : !tx ? `tx has no ${trig}(jobId)` : !ex ? "tx has no Refunded(jobId)" : !ok ? "Refunded recipient or amount differs from the job" : null;
+      return { fx, ex, tx, ok, reason };
+    };
+    for (const [h, s0] of cands) {
+      const v = await verifyTx(h);
+      if (v.ok) { f = v.fx; e = v.ex; t = v.tx; src = s0; break; }
+      if (v.tx && !v.ex && ev.job.state === "Cancelled") { f = v.fx; t = v.tx; src = s0; break; } // cancel of an Open job: no refund to verify
+      ev.refundHintRejected = { hash: h, source: s0, reason: v.reason };
+    }
     if (!e && !t && logs) try {
       // earliest block the terminal tx can be in: claimRefund/cancel need block.timestamp >= deadline, timeoutRelease needs > submittedAt + evalWindow
       let start = created ? created.tx.blockNumber : dep;
@@ -302,15 +326,15 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       }
       const r = await findLogs({ address: escrow, event: trig, jobId: id, from: start, to: head.number, window: W, maxCalls });
       const lg = r.logs[0];
-      if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Refunded", id); t = eventIn(f, escrow, trig, id); }
+      if (lg) { const v = await verifyTx(lg.transactionHash); if (v.ok || (v.tx && !v.ex && ev.job.state === "Cancelled")) { f = v.fx; e = v.ok ? v.ex : null; t = v.tx; src = "logs"; } }
     } catch (err) { note("refund lookup: " + (err.shortMessage ?? err.message)); } // e.g. pruned history: the proof is still served, refund null
     if (t) refundTrigger = { ...t, tx: f };
-    if (e) refund = { ...e, tx: f, trigger: trig };
+    if (e) refund = { ...e, tx: f, trigger: trig, source: src };
     const vt = t ? eventIn(f, escrow, "VerdictTimedOut", id) : null;
     if (vt) timedOut = { evaluator: getAddress(vt.evaluator), slashed: String(vt.slashed) };
   } else if (settled) {
     const e = eventIn(settled.tx, escrow, "Refunded", id);
-    if (e) refund = { ...e, tx: settled.tx, trigger: "Settled" };
+    if (e) refund = { ...e, tx: settled.tx, trigger: "Settled", source: "settle-tx" };
   }
   // --- payment path inside the fund tx ---
   let payment = null;
@@ -337,7 +361,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     };
   }
   ev.txs = { fund: created && { hash: created.tx.hash, block: String(created.tx.blockNumber), logIndex: created.logIndex, event: "JobCreated" }, submit: submit && { hash: submit.tx.hash, block: String(submit.tx.blockNumber), logIndex: submit.logIndex, event: "JobSubmitted", from: submit.tx.from }, verdict: verdict && { hash: verdict.tx.hash, block: String(verdict.tx.blockNumber), logIndex: verdict.logIndex, event: "Verdict", from: verdict.tx.from }, settle: settled && { hash: settled.tx.hash, block: String(settled.tx.blockNumber), logIndex: settled.logIndex, event: "Settled", from: settled.tx.from },
-    refund: refund ? { hash: refund.tx.hash, block: String(refund.tx.blockNumber), logIndex: refund.logIndex, event: "Refunded", from: refund.tx.from, recipient: getAddress(refund.client), amount: String(refund.amount), token: USDC_BY_CHAIN[ev.chainId] ?? null, trigger: refund.trigger, ...(timedOut ? { verdictTimedOut: timedOut } : {}) } : null };
+    refund: refund ? { hash: refund.tx.hash, block: String(refund.tx.blockNumber), logIndex: refund.logIndex, event: "Refunded", from: refund.tx.from, recipient: getAddress(refund.client), amount: String(refund.amount), token: USDC_BY_CHAIN[ev.chainId] ?? null, trigger: refund.trigger, source: refund.source, ...(timedOut ? { verdictTimedOut: timedOut } : {}) } : null };
   if (!ev.txs.refund && refundTrigger) ev.txs.terminal = { hash: refundTrigger.tx.hash, block: String(refundTrigger.tx.blockNumber), logIndex: refundTrigger.logIndex, event: refundTrigger.name, from: refundTrigger.tx.from };
   ev.resolution = resolutionOf(ev.job, { settled: !!settled, refunded: !!refund, timedOut: !!timedOut, terminalFound: !!(refund || refundTrigger) });
   ev.created = created && { blockNumber: String(created.tx.blockNumber), amount: String(created.amount), client: created.client, provider: created.provider, evaluator: created.evaluator, specHash: created.specHash, deadline: Number(created.deadline) };
@@ -484,7 +508,7 @@ export function evaluateChecks(ev) {
   // refund without settlement (AD-084)
   if (j.state === "Expired") {
     const r = ev.txs?.refund;
-    add("refund", "Refunded(jobId, client, amount) was emitted with JobExpired; recipient is job.client and amount is job.amount", "locate the JobExpired log (at or after the deadline, or after submittedAt + evalWindow); the same tx holds Refunded(jobId, client, amount)", { recipient: j.client, amount: j.amount }, r && { recipient: r.recipient, amount: r.amount, hash: r.hash, block: r.block }, pass(!!r && same(r.recipient, j.client) && String(r.amount) === String(j.amount)));
+    add("refund", "Refunded(jobId, client, amount) was emitted with JobExpired; recipient is job.client and amount is job.amount", "locate the JobExpired log (at or after the deadline, or after submittedAt + evalWindow); the same tx holds Refunded(jobId, client, amount)", { recipient: j.client, amount: j.amount }, r && { recipient: r.recipient, amount: r.amount, hash: r.hash, block: r.block }, pass(!!r && same(r.recipient, j.client) && String(r.amount) === String(j.amount)), r ? undefined : (ev.refundHintRejected ? `refund tx ${ev.refundHintRejected.hash} (${ev.refundHintRejected.source}) rejected: ${ev.refundHintRejected.reason}` : "refund tx not located"));
   } else if (j.state === "Cancelled") {
     const r = ev.txs?.refund;
     if (r) add("refund", "Refunded(jobId, client, amount) was emitted with JobCancelled; recipient is job.client and amount is job.amount", "locate the JobCancelled log; the same tx holds Refunded(jobId, client, amount)", { recipient: j.client, amount: j.amount }, { recipient: r.recipient, amount: r.amount, hash: r.hash, block: r.block }, pass(same(r.recipient, j.client) && String(r.amount) === String(j.amount)));
@@ -510,7 +534,7 @@ export function proofBundle(ev, extra = {}) {
   return {
     schema: PROOF_SCHEMA,
     escrow: ev.escrow, escrowVersion: ev.escrowVersion, chainId: ev.chainId, jobId: ev.jobId, blockNumber: ev.blockNumber,
-    job: ev.job, resolution: ev.resolution ?? null, txs: ev.txs,
+    job: ev.job, resolution: ev.resolution ?? null, txs: ev.txs, ...(ev.refundHintRejected ? { refundHintRejected: ev.refundHintRejected } : {}),
     payment: ev.payment && { scheme: ev.payment.path, amount: ev.payment.amount, payer: ev.payment.client, payTo: ev.payment.route ?? ev.escrow, depositRoute: ev.payment.route, facilitator: ev.payment.facilitator, token: ev.payment.token, fundTx: ev.payment.txHash, transfers: ev.payment.transfers },
     criteria: { specHash: ev.criteria?.specHash, url: ev.criteria?.url ?? null, byteLength: ev.criteria?.length ?? null, hashAlgorithm: ev.criteria?.url ? "sha256" : "keccak256(default notary spec text)", ...(ev.criteria?.url ? {} : { defaultSpecText: NOTARY_SPEC_TEXT }) },
     deliverable: { deliverableHash: ev.deliverable?.deliverableHash, url: ev.deliverable?.url ?? null, byteLength: ev.deliverable?.length ?? null, hashAlgorithm: ev.deliverable?.hashAlgorithm ?? null },
