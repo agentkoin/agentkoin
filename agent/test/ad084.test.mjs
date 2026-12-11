@@ -198,3 +198,16 @@ test("resolutionOf covers every terminal state", () => {
   assert.equal(resolutionOf({ state: "Completed", instant: true }), "instant_released");
   assert.equal(resolutionOf({ state: "Submitted" }), "pending");
 });
+
+test("pruned history (block headers unavailable, receipts served): the proof is still built; a hinted refund tx is named with no exception", async () => {
+  const f = expiredFixture();
+  const client = stubClient(f);
+  const gb = client.getBlock;
+  client.getBlock = async (o = {}) => { if (o.blockNumber != null && o.blockNumber < 61_706_000n) throw new Error("pruned history unavailable"); return gb(o); };
+  const e = await run(client, { refundTx: f.refund });
+  assert.equal(e.txs.refund.hash, f.refund);
+  assert.equal(e.resolution, "expired_refunded");
+  const e2 = await run(client); // no hint: the log search needs pruned headers -> noted, refund null, no throw
+  assert.equal(e2.txs.refund, null);
+  assert.ok(e2.errors.some((m) => m.startsWith("refund lookup")), JSON.stringify(e2.errors));
+});

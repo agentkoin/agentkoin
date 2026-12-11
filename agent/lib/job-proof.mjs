@@ -133,8 +133,9 @@ export async function fetchBytesDefault(url) {
 
 async function txFacts(client, hash) {
   const [tx, rc] = await Promise.all([client.getTransaction({ hash }), client.getTransactionReceipt({ hash })]);
-  const blk = await client.getBlock({ blockNumber: rc.blockNumber });
-  return { hash, from: getAddress(tx.from), to: tx.to ? getAddress(tx.to) : null, status: rc.status, blockNumber: rc.blockNumber, timestamp: Number(blk.timestamp), logs: rc.logs };
+  // AD-084: public RPCs prune old block headers while still serving receipts; a missing header leaves timestamp null instead of losing the tx
+  const blk = await client.getBlock({ blockNumber: rc.blockNumber }).catch(() => null);
+  return { hash, from: getAddress(tx.from), to: tx.to ? getAddress(tx.to) : null, status: rc.status, blockNumber: rc.blockNumber, timestamp: blk ? Number(blk.timestamp) : null, logs: rc.logs };
 }
 
 /** Event of `name` for jobId emitted by `escrow` inside a tx (null when the tx does not contain it). */
@@ -291,7 +292,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
     let f = await getFacts(hints.refundTx);
     let e = eventIn(f, escrow, "Refunded", id);
     let t = eventIn(f, escrow, trig, id);
-    if (!e && !t && logs) {
+    if (!e && !t && logs) try {
       // earliest block the terminal tx can be in: claimRefund/cancel need block.timestamp >= deadline, timeoutRelease needs > submittedAt + evalWindow
       let start = created ? created.tx.blockNumber : dep;
       if (ev.job.state === "Expired") {
@@ -302,7 +303,7 @@ export async function collect({ client, escrow, jobId, hints = {}, window = 200,
       const r = await findLogs({ address: escrow, event: trig, jobId: id, from: start, to: head.number, window: W, maxCalls });
       const lg = r.logs[0];
       if (lg) { f = await getFacts(lg.transactionHash); e = eventIn(f, escrow, "Refunded", id); t = eventIn(f, escrow, trig, id); }
-    }
+    } catch (err) { note("refund lookup: " + (err.shortMessage ?? err.message)); } // e.g. pruned history: the proof is still served, refund null
     if (t) refundTrigger = { ...t, tx: f };
     if (e) refund = { ...e, tx: f, trigger: trig };
     const vt = t ? eventIn(f, escrow, "VerdictTimedOut", id) : null;
