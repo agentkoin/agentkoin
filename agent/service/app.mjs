@@ -2032,7 +2032,7 @@ export function createApp(opts = {}) {
   const PRIVACY_DRAFT = process.env.AGENTCOIN_PRIVACY_DRAFT ?? path.join(ROOT, "legal", "privacy-policy-mainnet-draft.md");
   const privacyPage = () => (!TESTNET && existsSync(PRIVACY_DRAFT) ? privacyDraftHtml({ md: readFileSync(PRIVACY_DRAFT, "utf8"), version: VERSION, alt: BRAND_ALT }) : privacyHtml({ version: VERSION, alt: BRAND_ALT }));
   const RISK_DRAFT = process.env.AGENTCOIN_RISK_DRAFT ?? path.join(ROOT, "legal", "risk-disclosure-draft.md");
-  const risksPage = () => risksHtml({ md: existsSync(RISK_DRAFT) ? readFileSync(RISK_DRAFT, "utf8") : null, version: VERSION, alt: BRAND_ALT, fees: exchange?.fees?.()?.exchangeFee ?? null, ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) });
+  const risksPage = () => risksHtml({ testnet: TESTNET, md: !TESTNET && existsSync(RISK_DRAFT) ? readFileSync(RISK_DRAFT, "utf8") : null, version: VERSION, alt: BRAND_ALT, fees: exchange?.fees?.()?.exchangeFee ?? null, ...(TESTNET ? {} : { caps: { maxPerJob: contracts().d?.maxPerJob ?? 50_000_000, maxTotalLocked: contracts().d?.maxTotalLocked ?? 500_000_000 } }) });
   const securityTxt = () => {
     const exp = new Date(Date.now() + 180 * 86400e3);
     exp.setUTCHours(0, 0, 0, 0);
@@ -2289,6 +2289,17 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         return json(res, 200, msgs.map((m) => (refused.includes(m) ? reply(m) : { jsonrpc: "2.0", id: m?.id ?? null, error: { code: -32600, message: "batch contains a refused write-tool call; resend the other messages separately" } })));
       }
     }
+    // AD-086: this endpoint always answers with a single JSON body (enableJsonResponse), which the Streamable HTTP spec lets a server do. A client that sends
+    // Accept: application/json alone (or */*, or no Accept) would get the SDK's 406; the SDK only checks that both media types are listed, so list them.
+    if (req.method === "POST") {
+      const acc = String(req.headers.accept ?? "").toLowerCase();
+      if (!(acc.includes("application/json") && acc.includes("text/event-stream"))) {
+        const full = "application/json, text/event-stream";
+        req.headers.accept = acc && !/^\s*\*\/\*\s*(;.*)?$/.test(acc) ? `${req.headers.accept}, ${full}` : full;
+        const i = req.rawHeaders.findIndex((h, k) => k % 2 === 0 && h.toLowerCase() === "accept");
+        if (i >= 0) req.rawHeaders[i + 1] = req.headers.accept; else req.rawHeaders.push("Accept", req.headers.accept);
+      }
+    }
     if (msgs.some((m) => m?.method === "initialize")) stats.inc("mcpSessions"), stats.ref(ref, "mcpSessions");
     stats.inc("mcpRequests");
     stats.ref(ref, "mcpRequests");
@@ -2302,6 +2313,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     });
     for (const [k, v] of Object.entries(LABEL_HEADER)) res.setHeader(k, v);
     res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-expose-headers", "mcp-session-id, mcp-protocol-version"); // AD-086: browser MCP clients read the session id
     await server.connect(transport);
     if (!TESTNET) {
       // Base mainnet: reword the authored catalog (initialize / *list), never tool-call results.
@@ -2398,7 +2410,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
     }
     stats.request({ userAgent: req.headers["user-agent"], referer: req.headers["referer"], endpoint: `${req.method} ${endpointLabel(p)}`.slice(0, 80) });
     if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && COPY_ROUTES.test(p)) res.__copy = true;
-    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, accept, x-agentcoin-ref" });
+    if (req.method === "OPTIONS") return send_(res, 204, "", "text/plain", { "access-control-allow-methods": "GET, HEAD, POST, OPTIONS", "access-control-allow-headers": "content-type, payment-signature, mcp-protocol-version, mcp-session-id, last-event-id, authorization, accept, x-agentcoin-ref", "access-control-expose-headers": "mcp-session-id, mcp-protocol-version" });
     if (req.method === "HEAD" && p === "/v1/notarize") {
       if (pausedOut(res, "notary")) return; // AD-080: the notary's payment opens an escrow job
       const ch = await resolveEvaluator(u.searchParams.get("evaluator"));
@@ -2490,7 +2502,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       res.writeHead(200, { "content-type": isDigest ? "text/plain; charset=utf-8" : "application/json", "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*", "content-length": String(out.length) });
       return res.end(req.method === "HEAD" ? undefined : out);
     }
-    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && p === "/risks") return send_(res, 200, risksPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=600" });
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/risks") return send_(res, 200, risksPage(), "text/html; charset=utf-8", { "cache-control": "public, max-age=600" });
     if ((req.method === "GET" || req.method === "HEAD") && (p === "/.well-known/security.txt" || p === "/security.txt")) return send_(res, 200, securityTxt(), "text/plain; charset=utf-8", { "cache-control": "public, max-age=86400" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/robots.txt") return send_(res, 200, `User-agent: *\nAllow: /\n\nSitemap: ${URL_("/sitemap.xml")}\n`, "text/plain; charset=utf-8", { "cache-control": "public, max-age=3600" });
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/agents.json") {

@@ -499,7 +499,27 @@ export function evaluateChecks(ev) {
   if (j.verdictAt > 0) {
     const v = ev.verdict;
     add("verdict-signer", "the verdict tx was sent by job.evaluator with the on-chain outcome and payout", "locate the Verdict log; its tx `from` must equal getJob.evaluator; outcome and payoutBps equal the job's", { evaluator: j.evaluator, outcome: j.outcome, payoutBps: j.payoutBps }, v && { evaluator: v.txFrom, event_evaluator: v.evaluator, outcome: v.outcome, payoutBps: v.payoutBps }, pass(!!v && same(v.txFrom, j.evaluator) && same(v.evaluator, j.evaluator) && (v.outcome === j.outcome || j.state === "Disputed") && (v.payoutBps === j.payoutBps || j.state === "Disputed" || (!!ev.ruled && ev.ruled.verdictPayoutBps === v.payoutBps && ev.ruled.rulingPayoutBps === j.payoutBps))));
+    // AD-086 (x402#4593, three checker gaps). These checks are additive: the check above is unchanged.
+    // (a) polarity: the recorded verdict outcome must match how the job actually ended (state, outcome, Settled payout, ruling).
+    const FINAL = { Complete: ["Completed", "Settled"], Reject: ["Rejected", "Settled"], Partial: ["Partial", "Settled"] };
+    const ruled = ev.ruled && ev.ruled.overturned ? ev.ruled : null;
+    const settledBps = ev.settled ? ev.settled.payoutBps : null;
+    const wantBps = ruled ? ruled.rulingPayoutBps : v?.payoutBps;
+    const stateOk = !!v && (j.state === "Disputed" || (FINAL[v.outcome] ?? []).includes(j.state) || (!!ruled && j.state === "Settled"));
+    const outcomeOk = !!v && (v.outcome === j.outcome || !!ruled || j.state === "Disputed");
+    const settleOk = settledBps === null || (v && settledBps === wantBps);
+    add("verdict-terminal", "the verdict's outcome matches the on-chain terminal transition: Complete -> Completed/Settled, Reject -> Rejected/Settled with payout 0 (client refunded), Partial -> Partial/Settled; Settled(payoutBps) equals the verdict payout, or the arbitrator's ruling payout when a ruling overturned it",
+      "compare the Verdict log (outcome, payoutBps) with getJob state/outcome and with the Settled log payoutBps (and Ruled.rulingPayoutBps if overturned)",
+      { outcome: v?.outcome ?? null, payoutBps: wantBps ?? null }, v && { jobState: j.state, jobOutcome: j.outcome, settledPayoutBps: settledBps, ...(ruled ? { rulingPayoutBps: ruled.rulingPayoutBps } : {}), ...(ev.txs?.refund ? { refundTx: ev.txs.refund.hash } : {}) }, pass(stateOk && outcomeOk && settleOk));
+    // (b) job binding: what the contract enforces. There is no separately signed verdict message: the verdict is a transaction to this escrow.
+    add("verdict-job-binding", "the Verdict event was emitted by this escrow contract on this chain for this jobId. JobEscrow.verdict(jobId, ...) changes the state of that one job and reverts unless msg.sender == job.evaluator, the job is Submitted and the eval window is open, so there is no signed verdict to replay on another job or chain. reasonHash is an opaque bytes32 chosen by the evaluator: the contract does not bind it to chainId, escrow or jobId (the judge-kit receipt behind it carries job_id and escrow, not chainId)",
+      "the Verdict log was matched on address == escrow and indexed jobId == this job (eth_getLogs / receipt), chainId from the RPC", { chainId: ev.chainId, escrow: getAddress(ev.escrow), jobId: String(ev.jobId) },
+      v && { chainId: ev.chainId, escrow: getAddress(ev.escrow), jobId: String(ev.jobId), reasonHash: v.reasonHash, reasonBoundByContract: false }, pass(!!v));
+    // (c) evaluator identity: the event's evaluator field (also right for a contract evaluator); tx.from is reported separately
+    add("verdict-evaluator", "the evaluator in the Verdict event equals job.evaluator (the address the contract required as msg.sender). tx.from is reported separately: it can differ for a contract evaluator or a relayed call. An address match shows the same key or contract, not an independent party",
+      "read the evaluator field of the Verdict log and compare with getJob(jobId).evaluator", { evaluator: j.evaluator }, v && { event_evaluator: v.evaluator, tx_from: v.txFrom, tx_from_is_evaluator: same(v.txFrom, j.evaluator) }, pass(!!v && same(v.evaluator, j.evaluator)));
   } else add("verdict-signer", "verdict tx sent by the evaluator", "no verdict yet", null, null, "skip", "job has no verdict");
+  if (!(j.verdictAt > 0)) for (const id of ["verdict-terminal", "verdict-job-binding", "verdict-evaluator"]) add(id, "verdict checks (outcome vs terminal event, job binding, evaluator)", "no verdict yet", null, null, "skip", "job has no verdict");
   // settle
   if (j.state === "Settled") {
     const s = ev.settled;

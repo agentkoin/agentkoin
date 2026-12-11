@@ -27,13 +27,16 @@ fetches the raw criteria and receipt bytes, and hashes them itself. It never nee
 | `payment-flow` | in the fund tx, USDC moved client → (deposit route) → escrow for `amount` |
 | `submit-tx` | `JobSubmitted(jobId, provider, deliverableHash)` matches the job |
 | `verdict-signer` | the `Verdict` tx was sent by the job's evaluator; outcome and payout match |
+| `verdict-terminal` | the verdict's outcome matches how the job ended: Complete → Completed/Settled; Reject → Rejected/Settled with payout 0 (the client refund is named when present); Partial → Partial/Settled; `Settled(payoutBps)` equals the verdict payout, or the arbitrator's ruling payout when a ruling overturned it |
+| `verdict-job-binding` | the `Verdict` log was emitted by this escrow on this chain with this `jobId`. What the contract enforces: `verdict(jobId, …)` changes that one job's state and reverts unless `msg.sender == job.evaluator`, the job is `Submitted` and the eval window is open, so no signed verdict exists that could be replayed on another job or chain. `reasonHash` is an opaque `bytes32` the evaluator chooses; the contract does not bind it to chainId, escrow or jobId (the judge-kit receipt behind it carries `job_id` and `escrow`, not chainId) |
+| `verdict-evaluator` | the evaluator field of the `Verdict` event equals `job.evaluator`; `tx.from` is reported separately (it can differ for a contract evaluator or a relayed call). An address match shows the same key or contract, not an independent party |
 | `settlement` | `Settled(jobId, payoutBps)` emitted and equal to the job's payout |
 | `refund` | Expired or Cancelled job: `Refunded(jobId, client, amount)` emitted with `JobExpired` / `JobCancelled`; recipient is the job's client and amount is the job's amount; a failure names the reason (not located, or a rejected hint) |
 | `evaluator-stake` | evaluator stake ≥ registry `minStake` at the verdict block (skipped if the RPC lacks that state) |
 | `escrow-bytecode` | Sourcify reports an exact match for the escrow address |
 | `proof-signature`, `proof-claims:*` | the bundle is signed by the published key; its `expected` values equal the independent ones |
 
-`skip` is used only when an input does not exist (no verdict yet) or is unavailable by design; a `fail` is never converted to `skip`.
+The three `verdict-*` checks were added after `verdict-signer` (AD-086); no earlier check changed. `skip` is used only when an input does not exist (no verdict yet) or is unavailable by design; a `fail` is never converted to `skip`.
 
 ## Worked example: job 30 (v0.5 escrow `0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D`)
 Credit: this is the job @zambodotdev paid on 2026-11-20 (x402 issue #4324, https://github.com/x402-foundation/x402/issues/4324#issuecomment-7041967989), and the one he agreed to recompute by hand against `verify`. Public on-chain data only. His wallet (`0xeca497857B58Cf72b741F926053cdE54F486FFEf`) paid 0.01 test USDC (10,000 atomic) through the x402 deposit route.

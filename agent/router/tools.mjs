@@ -4,6 +4,7 @@
 // Descriptions are factual and <= 300 chars. Units: USDC base units (6 decimals) as decimal strings.
 import { TESTNET } from "../lib/network.mjs";
 import { z } from "zod";
+import { OUTPUT_SHAPES } from "./outputs.mjs";
 
 const usdc = z.string().regex(/^[0-9]{1,18}$/).describe("USDC base units (6 decimals), decimal string");
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
@@ -20,7 +21,8 @@ export function completeAnnotations(tools) {
     if (typeof a.readOnlyHint !== "boolean") throw new Error(`tool ${t.name}: readOnlyHint required`);
     const ro = a.readOnlyHint;
     const annotations = { title: a.title ?? t.config.title, readOnlyHint: ro, destructiveHint: ro ? false : (a.destructiveHint ?? false), idempotentHint: ro ? true : (a.idempotentHint ?? false), openWorldHint: a.openWorldHint ?? false };
-    return { ...t, config: { ...t.config, annotations } };
+    const outputSchema = OUTPUT_SHAPES[t.name] ?? t.config.outputSchema; // AD-086: declared output fields per tool (router/outputs.mjs)
+    return { ...t, config: { ...t.config, annotations, outputSchema } };
   });
 }
 
@@ -72,7 +74,7 @@ function routerToolList(ctx) {
           provider: address.optional().describe("raw escrow job (no serviceId)"), evaluator: address.optional(), amount: usdc.optional(), specHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), spec: z.string().max(10000).optional(),
         },
         outputSchema: out.shape,
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, // AD-086: a funded order moves USDC and cannot be undone by the caller
       },
       handler: async (a) => {
         if (a.listingId) {
@@ -194,7 +196,7 @@ function exchangeTools(ctx) {
           seller: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(),
         },
         outputSchema: out.shape,
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, // AD-086: an update replaces the seller's earlier listing
       },
       handler: async (a) => {
         try {

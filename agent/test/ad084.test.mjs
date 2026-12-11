@@ -164,7 +164,7 @@ test("settled (unchanged): fund/submit/verdict/settle and settlement as before; 
   assert.equal(e.txs.refund, null);
   assert.equal(e.settlement.toProvider, "10000"); assert.equal(e.settlement.toClient, "0");
   assert.deepEqual(Object.keys(e.txs), ["fund", "submit", "verdict", "settle", "refund"]);
-  assert.deepEqual(evaluateChecks(e).map((c) => c.id), ["job-onchain", "spec-hash", "deliverable-hash", "payment-flow", "submit-tx", "verdict-signer", "settlement", "evaluator-stake", "escrow-bytecode"]); // same list as before AD-084
+  assert.deepEqual(evaluateChecks(e).map((c) => c.id), ["job-onchain", "spec-hash", "deliverable-hash", "payment-flow", "submit-tx", "verdict-signer", "verdict-terminal", "verdict-job-binding", "verdict-evaluator", "settlement", "evaluator-stake", "escrow-bytecode"]); // AD-086 adds three verdict checks after verdict-signer; every earlier id keeps its place
   assert.equal(evaluateChecks(e).some((c) => c.id === "refund"), false);
   assert.equal(evaluateChecks(e).find((c) => c.id === "settlement").status, "pass");
 });
@@ -260,4 +260,54 @@ test("known-refund list entries are well-formed (chainId:escrow keys, 32-byte tx
     for (const [id, h] of Object.entries(m)) { assert.match(id, /^\d+$/); assert.match(h, /^0x[0-9a-f]{64}$/); }
   }
   assert.equal(KNOWN_REFUND_TXS["8453:0xb647158de59588e1070d616bdb31459d610ce885"]["1"], "0x08e9881304a3d07865c5419c540476c0e868dde40f3adb01822eb876964493df");
+});
+
+// ---- AD-086: verdict checks (x402#4593): terminal match, job binding, evaluator identity ----
+const chk = (e, id) => evaluateChecks(e).find((c) => c.id === id);
+test("AD-086 settled Complete: verdict-terminal, verdict-job-binding and verdict-evaluator pass; earlier check fields are untouched", async () => {
+  const f = settledFixture(10000);
+  const e = await run(stubClient(f));
+  const t = chk(e, "verdict-terminal"); assert.equal(t.status, "pass");
+  assert.deepEqual(t.expected, { outcome: "Complete", payoutBps: 10000 }); assert.equal(t.actual.jobState, "Settled"); assert.equal(t.actual.settledPayoutBps, 10000);
+  const b = chk(e, "verdict-job-binding"); assert.equal(b.status, "pass");
+  assert.deepEqual(b.expected, { chainId: e.chainId, escrow: ESCROW, jobId: "1" }); assert.equal(b.actual.reasonBoundByContract, false);
+  assert.match(b.claim, /msg\.sender == job\.evaluator/); assert.match(b.claim, /does not bind it to chainId, escrow or jobId/);
+  const v = chk(e, "verdict-evaluator"); assert.equal(v.status, "pass"); assert.equal(v.actual.tx_from_is_evaluator, true);
+  assert.equal(chk(e, "verdict-signer").status, "pass");
+});
+
+test("AD-086 settled Reject: terminal check passes with payout 0 and names the client refund tx", async () => {
+  const f = settledFixture(0);
+  const e = await run(stubClient(f));
+  const t = chk(e, "verdict-terminal");
+  assert.equal(t.status, "pass"); assert.deepEqual(t.expected, { outcome: "Reject", payoutBps: 0 }); assert.equal(t.actual.refundTx, f.hashes.set);
+});
+
+test("AD-086 polarity: a Reject verdict on a job that settled with a payout, or a Complete verdict on a Rejected job, fails verdict-terminal", async () => {
+  const f = settledFixture(0);
+  // job says Complete / 10000 while the Verdict event says Reject / 0
+  const bad = { ...f, job: jobTuple({ ...f.job, state: STATE.Settled, outcome: 1, payoutBps: 10000, submittedAt: f.job.submittedAt, verdictAt: f.job.verdictAt, deadline: f.job.deadline, deliverableHash: H(9), reasonHash: H(5) }) };
+  const e = await run(stubClient(bad));
+  assert.equal(chk(e, "verdict-terminal").status, "fail");
+  // Complete verdict, job in Rejected state
+  const g = settledFixture(10000);
+  const e2 = await run(stubClient({ ...g, job: jobTuple({ state: STATE.Rejected, outcome: 2, payoutBps: 0, submittedAt: g.job.submittedAt, verdictAt: g.job.verdictAt, deadline: g.job.deadline, deliverableHash: H(9), reasonHash: H(5) }) }));
+  assert.equal(chk(e2, "verdict-terminal").status, "fail");
+});
+
+test("AD-086 evaluator identity uses the event's evaluator field: a relayed verdict tx (tx.from != evaluator) still passes verdict-evaluator, a different event evaluator fails", async () => {
+  const f = settledFixture(10000);
+  f.txs[f.hashes.ver].from = RELAYER; // contract evaluator / relayed call
+  const e = await run(stubClient(f));
+  const v = chk(e, "verdict-evaluator");
+  assert.equal(v.status, "pass"); assert.equal(v.actual.tx_from_is_evaluator, false);
+  assert.equal(chk(e, "verdict-signer").status, "fail"); // the older check stays as it was (tx.from)
+  const g = settledFixture(10000);
+  g.job = jobTuple({ ...g.job, evaluator: RELAYER, state: STATE.Settled, outcome: 1, payoutBps: 10000, submittedAt: g.job.submittedAt, verdictAt: g.job.verdictAt, deadline: g.job.deadline, deliverableHash: H(9), reasonHash: H(5) });
+  assert.equal(chk(await run(stubClient(g)), "verdict-evaluator").status, "fail");
+});
+
+test("AD-086 no verdict (expired / pending): the three verdict checks are present as skip", async () => {
+  const e = await run(stubClient(expiredFixture()));
+  for (const id of ["verdict-terminal", "verdict-job-binding", "verdict-evaluator"]) assert.equal(chk(e, id).status, "skip", id);
 });

@@ -718,15 +718,15 @@ export function liveFeeText(t, f) {
     .replace(/pay a 0\.6% buyer fee \(minimum 0\.05 USDC\) instead of 0\.8%/g, esc != null ? `pay a ${pct(esc)} buyer fee (minimum ${min}) instead of ${pct(dir)}` : `pay the same ${pct(dir)} buyer fee (minimum ${min})`);
 }
 
-export function risksHtml({ md = null, version, alt, fees = null, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } }) {
+export function risksHtml({ md = null, version, alt, fees = null, caps = { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 }, testnet = false }) {
   const u = (x) => String(Number(x) / 1e6);
   const body = md
     ? `<p class="notice" role="note"><strong>DRAFT: not reviewed by an attorney.</strong> This risk disclosure is a working draft and may change.</p>\n${mdToHtml(publicDraft(md, { fees, tokenNote: true }).replace(/^# .*\n/, ""))}`
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
 <ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
-<li>The smart contracts are unaudited. On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.</li>
+<li>The smart contracts are unaudited. ${testnet ? "This is the Base Sepolia testnet: it uses test USDC, which has no real value, and no real funds are at risk. The Base mainnet deployment has its own caps and risk page." : `On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.`}</li>
 <li>Protocol fee and evaluator fee on the escrow contract are 0 today. The Exchange buyer fee is separate: max(ceil(price × bps), 0.05 USDC) with no cap, so on small jobs it is more than 5% of the price; a new buyer wallet's first funded Exchange order has no Exchange fee.</li>
-<li>Arbitrated disputes are off; an evaluator's verdict cannot be appealed.</li>
+${testnet ? "" : "<li>Arbitrated disputes are off; an evaluator's verdict cannot be appealed.</li>"}
 <li>Blockchain transactions cannot be undone. There is no AgentKoin token and no yield.</li></ul>`;
   const t = tocify(body);
   const main = `${pageHeader({ crumb: "Risks", h1: "<h1>Risk disclosure</h1>", lede: "What can go wrong when you use AgentKoin, especially escrow." })}
