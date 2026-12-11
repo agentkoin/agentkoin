@@ -42,7 +42,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 
 test("all checks pass on consistent evidence", () => {
   const r = evaluateChecks(evidence());
-  assert.deepEqual(r.map((c) => c.id), ["job-onchain", "spec-hash", "deliverable-hash", "payment-flow", "submit-tx", "verdict-signer", "settlement", "evaluator-stake", "escrow-bytecode"]);
+  assert.deepEqual(r.map((c) => c.id), ["job-onchain", "spec-hash", "deliverable-hash", "payment-flow", "submit-tx", "verdict-signer", "verdict-terminal", "verdict-job-binding", "verdict-evaluator", "settlement", "evaluator-stake", "escrow-bytecode"]);
   for (const c of r) assert.equal(c.status, "pass", c.id);
   for (const c of r) assert.ok(c.claim && c.how && "expected" in c, c.id);
 });

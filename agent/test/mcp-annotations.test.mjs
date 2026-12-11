@@ -7,6 +7,7 @@ import { TOOLS as LEGACY } from "../mcp/tools.mjs";
 const stubEx = new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : () => ({})) });
 const READ_ONLY = new Set(["find_service", "route_task", "get_order", "finish_order", "verify", "get_agent_profile", "find_earning_opportunities", "list_open_jobs", "get_fee_credits", "list_evaluators", "quote", "get_job_status", "get_evaluator_reputation", "verify_attestation"]);
 
+const DESTRUCTIVE = new Set(["place_order", "create_listing"]);
 test("MCP annotations: title + readOnly/destructive/idempotent/openWorld hints on every tool; reads and writes split", () => {
   const tools = [...routerTools({ router: {}, exchange: stubEx }), ...completeAnnotations(LEGACY)];
   const names = tools.map((t) => t.name);
@@ -18,7 +19,7 @@ test("MCP annotations: title + readOnly/destructive/idempotent/openWorld hints o
     for (const k of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) assert.equal(typeof a[k], "boolean", `${t.name} ${k}`);
     assert.equal(a.readOnlyHint, READ_ONLY.has(t.name), `${t.name} read-only classification`);
     if (a.readOnlyHint) assert.equal(a.idempotentHint, true);
-    assert.equal(a.destructiveHint, false, `${t.name}: no tool deletes or overwrites data`);
+    assert.equal(a.destructiveHint, DESTRUCTIVE.has(t.name), `${t.name}: destructiveHint (AD-086: only place_order moves funds and create_listing replaces a prior listing)`);
   }
   // read-only get_order exposes no write parameter
   const go = tools.find((t) => t.name === "get_order");
