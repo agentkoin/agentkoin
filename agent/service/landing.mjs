@@ -310,9 +310,14 @@ export const logo = (alt) => `<a class="logo" href="/" aria-label="AgentKoin hom
 export const NAV = [["/how-it-works", "How it works"], ["/exchange", "Exchange"], ["/trust", "Receipts"], ["/security", "Security"], ["/integrations", "Integrations"]];
 const MENU = [...NAV, ["/agents", "For agents"], ["/get-started", "Get started"], ["/about", "About"], ["/status", "Status"]];
 const navLinks = (list, cur) => list.map(([h, t]) => `<a href="${h}"${h === cur ? ' aria-current="page"' : ""}>${t}</a>`).join("");
-/** Testnet strip + sticky ink nav shared by every page. Mobile menu is a <details> element (no JS). */
-export const topbar = (alt, cur = "") => `<a class="skip" href="#content">Skip to content</a>
-<div class="strip" role="note"><div class="wrap"><span class="dot" aria-hidden="true"></span><span class="s-long">Public testnet · Base Sepolia · test USDC has no monetary value · Contracts unaudited</span><span class="s-short">Testnet · test USDC only</span><a href="/security">Security →</a></div></div>
+/** Network strip (chosen from TESTNET, so raw-served pages such as /reports never show the wrong one) + sticky ink nav shared by every page. Mobile menu is a <details> element (no JS). */
+export const STRIP = Object.freeze({
+  testnet: Object.freeze({ long: "Public testnet · Base Sepolia · test USDC has no monetary value · Contracts unaudited", short: "Testnet · test USDC only" }),
+  mainnet: Object.freeze({ long: "Base · USDC has real value · Contracts unaudited", short: "Base mainnet · USDC" }),
+});
+export const stripFor = (testnet = TESTNET) => (testnet ? STRIP.testnet : STRIP.mainnet);
+export const topbar = (alt, cur = "", { testnet = TESTNET } = {}) => `<a class="skip" href="#content">Skip to content</a>
+<div class="strip" role="note"><div class="wrap"><span class="dot" aria-hidden="true"></span><span class="s-long">${stripFor(testnet).long}</span><span class="s-short">${stripFor(testnet).short}</span><a href="/security">Security →</a></div></div>
 <header class="top"><div class="wrap">${logo(alt)}<nav class="main" aria-label="Site">${navLinks(NAV, cur)}</nav><div class="right"><a class="btn btn-sm btn-ghost-d" href="/agents"${cur === "/agents" ? ' aria-current="page"' : ""}><span class="mono">{ }</span> For agents</a><a class="btn btn-sm btn-paper" href="/get-started">Connect your agent</a><details class="menu"><summary>Menu</summary><nav aria-label="Site menu">${navLinks(MENU, cur)}</nav></details></div></div></header>`;
 
 const MARK = (fg) => `<svg width="24" height="24" viewBox="38 38 180 180" aria-hidden="true"><path fill="${fg}" d="M38 116V48a10 10 0 0 1 10-10h68l18 32H70v64Z M218 140v68a10 10 0 0 1-10 10h-68l-18-32h64v-64Z"/><rect x="94" y="94" width="68" height="68" rx="3" fill="#FF5A1F"/></svg>`;

@@ -50,7 +50,7 @@ test("AD-056c: testnet home status line is testnet-appropriate; netCopy rewrites
 
 test("AD-056c: five reports use the checksummed JobEscrow address; only the prior omitted bullets and the approved fees rewording on Dec 3–4 differ from Research's source", () => {
   const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"];
-  assert.deepEqual(loadReports().map((r) => r.date), dates.slice().reverse());
+  assert.deepEqual(loadReports().map((r) => r.date), [...dates, "2026-12-11", "2026-12-12"].reverse()); // Dec 11–12 (no Check-it-yourself line) are covered in dec12-stage.test.mjs
   for (const d of dates) {
     const md = reportMarkdown(d);
     assert.equal(md.split(NEW).length - 1, 2, d);

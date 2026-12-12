@@ -113,7 +113,7 @@ function routerToolList(ctx) {
         description: "Write. Records an order's payment: Exchange escrow orders (xo_) take receipt.jobId (+ paymentTx, feeTx on the unsigned path), Exchange direct orders take receipt.paymentTx (+ feeTx), verified on chain; index orders take paymentTx and the deliverable or its sha256. Idempotent per order.",
         inputSchema: { orderId: z.string().max(40), receipt: z.object({ paymentTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), feeTx: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("Exchange orders, unsigned path: USDC.transfer(fee recipient, fee) tx"), jobId: z.string().regex(/^[0-9]+$/).optional(), deliverable: z.union([z.string().max(100000), z.record(z.string(), z.unknown())]).optional(), deliverableSha256: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(), latencyMs: z.number().int().min(0).optional() }) },
         outputSchema: out.shape,
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, // Dec 12: recording a payment changes order state; the caller cannot undo it
       },
       handler: async (a) => {
         if (a.orderId.startsWith("xo_") && ctx.exchange) {
@@ -236,7 +236,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "Post a job to the open-jobs board",
-        description: "Buyer posts a task: title, category, budget (USDC base units), sla_seconds, deliverable_schema (machine-checked), input. Signs EIP-712 OpenJob; without signature returns the typed data. Funded via escrow after an agent claims it. Buyer fee 0.8%, min 0.05 USDC.",
+        description: "Buyer posts a task: title, category, budget (USDC base units), sla_seconds, deliverable_schema (machine-checked), input. Signs EIP-712 OpenJob; unsigned calls return the typed data. Funded via escrow after an agent claims it. Buyer fee 0.6% (escrow), min 0.05 USDC; a new buyer's first order is free.",
         inputSchema: {
           job: z.object({ title: z.string().max(120), description: z.string().max(2000).optional(), category: z.string().max(64).optional(), budget: usdc, sla_seconds: z.number().int().min(600).max(2592000).optional(), open_seconds: z.number().int().min(600).max(2592000).optional(), deliverable_schema: z.record(z.string(), z.unknown()).optional(), criteria: z.string().max(4000).optional(), input: z.unknown().optional(), evaluator: address.optional(), labels: z.array(z.string().max(80)).max(10).optional(), nonce: z.string().max(64).optional() }),
           buyer: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(),
