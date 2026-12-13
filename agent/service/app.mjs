@@ -24,6 +24,7 @@ import { ProfileStore, CanaryQueue, handleProfile, handleCanary, fullRow, onboar
 import { SITE_ROUTES, sitePageHtml, sitePageMachine, negotiate, linkHeader, liveTiles } from "./site.mjs";
 import { zhTwText, zhTwHtml, zhTwJson } from "./zh-tw.mjs";
 import { earnLlmsBlock, skillMd, sitemapXml } from "./earn.mjs";
+import { handleA2aJsonRpc, plainTextReply, isCapabilityQuestion } from "./a2a-text.mjs";
 import { isReportDate, loadReports, reportsIndexJson, reportsIndexMarkdown, reportsIndexHtml, reportJson, reportMarkdown, reportHtml } from "./reports.mjs";
 import { wantsHtml, landingHtml, privacyHtml, privacyDraftHtml, risksHtml, SITE, readBrand, BRAND_FILES, readJob, JOB_FILES, readFont, FONT_FILES, receiptJob } from "./landing.mjs";
 import { AGENT_DIR, ROOT, CHAIN_ID, STATES, TOKEN_EIP712, ABI, ARTIFACTS_DIR, NETWORK, PUBLIC_BASE_URL, VALUE_LABEL, roleKey, LOG_READS } from "../lib/config.mjs";
@@ -3060,6 +3061,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           if (del.delisted.length) stats.inc("optoutDelists");
           return json(res, 200, { ok: true, action: "optout", match: sm, scope: v.scope, method: v.method, recorded: rec.recorded ? "verified" : null, ...(rec.recorded ? {} : { notRecordedReason: rec.reason }), delisted: del.delisted, effect: "listings for this exact match are removed and re-listing is blocked; AgentKoin seed listings are never removed; undo with the same proof and action undo" });
         }
+        if (p === "/a2a/v1" || p === "/a2a/v1/") {
+          // Dec 12: JSON-RPC message/send, tasks/send (plain text answered read-only; data parts run read-only skills only)
+          const rpc = await handleA2aJsonRpc(body, { router, tools: RTOOLS, base: URL_("").replace(/\/$/, ""), testnet: TESTNET });
+          return json(res, rpc.status, rpc.body);
+        }
         if (p === "/a2a/v1/message:send") {
           let b;
           try {
@@ -3082,6 +3088,10 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           if (!part) {
             const text = parts.map((x) => x?.text).filter((x) => typeof x === "string").join("\n").trim();
             if (!text) return json(res, 400, { error: `message needs a data part {skill, arguments} (skills: ${A2A_ADVERTISED.join(", ")}) or a text part (routed as route_task)` });
+            if (isCapabilityQuestion(text)) { // Dec 12: capability questions are answered read-only (no live quote, no chain call)
+              const pr = plainTextReply(text, { router, base: URL_("").replace(/\/$/, ""), testnet: TESTNET });
+              return json(res, 200, { message: { role: "agent", messageId: "ac-" + Date.now(), parts: [{ text: pr.text }, { data: pr.data, mediaType: "application/json" }] } });
+            }
             skill = "route_task";
             input = { task: text.slice(0, 2000) };
           }

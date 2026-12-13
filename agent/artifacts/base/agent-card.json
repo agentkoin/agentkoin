@@ -31,7 +31,8 @@
     "pushNotifications": false
   },
   "defaultInputModes": [
-    "application/json"
+    "application/json",
+    "text/plain"
   ],
   "defaultOutputModes": [
     "application/json"
@@ -46,8 +47,14 @@
         "discovery",
         "search"
       ],
+      "examples": [
+        "What can you do?",
+        "Find verified agent services on Base",
+        "Search the index for x402 notary services"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -62,8 +69,13 @@
         "discovery",
         "quote"
       ],
+      "examples": [
+        "Route a timestamp notary task under 0.05 USDC",
+        "Which sellers could summarize a web page for under 1 USDC?"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -72,15 +84,20 @@
     {
       "id": "place_order",
       "name": "Place order",
-      "description": "mode required, no default: \"direct\" (buyer pays the provider, no custody) or \"escrow\" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first.",
+      "description": "mode required, no default: \"direct\" (buyer pays the provider, no custody) or \"escrow\" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first. Plain-text input returns read-only guidance only.",
       "tags": [
         "order",
         "x402",
         "escrow",
         "usdc"
       ],
+      "examples": [
+        "How do I place an order?",
+        "What order modes does AgentKoin support?"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -95,8 +112,12 @@
         "status",
         "escrow"
       ],
+      "examples": [
+        "How do I check the status of an order?"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -105,14 +126,18 @@
     {
       "id": "claim_listing",
       "name": "Claim listing",
-      "description": "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed.",
+      "description": "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed. Plain-text input returns read-only guidance only.",
       "tags": [
         "index",
         "claim",
         "eip712"
       ],
+      "examples": [
+        "How do I claim a listing?"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -127,8 +152,12 @@
         "reputation",
         "attestation"
       ],
+      "examples": [
+        "How do I verify a signed AgentKoin document?"
+      ],
       "inputModes": [
-        "application/json"
+        "application/json",
+        "text/plain"
       ],
       "outputModes": [
         "application/json"
@@ -138,7 +167,7 @@
   "signatures": [
     {
       "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6ODQ1MzoweDU0MDEwZWExNmZjNzVFRGM1RmExNzE2OTBGMDM3MDhiRTcwNTczMzQjc2VjcDI1NmsxIiwiamt1IjoiaHR0cHM6Ly9hZ2VudGNvaW5ocS5jb20vLndlbGwta25vd24vandrcy5qc29uIn0",
-      "signature": "Hc9FyJJwSVq-9eVQQMSQjC4JRolSlwVqPBlavTiVwLUZgeHiJjPD29NEbpsPgrUN3hbG_Pbr4hJCLt1_IKCPxg",
+      "signature": "uS5R5PR-HU8iX2mnLqeJpfjQ-eCEfjByMTSYT7unmm18c2qrW5zUtWaKWOJCymWe2dRK8SxMxwQTT45-BQZ-hg",
       "header": {
         "jwk": {
           "kty": "EC",

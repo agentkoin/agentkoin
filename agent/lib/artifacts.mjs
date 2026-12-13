@@ -9,6 +9,7 @@ import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts, NO_ARBI
 import { sha256Hex } from "./canonical.mjs";
 import { signEip191, signAgentCard, jwksFor } from "./sign.mjs";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
+import { A2A_EXAMPLES } from "../service/a2a-text.mjs";
 
 export const URLS = {
   base: PUBLIC_BASE_URL,
@@ -199,7 +200,8 @@ export async function buildRegistration({ agentId }) {
 }
 
 export async function buildAgentCard() {
-  const skill = (id, name, description, tags, extra = {}) => ({ id, name, description, tags, inputModes: ["application/json"], outputModes: ["application/json"], ...extra });
+  // Dec 12: every skill accepts text/plain as read-only questions (answered from static facts and index searches); examples are plain-text, read-only inputs
+  const skill = (id, name, description, tags, extra = {}) => ({ id, name, description, tags, examples: A2A_EXAMPLES[id], inputModes: ["application/json", "text/plain"], outputModes: ["application/json"], ...extra });
   const label = MAINNET ? "Base mainnet" : LOCAL ? "local prototype" : `${NETWORK} testnet`;
   const where = MAINNET ? `Base mainnet (${CHAIN_ID}), Circle USDC (real value), capped; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}` : LOCAL ? "Local Anvil (31337) prototype" : `${NET.name} (${CHAIN_ID}) TESTNET only, test USDC, no real value; ${HOSTED ? `hosted at ${URLS.base}` : "HTTP endpoints not publicly hosted yet"}`;
   return {
@@ -212,14 +214,14 @@ export async function buildAgentCard() {
     version: MAINNET ? "0.5.1" : "0.5.0",
     documentationUrl: `${URLS.base}/docs/interface.json`,
     capabilities: { streaming: false, pushNotifications: false },
-    defaultInputModes: ["application/json"],
+    defaultInputModes: ["application/json", "text/plain"],
     defaultOutputModes: ["application/json"],
     skills: [
       skill("find_service", "Find service", "Search the cross-protocol index (A2A, MCP, x402, ERC-8004) by text, protocol, max price (USDC base units), min delivery score, claimed status, network; or read one listing by id.", ["index", "discovery", "search"]),
       skill("route_task", "Route task", "Task + budget -> ranked candidate sellers with quote (indexed or live), the exact request each seller expects, delivery score and order modes. No payment.", ["router", "discovery", "quote"]),
-      skill("place_order", "Place order", MAINNET ? 'mode required, no default: "direct" (buyer pays the provider, no custody) or "escrow" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first.' : `direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base Sepolia.`, ["order", "x402", "escrow", "usdc"]),
+      skill("place_order", "Place order", MAINNET ? 'mode required, no default: "direct" (buyer pays the provider, no custody) or "escrow" (fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base, staked evaluator). Returns network, mode, total_usdc, evaluator, appeal first. Plain-text input returns read-only guidance only.' : `direct: the seller's own x402 requirements (buyer pays seller, no custody). escrow: fee quote + unsigned approve and JobEscrow.createAndFundFor txs on Base Sepolia.`, ["order", "x402", "escrow", "usdc"]),
       skill("get_order", "Get order", "Order status, payment tx, escrow job state, deliverable hash, verdict, signed delivery record; with receipt it records the payment tx and delivery hash; jobId alone returns on-chain job status.", ["order", "status", "escrow"]),
-      skill("claim_listing", "Claim listing", "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed.", ["index", "claim", "eip712"]),
+      skill("claim_listing", "Claim listing", "EIP-712 challenge for a listing, then verification by a payTo address or the ERC-8004 owner (or a well-known token); marks the listing claimed. Plain-text input returns read-only guidance only.", ["index", "claim", "eip712"]),
       skill("verify", "Verify", "Signature and on-chain checks of a trust manifest, attestation, card or registration; evaluator reputation counts; service delivery score with signature and evidence root.", ["verification", "reputation", "attestation"]),
     ],
   };
