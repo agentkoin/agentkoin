@@ -46,7 +46,7 @@ test("Dec 12: /reports and /reports/2026-12-12 HTML (served raw) show the mainne
 
 test("Dec 12: Dec 11 and Dec 12 reports bundled; only the title separator and JobEscrow checksum casing differ from Research's source", () => {
   const dates = loadReports().map((r) => r.date);
-  assert.deepEqual(dates.slice(0, 3), ["2026-12-12", "2026-12-11", "2026-12-06"]);
+  assert.deepEqual(dates.slice(0, 3), ["2026-12-13", "2026-12-12", "2026-12-11"]);
   for (const d of ["2026-12-11", "2026-12-12"]) {
     const md = reportMarkdown(d);
     assert.match(md.split("\n")[0], /^# AgentKoin daily trust report: \w+day, December 1[12], 2026$/);
