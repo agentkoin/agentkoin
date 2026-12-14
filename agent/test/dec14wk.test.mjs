@@ -30,7 +30,9 @@ const CHILD = [
   'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats", "/.well-known/sealkeeper-claim.txt"]) {',
   '  const r = await fetch(b + p); const h = {}; r.headers.forEach((v, k) => { h[k] = v; }); out[p] = { s: r.status, h, t: await r.text() };',
   '}',
-  'for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
+  'for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
+  'for (const p of ["/reports", "/exchange/llms.txt"]) { const r = await fetch(b + p); out[p] = { s: r.status, t: await r.text() }; }',
+  '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) }); out.init = { s: r.status, t: await r.text() }; }',
   '{ const r = await fetch(b + "/v1/notarize", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); out.n402 = { s: r.status, t: await r.text(), pr: Buffer.from(r.headers.get("payment-required") || "", "base64").toString("utf8") }; }',
   '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }); out.tools = { s: r.status, t: await r.text() }; }',
   'const hd = await fetch(b + "/.well-known/x402.json", { method: "HEAD" }); out.head = { s: hd.status, len: hd.headers.get("content-length") };',
@@ -50,7 +52,14 @@ test("Dec 14: x402Doc (mainnet, built from a live-shaped 402) is x402scan fan-ou
   const pr = { resource: { description: "Timestamp notary on Base (USDC, real value). No token, USDC only. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC." }, accepts: [accept, { ...accept, scheme: "agentcoin-escrow" }] };
   const d = x402Doc({ pr, links });
   assert.equal(d.version, 1);
-  assert.deepEqual(d.resources, ["https://agentcoinhq.com/v1/notarize"]);
+  assert.equal(d.resources.length, 1);
+  assert.equal(d.resources[0].url, "https://agentcoinhq.com/v1/notarize");
+  assert.equal(d.resources[0].method, "POST");
+  const rex = d.resources[0].accepts.find((a) => a.scheme === "exact");
+  assert.equal(rex.network, "eip155:8453");
+  assert.equal(rex.asset.toLowerCase(), "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+  assert.equal(rex.amount, "12000");
+  assert.deepEqual(d.resources[0].accepts.map((a) => a.payTo), pr.accepts.map((a) => a.payTo)); // payTo unchanged
   assert.equal(d.network, "eip155:8453"); assert.equal(d.provider.token, "none");
   const x = d.details[0];
   assert.equal(x.method, "POST");
@@ -143,30 +152,36 @@ test("Dec 14 SealKeeper: mainnet serves the claim token byte-exact as text/plain
 });
 
 const BAD = /\bfree\b|fees are 0/i;
-const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0).{0,40}/gi)].map((m) => m[0]);
+// Dec 14 leftovers: \bfree\b (machine codes like free_rate_limit are excluded by the word boundary), "fees are 0", "fee 0" (not "fee 0.6%")
+const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)).{0,40}/gi)].map((m) => m[0]);
 test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
   const dep = path.join(dir, "8453.json");
   writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
   const mainEnv = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+  const ALL = []; const tag = (s, name) => badHits(s).map((h) => name + ': ' + h);
   const main = run({ ...mainEnv, PUBLIC_URL: "https://agentcoinhq.com" });
   const tn = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
   // live 402 needs a reachable chain (gas pre-check): served by the local Anvil app; the mainnet/testnet wording is checked through netCopy below
   const loc = run({ ...ANVIL, PUBLIC_URL: "http://127.0.0.1:0" });
   assert.equal(loc.n402.s, 402, "local 402");
   assert.ok(loc.n402.pr.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), "local 402 description");
-  for (const k of ["t", "pr"]) assert.deepEqual(badHits(loc.n402[k]), [], "local 402 " + k);
+  for (const k of ["t", "pr"]) ALL.push(...tag(loc.n402[k], "local 402 " + k));
   const src = readFileSync(path.join(AGENT, "service", "app.mjs"), "utf8");
   const tpl = src.match(/const NOTARY_DESCRIPTION = netCopy\(`([^`]*)`\)/)[1];
-  for (const tnFlag of [false, true]) { const s = netCopy(tpl, tnFlag); assert.ok(s.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), String(tnFlag)); assert.deepEqual(badHits(s), [], String(tnFlag)); }
+  for (const tnFlag of [false, true]) { const s = netCopy(tpl, tnFlag); assert.ok(s.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), String(tnFlag)); ALL.push(...tag(s, String(tnFlag))); }
   for (const [net, o] of [["mainnet", main], ["testnet", tn], ["local", loc]]) {
+    for (const k of ["/llms.txt", "/exchange/llms.txt", "init"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
+    assert.ok(o.init.t.includes("the seller receives 100% of the price"), net + " initialize instructions");
     assert.equal(o.tools.s, 200, net);
     assert.ok(o.tools.t.includes("post_job"), net);
-    assert.deepEqual(badHits(o.tools.t), [], net + " tools/list");
+    ALL.push(...tag(o.tools.t, net + " tools/list"));
   }
-  for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
+  assert.equal(main["/reports"].s, 200); ALL.push(...tag(main["/reports"].t, "/reports"));
+  for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
     const r = main["rep" + d]; assert.equal(r.s, 200, d);
     assert.ok(r.t.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC"), d);
-    assert.deepEqual(badHits(r.t), [], d);
+    ALL.push(...tag(r.t, d));
   }
+  assert.deepEqual(ALL, []);
 });

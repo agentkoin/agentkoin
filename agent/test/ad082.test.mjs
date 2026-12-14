@@ -8,7 +8,7 @@ const NEW = "0xB647158dE59588e1070d616BDB31459d610CE885";
 const OLD = "0xB647158dE59588E1070d616BdB31459D610CE885";
 const SRC_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
 const DONE_NEW = "- AgentKoin Done (agentcoinhq.com/done): an agent requests approval before it pays or runs a tool. Requests that match the owner's saved rules are approved automatically; others wait for the owner's yes while the agent continues other work. Approvals can be revoked at any time."; // AD-082r
-const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
+const NEW_FEES = "- Fees: Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize costs 0.012 USDC per call.";
 
 test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checksummed address, no forbidden wording", () => {
   const r = loadReports().find((x) => x.date === "2026-12-06"); // later reports exist (Dec 11-13)

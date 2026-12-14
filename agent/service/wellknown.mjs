@@ -1,11 +1,12 @@
 // /.well-known/x402 (mainnet, generated) and /.well-known/mcp.json documents. Pure builders: factual, machine-readable, no marketing copy.
 
-/** x402scan fan-out form (version 1, resources = absolute URLs of paid routes) plus a "details" array with the live payment requirements. */
+/** version 1 discovery: each resource is an object {url, method, accepts} carrying the live 402 accepts (SealKeeper reads the price from
+ *  resources[].accepts amount/network/asset; a plain URL string publishes no price), plus a "details" array with the live payment requirements. */
 export function x402Doc({ pr, links }) {
   const ex = pr.accepts.find((a) => a.scheme === "exact") ?? pr.accepts[0];
   return {
     version: 1,
-    resources: [links.notarize],
+    resources: [{ url: links.notarize, method: "POST", accepts: pr.accepts.map(({ scheme, network, amount, asset, payTo, maxTimeoutSeconds }) => ({ scheme, network, amount, asset, payTo, maxTimeoutSeconds })) }],
     provider: { name: "AgentKoin", operator: "STOS Technologies LLC", token: "none", settlementAsset: "USDC" },
     network: ex.network,
     details: [

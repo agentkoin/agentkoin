@@ -13,9 +13,8 @@ export const feeLine = (c) => {
   const f = c.fees.exchangeFee;
   const esc = f.byMode?.escrow?.bps, dir = f.byMode?.direct?.bps;
   const modes = esc != null && dir != null && esc !== dir ? `: ${esc} bps (${esc / 100}%) on escrow orders, ${dir} bps (${dir / 100}%) on direct orders` : "";
-  const first = f.firstJobFree ? " A new buyer wallet's first funded Exchange order has no Exchange fee." : "";
   const below = typeof f.minAppliesBelow === "object" && f.minAppliesBelow ? Object.entries(f.minAppliesBelow).map(([m, v]) => `${v} base units on ${m}`).join(", ") : `${f.minAppliesBelow} base units`;
-  return `Fees: Exchange buyer fee ${typeof f.bps === "object" ? "per mode" : `${f.bps} bps (${f.percent})`}${modes} of the price, minimum ${f.min} base units (${f.minUsdc} ${TESTNET ? "test USDC" : "USDC"}; the minimum applies below ${below}), no cap, paid by the buyer on top; the seller receives 100% of the price. Protocol fee 0 bps, evaluator fee 0 bps; judging free through ${c.freeJudgingThrough}.${first} Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. ${TESTNET ? "Test USDC on testnet; a fee in real USDC applies only at mainnet." : "Fees are charged in real USDC on Base mainnet."}`;
+  return `Fees: Exchange buyer fee ${typeof f.bps === "object" ? "per mode" : `${f.bps} bps (${f.percent})`}${modes} of the price, minimum ${f.min} base units (${f.minUsdc} ${TESTNET ? "test USDC" : "USDC"}; the minimum applies below ${below}), no cap, paid by the buyer on top; the seller receives 100% of the price. Fee recipient ${f.recipient ?? "(not configured: no fee charged)"}. ${TESTNET ? "Test USDC on testnet; a fee in real USDC applies only at mainnet." : "Fees are charged in real USDC on Base mainnet."}`;
 };
 
 // mainnet documents carry realValue only (the redundant testnet:false flag is dropped by the JSON serializer)

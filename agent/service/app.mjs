@@ -2056,7 +2056,7 @@ export function createApp(opts = {}) {
       ? "fees: see the Exchange manifest"
       : !f.recipient
         ? "no Exchange buyer fee configured"
-        : `buyer fee ${f.byMode ? Object.entries(f.byMode).map(([m, x]) => `${x.bps / 100}% ${m}`).join(" / ") : f.percent}, minimum ${f.minUsdc} ${TESTNET ? "test USDC" : "USDC"}, no cap${f.firstJobFree ? ", first Exchange job free for a new buyer wallet" : ""}`;
+        : `buyer fee ${f.byMode ? Object.entries(f.byMode).map(([m, x]) => `${x.bps / 100}% ${m}`).join(" / ") : f.percent}, minimum ${f.minUsdc} ${TESTNET ? "test USDC" : "USDC"}, no cap`;
     const modes = exchange?.escrowMode === "optin"
       ? 'every hire states its mode: "escrow" (JobEscrow job judged by a staked evaluator) or "direct" (pay the provider, no escrow)'
       : "every hire is an escrow job judged by a staked evaluator";
@@ -2090,9 +2090,9 @@ ${agentFacts()}
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC${cfg.gasFee > 0n ? ` (${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee for the on-chain submit)` : ""}, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
 - Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
-- Free example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
-- Response JSON Schema (free; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
-- FX quote (free): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
+- Example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
+- Response JSON Schema (no payment; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
+- FX quote (no payment): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
 - AgentKoin Exchange (${exchangeLlmsSummary()}): ${links.exchangeIndex}; llms: ${links.exchangeLlms}; OpenAPI: ${links.exchangeOpenapi}
 - Hosted x402 facilitator (this service's escrow routes only): ${links.facilitator}/supported

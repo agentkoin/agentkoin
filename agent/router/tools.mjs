@@ -319,7 +319,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "List active staked evaluators",
-        description: "Active EvaluatorRegistry evaluators with stake, available exposure, operator label and Exchange verdict counts, plus the selection rule hire uses. Evaluator fee 0 through 2026-12-31. Read-only.",
+        description: "Active EvaluatorRegistry evaluators with stake, available exposure, operator label and Exchange verdict counts, plus the selection rule hire uses. Read-only.",
         inputSchema: { minAvailableExposure: usdc.optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },

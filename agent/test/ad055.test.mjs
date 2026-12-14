@@ -170,7 +170,7 @@ test("AD-055: Dec 3 report: figures verbatim, stale /trust-404 bullet omitted, f
   if (existsSync(src)) {
     const a = readFileSync(src, "utf8").split("\n"), b = md.split("\n");
     const oldFees = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
-    const newFees = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
+    const newFees = "- Fees: Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize costs 0.012 USDC per call.";
     assert.deepEqual(a.filter((l) => !b.includes(l)), [oldFees, "- Some site links to /trust return 404; a fix is queued."]);
     assert.deepEqual(b.filter((l) => !a.includes(l)), [newFees]);
   }

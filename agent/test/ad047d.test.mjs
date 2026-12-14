@@ -185,7 +185,7 @@ test("AD-047d items 1, 2, 5 (base app): llms per-mode fees, /docs/interface.json
   assert.ok(line, "Exchange line present");
   assert.doesNotMatch(line, /fees 0|every hire is an escrow job|testnet/);
   assert.match(line, /"escrow".*"direct"/);
-  assert.match(line, /buyer fee 0\.6% escrow \/ 0\.8% direct, minimum 0\.05 USDC, no cap, first Exchange job free for a new buyer wallet/);
+  assert.match(line, /buyer fee 0\.6% escrow \/ 0\.8% direct, minimum 0\.05 USDC, no cap/); assert.doesNotMatch(line, /\bfree\b/i); // Dec 14 copy fix
   const di = o["GET /docs/interface.json"];
   assert.equal(di.s, 200);
   assert.match(di.t, /"v": ?"agentcoin-interface\/0\.1\.2"/); // body is truncated to 20 kB by the probe

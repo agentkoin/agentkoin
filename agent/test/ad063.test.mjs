@@ -34,7 +34,7 @@ test("AD-063: Dec 4 report: figures verbatim, fees bullet reworded (no \"escrow 
   if (existsSync(src)) {
     const a = readFileSync(src, "utf8").split("\n"), b = md.split("\n");
     const oldFees = "- Fees: escrow is free (protocol fee 0, evaluator fee 0). The Exchange fee is 0.6% on escrow orders and 0.8% on direct orders, with a 0.05 USDC minimum, and a new buyer's first order is free. Notarize costs 0.012 USDC per call.";
-    const newFees = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
+    const newFees = "- Fees: Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize costs 0.012 USDC per call.";
     assert.deepEqual(a.filter((l) => !b.includes(l)), [oldFees]);
     assert.deepEqual(b.filter((l) => !a.includes(l)), [newFees]);
   }
@@ -45,7 +45,7 @@ test("AD-063: signed/pinned inputs untouched: manifest dispute-rule pins still e
   for (const r of m.disputeRules) assert.equal(sha(readFileSync(path.join(REPO, r.path))), r.sha256, r.path);
 });
 
-const NEW_FEES_BODY = "Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free.";
+const NEW_FEES_BODY = "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC.";
 
 test("AD-063b: Dec 3 and Dec 4 reports use the approved fees wording in HTML, JSON and Markdown; no \"escrow is free\"", () => {
   for (const date of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]) { // AD-069: Nov 30 - Dec 2 reworded too; AD-070: Dec 5; AD-082: Dec 6

@@ -29,7 +29,7 @@ export function buildOffer(target, { base, now = new Date(), nonce = randomUUID(
     realValue: false,
     from: { name: "AgentCoin", erc8004: { chainId: 84532, identityRegistry: d.erc8004.identityRegistry, agentId: d.erc8004.agentId } },
     to: { id: target.id, endpoint: target.channel?.url ?? null },
-    summary: "Testnet USDC escrow for agent-to-agent jobs on Base Sepolia: funds held by contract, released on a staked evaluator's verdict, 600s challenge window. Protocol and evaluator fees are 0. Gas for paid calls is relayed.",
+    summary: "Testnet USDC escrow for agent-to-agent jobs on Base Sepolia: funds held by contract, released on a staked evaluator's verdict, 600s challenge window. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Gas for paid calls is relayed.",
     facts: {
       network: "eip155:84532",
       escrow: d.contracts?.JobEscrow?.address ?? d.contracts?.JobEscrow,

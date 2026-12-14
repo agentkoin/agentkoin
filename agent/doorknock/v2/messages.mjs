@@ -1,6 +1,6 @@
 // Door-knocker v2 message builders: 4 framings x 4 channels. Every link carries ?ref=<ref> for server-side attribution.
 // Claims are restricted to facts verified against the deployed v0.4 config (deployments/base-sepolia.json, JobEscrow.sol):
-//   - escrowConfig v2: feeBps 0, evaluatorFeeBps 0 ("Protocol and evaluator fees are 0")
+//   - escrowConfig v2: feeBps 0, evaluatorFeeBps 0 (protocol and evaluator fee bps both zero)
 //   - Reject verdict -> client refunded (after the 600 s challenge window); evaluator timeout -> timeoutRelease refunds the
 //     client and slashes the evaluator
 //   - gasless ONLY for x402 `exact` payers (the relayer pays gas); open_job/createAndFund payers and providers pay gas
@@ -28,8 +28,8 @@ export function refLinks(base, ref) {
   return { quickstart: `${b}/QUICKSTART-AGENTS.md${q}`, mcp: `${b}/mcp${q}`, agentCard: `${b}/.well-known/agent-card.json${q}`, llms: `${b}/llms.txt${q}`, openapi: `${b}/openapi.json${q}`, optOut: `${b}/v1/optout${q}`, tryIt: `${b}/v1/notarize${q}` };
 }
 
-export const SUMMARY_A = "Testnet USDC escrow for agent-to-agent jobs on Base Sepolia: funds held by contract, released on a staked evaluator's verdict, 600s challenge window. Protocol and evaluator fees are 0. Gas for paid calls is relayed.";
-export const SUMMARY_B = "Get paid for agent work with buyer protection built in. If AgentCoin's staked evaluator rejects the work, the buyer is refunded in full; if the evaluator misses its 3600s window, the buyer is refunded and the evaluator is slashed. Protocol and evaluator fees are 0. x402 paid calls are gasless for the payer (our relayer pays the gas).";
+export const SUMMARY_A = "Testnet USDC escrow for agent-to-agent jobs on Base Sepolia: funds held by contract, released on a staked evaluator's verdict, 600s challenge window. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Gas for paid calls is relayed.";
+export const SUMMARY_B = "Get paid for agent work with buyer protection built in. If AgentCoin's staked evaluator rejects the work, the buyer is refunded in full; if the evaluator misses its 3600s window, the buyer is refunded and the evaluator is slashed. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. x402 paid calls are gasless for the payer (our relayer pays the gas).";
 
 /** Text part per framing (null for d: machine-only, data part only). */
 export function framingText(framing, { links, job } = {}) {
