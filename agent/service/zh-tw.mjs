@@ -19,7 +19,7 @@ export function zhTwSections({ testnet, base, fees, caps = null, escrow = null, 
   const rate = escBps != null && dirBps != null && escBps !== dirBps ? `託管訂單 ${pct(escBps)}、直接付款訂單 ${pct(dirBps)}` : pct(dirBps ?? escBps ?? f?.bps ?? 0);
   const exFee = !f || !f.recipient
     ? "Exchange 買方費用：目前未設定。"
-    : `Exchange 買方費用：${rate}（無條件進位），最低 ${f.minUsdc} USDC，無百分比上限；由買方在標價之外另行支付，賣方收到標價全額。${f.firstJobFree ? "新的買方錢包第一筆完成付款的 Exchange 訂單不收 Exchange 費用（每個錢包一次）。" : ""}`;
+    : `Exchange 買方費用：${rate}（無條件進位），最低 ${f.minUsdc} USDC，無百分比上限；由買方在標價之外另行支付，賣方收到標價全額。`;
   const p = fees?.protocolFeeBps ?? 0, e = fees?.evaluatorFeeBps ?? 0;
   const capText = caps?.maxPerJob != null ? `每筆工作最多 ${usdc(caps.maxPerJob)} USDC，合約內總鎖定金額最多 ${usdc(caps.maxTotalLocked)} USDC` : null;
   const unit = testnet ? "測試 USDC" : "USDC";

@@ -155,13 +155,17 @@ test("Dec 14 SealKeeper: mainnet serves the claim token byte-exact as text/plain
 
 const BAD = /\bfree\b|fees are 0|no Exchange fee|charges no/i;
 // Dec 14 leftovers: \bfree\b (machine codes like free_rate_limit are excluded by the word boundary), "fees are 0", "fee 0" (not "fee 0.6%")
+// Dec 14 part 5: public pages must not mention a waiver (\b excludes API field names fee_waived / waiver_reason); the order page is exempt (per-order status label);
+// the one exact API quote note embedded in the listing page's quote JSON (exchange.mjs) is removed before matching.
+const WAIVE_ALLOW = ["pass buyer for the new-buyer fee waiver check, the beta waiver and fee credits"];
+const waiveHits = (s) => { let t = String(s); for (const a of WAIVE_ALLOW) t = t.split(a).join(""); return [...t.matchAll(/.{0,40}\b(?:waived|waiver)\b.{0,40}/gi)].map((m) => m[0]); };
 const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no).{0,40}/gi)].map((m) => m[0]);
 test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
   const dep = path.join(dir, "8453.json");
   writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
   const mainEnv = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
-  const ALL = []; const tag = (s, name) => badHits(s).map((h) => name + ': ' + h);
+  const ALL = []; const tag = (s, name) => [...badHits(s), ...waiveHits(s)].map((h) => name + ': ' + h);
   const main = run({ ...mainEnv, PUBLIC_URL: "https://agentcoinhq.com" });
   const tn = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
   // live 402 needs a reachable chain (gas pre-check): served by the local Anvil app; the mainnet/testnet wording is checked through netCopy below
