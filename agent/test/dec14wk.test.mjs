@@ -32,6 +32,8 @@ const CHILD = [
   '}',
   'for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
   'for (const p of ["/reports", "/exchange/llms.txt"]) { const r = await fetch(b + p); out[p] = { s: r.status, t: await r.text() }; }',
+  'for (const p of ["/", "/terms", "/how-it-works", "/exchange", "/exchange/earn"]) { const r = await fetch(b + p, { headers: { accept: "text/html" } }); out["html" + p] = { s: r.status, t: await r.text() }; }',
+  '{ const l = await (await fetch(b + "/exchange/v1/listings")).json(); const id = l.results?.[0]?.listing_id; const r = await fetch(b + "/exchange?listing=" + id, { headers: { accept: "text/html" } }); out.htmlListing = { s: r.status, id, t: await r.text() }; }',
   '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) }); out.init = { s: r.status, t: await r.text() }; }',
   '{ const r = await fetch(b + "/v1/notarize", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); out.n402 = { s: r.status, t: await r.text(), pr: Buffer.from(r.headers.get("payment-required") || "", "base64").toString("utf8") }; }',
   '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }); out.tools = { s: r.status, t: await r.text() }; }',
@@ -173,6 +175,8 @@ test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list a
   for (const [net, o] of [["mainnet", main], ["testnet", tn], ["local", loc]]) {
     for (const k of ["/llms.txt", "/exchange/llms.txt", "init"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
     assert.ok(o.init.t.includes("the seller receives 100% of the price"), net + " initialize instructions");
+    for (const k of ["html/", "html/terms", "html/how-it-works", "html/exchange", "html/exchange/earn", "htmlListing"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
+    assert.ok(o.htmlListing.id, net + " listing id");
     assert.equal(o.tools.s, 200, net);
     assert.ok(o.tools.t.includes("post_job"), net);
     ALL.push(...tag(o.tools.t, net + " tools/list"));
@@ -184,4 +188,14 @@ test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list a
     ALL.push(...tag(r.t, d));
   }
   assert.deepEqual(ALL, []);
+});
+
+test("Dec 14 copy fix: Exchange order page states the new-buyer fee waiver neutrally (same first_job_free flag); no 'free' wording", async () => {
+  const { orderPageHtml } = await import("../exchange/page.mjs");
+  const c = { publicUrl: "https://agentcoinhq.com", fees: { exchangeFee: { byMode: { escrow: { bps: 60 }, direct: { bps: 80 } }, bps: { escrow: 60, direct: 80 }, minUsdc: "0.05", firstJobFree: true } }, freeJudgingThrough: "2026-12-31", escrowMode: "optin" };
+  const v = { order_id: "xo_1", state: "awaiting_payment", mode: "direct", network: "Base", network_caip2: "eip155:8453", asset: { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }, price: { amount: "1000000", amount_usdc: "1" }, fee: { amount: "0", amount_usdc: "0", fee_status: "waived-first-job", first_job_free: true }, total: { amount: "1000000", amount_usdc: "1" }, buyer: "0x000000000000000000000000000000000000dEaD", created_at: "x", expires_at: "y" };
+  let h; try { h = orderPageHtml(c, v); } catch (e) { h = String(e); }
+  assert.ok(h.includes("new-buyer fee waiver: yes"), h.slice(0, 300));
+  assert.ok(orderPageHtml(c, { ...v, fee: { ...v.fee, fee_status: "due", first_job_free: false } }).includes("new-buyer fee waiver: no"));
+  assert.deepEqual(badHits(h), []);
 });

@@ -683,7 +683,7 @@ export class Exchange {
       price_usdc: usdc(price), fee_usdc: usdc(adj.fee), total_usdc: usdc(BigInt(price) + adj.fee), fee_bps: Number(bps), fee_min: String(this.feeMin), fee_cap: null,
       first_job_free: first, fee_waived: adj.waived, waiver_reason: adj.waiverReason, credit_applied: adj.creditApplied, credit_available: adj.creditAvailable,
       buyer: buyer && isAddress(buyer, { strict: false }) ? getAddress(buyer) : null,
-      ...(buyer ? {} : { note: "list quote; pass buyer for the first-job-free check, the beta waiver and fee credits" }),
+      ...(buyer ? {} : { note: "list quote; pass buyer for the new-buyer fee waiver check, the beta waiver and fee credits" }),
       seller_receives: String(price),
     };
   }

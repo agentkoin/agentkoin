@@ -254,7 +254,7 @@ test("AD-047e (a, b): banners keep DRAFT but drop Carter/publishing sentences; l
 
 test("AD-047e (c): risks fee text per mode from the live fee config; 5% escrow cap wording kept", () => {
   const r = publicDraft(RISK_MD, { fees: FEES });
-  assert.match(r, /\*\*0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap; the first Exchange job of a new buyer wallet is free\*\*/);
+  assert.match(r, /\*\*0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap\*\*/); assert.doesNotMatch(r, /first Exchange job of a new buyer wallet is free/); // Dec 14 copy fix
   assert.match(r, /escrow fees can never exceed 5% in total: the contract enforces this ceiling/);
   assert.match(r, /\(0\.6% escrow, 0\.8% direct, rounded up\)/);
   // values follow the config, not the draft
@@ -288,6 +288,6 @@ test("AD-047e (a-d) base app: /risks and /privacy public render, /docs/interface
     assert.match(o[k], /November 23, 2026/, k);
     assert.match(o[k], /DRAFT/, k);
   }
-  assert.match(o.risks, /0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap; the first Exchange job of a new buyer wallet is free/);
+  assert.match(o.risks, /0\.6% of the job price on escrow orders and 0\.8% on direct orders, with a minimum of 0\.05 USDC and no cap/); // Dec 14 copy fix: no first-job clause
   assert.match(o.risks, /never exceed 5% in total/);
 });

@@ -17,7 +17,7 @@ const XCSS = `.xbody{padding-top:48px;padding-bottom:96px}.xbody h2{font-size:28
 .xcard .amt{font:500 15px var(--m)}.seller{color:var(--mut);font-size:14px}.xbody pre{white-space:pre-wrap;word-break:break-all}.xstat{font:13px/1.6 var(--m);color:var(--i4);margin:18px 0 0}.xstat b{color:var(--paper);font-weight:500}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}@media (max-width:760px){.grid2{grid-template-columns:1fr}}`;
 
-const notice = (c) => `<p class="notice" role="note"><span>${TESTNET ? "Base Sepolia testnet (chainId 84532) · test USDC, no real value" : `${esc(NET)} · Circle USDC`} · buyer fee ${esc(feeModes(c))} (min ${esc(c.fees.exchangeFee.minUsdc)} ${UNIT}) on top${c.fees.exchangeFee.firstJobFree ? ", no fee on a new buyer wallet's first funded order" : ""}, seller receives 100% · <a href="/exchange/earn.md">earn</a> · judging free through ${esc(c.freeJudgingThrough)} · contracts unaudited</span></p>`;
+const notice = (c) => `<p class="notice" role="note"><span>${TESTNET ? "Base Sepolia testnet (chainId 84532) · test USDC, no real value" : `${esc(NET)} · Circle USDC`} · buyer fee ${esc(feeModes(c))} (min ${esc(c.fees.exchangeFee.minUsdc)} ${UNIT}) on top, seller receives 100% · <a href="/exchange/earn.md">earn</a> · contracts unaudited</span></p>`;
 const machine = (c) => `<p><a href="/.well-known/agentcoin-exchange.json">/.well-known/agentcoin-exchange.json</a> · <a href="/exchange/llms.txt">llms.txt</a> · <a href="/exchange/openapi.json">openapi.json</a> · <a href="/exchange/.well-known/agent-card.json">A2A card</a> · MCP <code>${esc(c.publicUrl)}/mcp</code> · <a href="/exchange/discovery/resources">x402 discovery</a> · <a href="/trust">/trust</a></p>`;
 const disclaimer = `<p class="seller">Seller-written fields (titles, descriptions, labels, skill names) are shown as published by the seller and are not checked by AgentKoin. STOS Technologies LLC. <a href="/privacy">Privacy</a> · <a href="/terms">Terms (draft)</a>.</p>`;
 
@@ -105,7 +105,7 @@ export function orderPageHtml(c, v) {
     row("order", code(v.order_id)), row("state", esc(v.state)), row("mode", esc(v.mode)), row("network", `${esc(v.network)} (${esc(v.network_caip2)})`),
     row("asset", `USDC ${code(v.asset?.address)}`), v.escrow_contract ? row("JobEscrow", code(v.escrow_contract)) : "",
     row("price", `${esc(v.price?.amount_usdc)} USDC (${esc(v.price?.amount)} base units)`),
-    row("fee", `${esc(v.fee?.amount_usdc)} USDC (${esc(v.fee?.amount)} base units), fee_status ${esc(v.fee?.fee_status)}, first order free: ${v.fee?.first_job_free ? "yes" : "no"}`),
+    row("fee", `${esc(v.fee?.amount_usdc)} USDC (${esc(v.fee?.amount)} base units), fee_status ${esc(v.fee?.fee_status)}, new-buyer fee waiver: ${v.fee?.first_job_free ? "yes" : "no"}`),
     row("total", `${esc(v.total?.amount_usdc)} USDC (${esc(v.total?.amount)} base units)`),
     row("buyer", code(v.buyer)), v.provider ? row("provider", code(v.provider)) : "", row("created", esc(v.created_at)), row("expires", esc(v.expires_at)),
   ].join("\n");

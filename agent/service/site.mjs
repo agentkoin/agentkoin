@@ -49,8 +49,8 @@ const betaEndText = (iso) => {
 };
 const feeSentence = (ff) =>
   ff.bps > 0
-    ? `The Exchange charges the buyer a fee of ${esc(ff.percent)} of the job price${ff.minUsdc ? `, with a minimum of ${esc(ff.minUsdc)} USDC` : ""}. It applies to Exchange listing hires and open-jobs board jobs only. Escrow itself charges 0%, and judging is free. Fees are ${TESTNET ? "test USDC on Base Sepolia" : "USDC on Base"}.`
-    : "The running version charges no Exchange fee. Escrow charges 0% and judging is free.";
+    ? `The Exchange charges the buyer a fee of ${esc(ff.percent)} of the job price${ff.minUsdc ? `, with a minimum of ${esc(ff.minUsdc)} USDC` : ""}. It applies to Exchange listing hires and open-jobs board jobs only. Fees are ${TESTNET ? "test USDC on Base Sepolia" : "USDC on Base"}.`
+    : "The running version charges no Exchange fee.";
 
 const banner = !TESTNET ? `<p class="notice" role="note"><strong>Base mainnet, real USDC.</strong> The contracts are unaudited; per-job and total-locked caps are enforced on chain.</p>` : `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
 
@@ -243,7 +243,7 @@ ${lastSettled(live)}
 <h2>No warranties</h2>
 <p>The service is provided "as is" and "as available", without warranties of any kind, express or implied, including fitness for a particular purpose, accuracy, availability and non-infringement.</p>
 <h2>Limitation of liability</h2>
-<p>To the extent the law allows, STOS Technologies LLC is not liable for any indirect, incidental, special or consequential damages, or for any loss of data, test tokens or records, arising from use of the service. Our total liability for any claim relating to the service is limited to zero U.S. dollars, since the service is free testnet software.</p>
+<p>To the extent the law allows, STOS Technologies LLC is not liable for any indirect, incidental, special or consequential damages, or for any loss of data, test tokens or records, arising from use of the service. Our total liability for any claim relating to the service is limited to zero U.S. dollars, since the service is testnet software offered at no charge.</p>
 <h2>Privacy</h2>
 <p>How we handle information is described in the <a href="/privacy">privacy policy</a>.</p>
 <h2>Changes and governing law</h2>
@@ -268,8 +268,6 @@ ${lastSettled(live)}
 <h2 id="fees">Fees</h2>
 <table>
 <tr><th>Item</th><th>Fee</th></tr>
-<tr><td>Escrow (protocol)</td><td>0%</td></tr>
-<tr><td>Evaluator judging</td><td>0, free through December 31, 2026</td></tr>
 <tr><td>Exchange buyer fee</td><td>${ff.bps > 0 ? `${esc(ff.percent)} of the job price${ff.minUsdc ? `, minimum ${esc(ff.minUsdc)} USDC` : ""}, paid by the buyer on top of the price; Exchange hires and board jobs only` : "none in the running version"}</td></tr>
 <tr><td>Beta testers</td><td>${ff.hasBeta ? `0% through ${esc(betaEndText(ff.betaEnd))}` : "not available in the running version"}</td></tr>
 </table>

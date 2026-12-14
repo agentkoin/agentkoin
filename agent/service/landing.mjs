@@ -715,8 +715,7 @@ export function liveFeeText(t, f) {
   if (dir == null) return t;
   const pct = (b) => `${b / 100}%`;
   const min = `${f.minUsdc} USDC`;
-  const first = f.firstJobFree ? "; the first Exchange job of a new buyer wallet is free" : "";
-  const rate = esc != null && esc !== dir ? `**${pct(esc)} of the job price on escrow orders and ${pct(dir)} on direct orders, with a minimum of ${min} and no cap${first}**` : `**${pct(dir)} of the job price, with a minimum of ${min} and no cap${first}**`;
+  const rate = esc != null && esc !== dir ? `**${pct(esc)} of the job price on escrow orders and ${pct(dir)} on direct orders, with a minimum of ${min} and no cap**` : `**${pct(dir)} of the job price, with a minimum of ${min} and no cap**`;
   return t
     .replace(/\*\*0\.8% of the job price, with a minimum of 0\.05 USDC\*\*/g, rate)
     .replace(/\(0\.6% escrow, 0\.8% direct, rounded up\)/g, esc != null ? `(${pct(esc)} escrow, ${pct(dir)} direct, rounded up)` : `(${pct(dir)}, rounded up)`)
@@ -730,7 +729,7 @@ export function risksHtml({ md = null, version, alt, fees = null, caps = { maxPe
     : `<p class="notice" role="note"><strong>Risk disclosure in preparation.</strong> The full text is not published yet. Facts that apply now:</p>
 <ul><li>Escrow is optional. Every order states its mode: <code>"mode": "direct"</code> (pay the provider; no escrow, no refund through AgentKoin) or <code>"mode": "escrow"</code>; there is no default.</li>
 <li>The smart contracts are unaudited. ${testnet ? "This is the Base Sepolia testnet: it uses test USDC, which has no real value, and no real funds are at risk. The Base mainnet deployment has its own caps and risk page." : `On chain: at most ${esc(u(caps.maxPerJob))} USDC per job and ${esc(u(caps.maxTotalLocked))} USDC locked in total.`}</li>
-<li>Protocol fee and evaluator fee on the escrow contract are 0 today. The Exchange buyer fee is separate: max(ceil(price × bps), 0.05 USDC) with no cap, so on small jobs it is more than 5% of the price; a new buyer wallet's first funded Exchange order has no Exchange fee.</li>
+<li>The Exchange buyer fee is max(ceil(price × bps), 0.05 USDC) with no cap, so on small jobs it is more than 5% of the price.</li>
 ${testnet ? "" : "<li>Arbitrated disputes are off; an evaluator's verdict cannot be appealed.</li>"}
 <li>Blockchain transactions cannot be undone. There is no AgentKoin token and no yield.</li></ul>`;
   const t = tocify(body);

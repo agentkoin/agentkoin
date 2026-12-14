@@ -45,7 +45,7 @@ test("site pages do not claim hiring, human services or real money; fee text fol
     const how = text(await (await fetch(base + "/how-it-works", { headers: HTML })).text());
     if (ff.bps > 0) { assert.ok(how.includes(ff.percent), "percent from config"); if (ff.minUsdc) assert.ok(how.includes(ff.minUsdc + " USDC")); }
     else assert.match(how, /no Exchange fee|none in the running version/);
-    assert.match(how, /Escrow \(protocol\)\s+0%/);
+    assert.doesNotMatch(how, /\bfree\b|fees are 0|\bfee 0(?!\.?\d)|Escrow \(protocol\)\s+0%/i); // Dec 14 copy fix
   });
 });
 
