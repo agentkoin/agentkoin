@@ -26,7 +26,7 @@ const CHILD = [
   '  exchangeProbe: async () => ({ status: 200, latencyMs: 1 }), exchangeErc8004: async () => null });',
   'await new Promise((r) => app.server.listen(0, "127.0.0.1", r));',
   'const b = "http://127.0.0.1:" + app.server.address().port; const out = {};',
-  'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats"]) {',
+  'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats", "/.well-known/sealkeeper-claim.txt"]) {',
   '  const r = await fetch(b + p); const h = {}; r.headers.forEach((v, k) => { h[k] = v; }); out[p] = { s: r.status, h, t: await r.text() };',
   '}',
   'const hd = await fetch(b + "/.well-known/x402.json", { method: "HEAD" }); out.head = { s: hd.status, len: hd.headers.get("content-length") };',
@@ -119,4 +119,20 @@ test("Dec 14: PayAI verify forwarding is enabled on Base mainnet and Sepolia onl
   const src = readFileSync(path.join(AGENT, "x402", "payai.mjs"), "utf8");
   assert.doesNotMatch(src, /\/settle["'`]/);
   assert.equal(typeof payaiEnabled, "function");
+});
+
+test("Dec 14 SealKeeper: mainnet serves the claim token byte-exact as text/plain (no trailing newline); testnet host does not", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14s-"));
+  const dep = path.join(dir, "8453.json");
+  writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
+  const mainEnv = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+
+  const o = run({ ...mainEnv, PUBLIC_URL: "https://agentcoinhq.com" });
+  const r = o["/.well-known/sealkeeper-claim.txt"];
+  assert.equal(r.s, 200);
+  assert.equal(r.t, "ORckIBCccEcYoU56ar77hAv6On-mQ2xctm4E2fYRQIE");
+  assert.match(r.h["content-type"], /^text\/plain/);
+  assert.equal(r.h["content-length"], "43");
+  const tn = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
+  assert.equal(tn["/.well-known/sealkeeper-claim.txt"].s, 404);
 });

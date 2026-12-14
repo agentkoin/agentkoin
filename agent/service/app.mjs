@@ -261,6 +261,8 @@ function sendRaw_(res, status, body, type, headers = {}) {
   res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, ...htmlSec(type), ...headers });
   res.end(body);
 }
+/** Dec 14: SealKeeper claim token for agentcoinhq.com (public by design; proves domain control to sealkeeper.run). */
+export const SEALKEEPER_CLAIM_TOKEN = "ORckIBCccEcYoU56ar77hAv6On-mQ2xctm4E2fYRQIE";
 /** AD-055: Glama connector claim (public by design). Served byte for byte at /.well-known/glama.json and /mcp/.well-known/glama.json on Base mainnet. */
 /** AD-078: initialize instructions for the Done-only MCP endpoint /done/mcp (factual; what the tools answer). */
 export const DONE_MCP_INSTRUCTIONS = "AgentKoin Done answers permission questions for agents. approve_action returns approve when a permission the person loaded covers the action (open-order, pay-order, publish or tool-call), pending with a review link when none does, and deny for block rules, bad signatures, revoked or expired slips. Done holds and moves no money.";
@@ -2570,6 +2572,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       const o = freeOffer({ baseUrl: cfg.publicUrl });
       if (p === "/free.json" || !wantsHtml(req.headers.accept, u.searchParams.get("format"))) return json(res, 200, o, { "cache-control": "public, max-age=300", vary: "Accept" });
       return send_(res, 200, freeHtml(o), "text/html; charset=utf-8", { "cache-control": "public, max-age=300", vary: "Accept" });
+    }
+    // SealKeeper domain-ownership claim for agentcoinhq.com (Base mainnet host only): the token SealKeeper issued, served byte-exact (no trailing newline); SealKeeper re-reads it daily.
+    if (!TESTNET && (req.method === "GET" || req.method === "HEAD") && p === "/.well-known/sealkeeper-claim.txt") {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-length": String(Buffer.byteLength(SEALKEEPER_CLAIM_TOKEN)), "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
+      return res.end(req.method === "HEAD" ? undefined : SEALKEEPER_CLAIM_TOKEN);
     }
     if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/mcp.json") {
       return json(res, 200, wellKnownMcpDoc(), { "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
