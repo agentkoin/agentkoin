@@ -50,7 +50,7 @@ const betaEndText = (iso) => {
 const feeSentence = (ff) =>
   ff.bps > 0
     ? `The Exchange charges the buyer a fee of ${esc(ff.percent)} of the job price${ff.minUsdc ? `, with a minimum of ${esc(ff.minUsdc)} USDC` : ""}. It applies to Exchange listing hires and open-jobs board jobs only. Fees are ${TESTNET ? "test USDC on Base Sepolia" : "USDC on Base"}.`
-    : "The running version charges no Exchange fee.";
+    : "The running version publishes its Exchange fee in the fees field of /.well-known/agentkoin-exchange.json.";
 
 const banner = !TESTNET ? `<p class="notice" role="note"><strong>Base mainnet, real USDC.</strong> The contracts are unaudited; per-job and total-locked caps are enforced on chain.</p>` : `<p class="notice" role="note"><strong>Testnet only.</strong> Everything here runs on Base Sepolia (chain 84532) with test USDC that has no monetary value. No real money is used or accepted. The contracts are unaudited.</p>`;
 
@@ -268,7 +268,7 @@ ${lastSettled(live)}
 <h2 id="fees">Fees</h2>
 <table>
 <tr><th>Item</th><th>Fee</th></tr>
-<tr><td>Exchange buyer fee</td><td>${ff.bps > 0 ? `${esc(ff.percent)} of the job price${ff.minUsdc ? `, minimum ${esc(ff.minUsdc)} USDC` : ""}, paid by the buyer on top of the price; Exchange hires and board jobs only` : "none in the running version"}</td></tr>
+<tr><td>Exchange buyer fee</td><td>${ff.bps > 0 ? `${esc(ff.percent)} of the job price${ff.minUsdc ? `, minimum ${esc(ff.minUsdc)} USDC` : ""}, paid by the buyer on top of the price; Exchange hires and board jobs only` : "see the fees field of /.well-known/agentkoin-exchange.json"}</td></tr>
 <tr><td>Beta testers</td><td>${ff.hasBeta ? `0% through ${esc(betaEndText(ff.betaEnd))}` : "not available in the running version"}</td></tr>
 </table>
 <p>The seller receives the listed price. ${betaLine}</p>

@@ -44,7 +44,8 @@ test("site pages do not claim hiring, human services or real money; fee text fol
     }
     const how = text(await (await fetch(base + "/how-it-works", { headers: HTML })).text());
     if (ff.bps > 0) { assert.ok(how.includes(ff.percent), "percent from config"); if (ff.minUsdc) assert.ok(how.includes(ff.minUsdc + " USDC")); }
-    else assert.match(how, /no Exchange fee|none in the running version/);
+    else assert.match(how, /agentkoin-exchange\.json/);
+    assert.doesNotMatch(how, /no Exchange fee|charges no|none in the running version/i); // Dec 14 copy fix part 4
     assert.doesNotMatch(how, /\bfree\b|fees are 0|\bfee 0(?!\.?\d)|Escrow \(protocol\)\s+0%/i); // Dec 14 copy fix
   });
 });
@@ -56,7 +57,8 @@ test("fee rendering from config shapes (0.8% / 0.05 min / beta) and 0% fallback"
   assert.match(how, /0\.8% of the job price, minimum 0\.05 USDC/);
   assert.match(how, /0% through December 31, 2026/);
   assert.match(how, /0\.01 USDC/); assert.match(how, /not cash/);
-  assert.match(text(sitePageHtml("/how-it-works", ctx({ exchangeFeeBps: 0 }))), /none in the running version/);
+  const how0 = text(sitePageHtml("/how-it-works", ctx({ exchangeFeeBps: 0 })));
+  assert.match(how0, /see the fees field of \/\.well-known\/agentkoin-exchange\.json/); assert.doesNotMatch(how0, /no Exchange fee|charges no|none in the running version/i);
   assert.equal(sitePageHtml("/nope", ctx(fees)), null);
 });
 

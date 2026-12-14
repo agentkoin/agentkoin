@@ -32,7 +32,7 @@ const CHILD = [
   '}',
   'for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
   'for (const p of ["/reports", "/exchange/llms.txt"]) { const r = await fetch(b + p); out[p] = { s: r.status, t: await r.text() }; }',
-  'for (const p of ["/", "/terms", "/how-it-works", "/exchange", "/exchange/earn"]) { const r = await fetch(b + p, { headers: { accept: "text/html" } }); out["html" + p] = { s: r.status, t: await r.text() }; }',
+  'for (const p of ["/", "/terms", "/how-it-works", "/exchange", "/exchange/earn", "/earn"]) { const r = await fetch(b + p, { headers: { accept: "text/html" } }); out["html" + p] = { s: r.status, t: await r.text() }; }',
   '{ const l = await (await fetch(b + "/exchange/v1/listings")).json(); const id = l.results?.[0]?.listing_id; const r = await fetch(b + "/exchange?listing=" + id, { headers: { accept: "text/html" } }); out.htmlListing = { s: r.status, id, t: await r.text() }; }',
   '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) }); out.init = { s: r.status, t: await r.text() }; }',
   '{ const r = await fetch(b + "/v1/notarize", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); out.n402 = { s: r.status, t: await r.text(), pr: Buffer.from(r.headers.get("payment-required") || "", "base64").toString("utf8") }; }',
@@ -153,9 +153,9 @@ test("Dec 14 SealKeeper: mainnet serves the claim token byte-exact as text/plain
   assert.equal(tn["/.well-known/sealkeeper-claim.txt"].s, 404);
 });
 
-const BAD = /\bfree\b|fees are 0/i;
+const BAD = /\bfree\b|fees are 0|no Exchange fee|charges no/i;
 // Dec 14 leftovers: \bfree\b (machine codes like free_rate_limit are excluded by the word boundary), "fees are 0", "fee 0" (not "fee 0.6%")
-const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)).{0,40}/gi)].map((m) => m[0]);
+const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no).{0,40}/gi)].map((m) => m[0]);
 test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
   const dep = path.join(dir, "8453.json");
@@ -175,7 +175,7 @@ test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list a
   for (const [net, o] of [["mainnet", main], ["testnet", tn], ["local", loc]]) {
     for (const k of ["/llms.txt", "/exchange/llms.txt", "init"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
     assert.ok(o.init.t.includes("the seller receives 100% of the price"), net + " initialize instructions");
-    for (const k of ["html/", "html/terms", "html/how-it-works", "html/exchange", "html/exchange/earn", "htmlListing"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
+    for (const k of ["html/", "html/terms", "html/how-it-works", "html/earn", "html/exchange", "html/exchange/earn", "htmlListing"]) { assert.equal(o[k].s, 200, net + " " + k); ALL.push(...tag(o[k].t, net + " " + k)); }
     assert.ok(o.htmlListing.id, net + " listing id");
     assert.equal(o.tools.s, 200, net);
     assert.ok(o.tools.t.includes("post_job"), net);

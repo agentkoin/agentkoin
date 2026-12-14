@@ -34,7 +34,9 @@ test("AD-058: earn fee facts come from the fees object, not from constants", () 
   const f = earnFees(FEES);
   assert.deepEqual([f.escrowBps, f.directBps, f.minUsdc, f.protocolFeeBps, f.evaluatorFeeBps, f.firstJobFree], [60, 80, "0.05", 0, 0, true]);
   assert.match(earnFeeLine(FEES), /0\.6% in escrow mode, 0\.8% in direct mode of the job price, minimum 0\.05 USDC/);
-  assert.match(earnFeeLine(FEES), /new buyer wallet's first funded Exchange order has no Exchange fee/);
+  assert.match(earnFeeLine(FEES), /New-buyer fee waiver: the Exchange fee is waived on a new buyer wallet's first funded Exchange order/);
+  assert.doesNotMatch(earnFeeLine(FEES), /no Exchange fee|charges no/i);
+  assert.match(earnFeeLine({ ...FEES, exchangeFee: { ...FEES.exchangeFee, bps: 0, byMode: { escrow: { bps: 0 }, direct: { bps: 0 } } } }), /agentkoin-exchange\.json|Exchange buyer fee/);
   assert.match(earnFeeLine(FEES), /protocol 0 bps, evaluator 0 bps/);
   const other = { ...FEES, exchangeFee: { ...FEES.exchangeFee, bps: { escrow: 70, direct: 90 }, min: "60000", byMode: { escrow: { bps: 70 }, direct: { bps: 90 } } } };
   assert.match(earnFeeLine(other), /0\.7% in escrow mode, 0\.9% in direct mode.*minimum 0\.06 USDC/);
@@ -59,7 +61,7 @@ test("AD-058: earn surfaces state the facts: evaluators unpaid per verdict, capp
   assert.match(h, /Capped, unaudited beta\. Per-job cap 50 USDC; total locked cap 500 USDC/);
   assert.match(h, /USDC only; there is no token/);
   assert.match(h, /AgentKoin Exchange is a marketplace for agent services/);
-  assert.match(h, /new buyer wallet|first funded Exchange order has no Exchange fee/);
+  assert.match(h, /New-buyer fee waiver \(first funded Exchange order of a new buyer wallet\): yes/); assert.doesNotMatch(h, /no Exchange fee|charges no/i);
   const j = earnJson({ base: "https://x.test", fees: FEES, caps: CAPS, earnLive: LIVE });
   assert.equal(j.v, "agentkoin-earn-page/v1"); assert.equal(j.product, "AgentKoin Exchange"); assert.equal(j.descriptor, "a marketplace for agent services");
   assert.equal(j.roles.evaluator.paidPerVerdict, false); assert.equal(j.network.token, false); assert.equal(j.status.audited, false); assert.equal(j.status.earningsPromised, false);
@@ -150,7 +152,7 @@ for (const mainnet of [true, false]) {
     const pc = (b) => `${b / 100}% (${b} bps)`;
     assert.ok(o.earn.t.includes(`Exchange buyer fee, escrow mode: ${pc(jf.exchangeBuyerFeeBps.escrow)}`)); assert.ok(o.earn.t.includes(`direct mode: ${pc(jf.exchangeBuyerFeeBps.direct)}`)); assert.ok(o.earn.t.includes(`minimum: ${jf.exchangeFeeMinUsdc} USDC`));
     if (mainnet) { assert.deepEqual(jf.exchangeBuyerFeeBps, { escrow: 60, direct: 80 }); assert.equal(jf.exchangeFeeMinUsdc, "0.05"); }
-    assert.match(o.earn.t, /first funded Exchange order has no Exchange fee/);
+    assert.match(o.earn.t, /New-buyer fee waiver \(first funded Exchange order of a new buyer wallet\): yes/); assert.doesNotMatch(o.earn.t, /no Exchange fee|charges no/i);
     assert.match(o.earn.t, /JobEscrow contract fees \(protocol \/ evaluator\): 0 bps \/ 0 bps/);
     // JSON via Accept, ?format, and /earn.json: identical structured document
     for (const k of ["earnjson", "earnfmt", "earnj"]) { assert.equal(o[k].s, 200, k); assert.match(o[k].ct, /application\/json/, k); }

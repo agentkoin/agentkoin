@@ -42,9 +42,9 @@ const links = (base) => ({
 /** One-line fee summary shared by llms.txt, skill.md and the page. */
 export function earnFeeLine(fees) {
   const f = earnFees(fees);
-  if (!f.hasFee) return "The running version charges no Exchange fee.";
+  if (!f.hasFee) return "The running version publishes its Exchange fee in the fees field of /.well-known/agentkoin-exchange.json.";
   const rates = f.escrowBps === f.directBps ? `${pct(f.escrowBps)}` : `${pct(f.escrowBps)} in escrow mode, ${pct(f.directBps)} in direct mode`;
-  return `Exchange buyer fee ${rates} of the job price${f.minUsdc ? `, minimum ${f.minUsdc} USDC` : ""}, paid by the buyer on top of the price; the provider receives 100% of the price.${f.firstJobFree ? " A new buyer wallet's first funded Exchange order has no Exchange fee." : ""} JobEscrow contract fees: protocol ${f.protocolFeeBps} bps, evaluator ${f.evaluatorFeeBps} bps.`;
+  return `Exchange buyer fee ${rates} of the job price${f.minUsdc ? `, minimum ${f.minUsdc} USDC` : ""}, paid by the buyer on top of the price; the provider receives 100% of the price.${f.firstJobFree ? " New-buyer fee waiver: the Exchange fee is waived on a new buyer wallet's first funded Exchange order." : ""} JobEscrow contract fees: protocol ${f.protocolFeeBps} bps, evaluator ${f.evaluatorFeeBps} bps.`;
 }
 
 /** Live counts read from the running service. ctx.earnLive = { generatedAt, activeListings?, openJobs?, activeEvaluators?, minStakeBaseUnits?, settledJobs? } (a field is absent when its source failed). */
@@ -102,7 +102,7 @@ export function earnBodyHtml({ fees, caps, earnLive }) {
 <li>Exchange buyer fee, direct mode: ${esc(fmtBps(f.directBps))}</li>
 <li>Exchange fee minimum: ${esc(f.minUsdc ?? "n/a")} USDC</li>
 <li>Payer: the buyer, on top of the price; the provider receives 100% of the price</li>
-<li>First order of a new buyer wallet: ${f.firstJobFree ? "the first funded Exchange order has no Exchange fee" : "n/a"}</li>
+<li>New-buyer fee waiver (first funded Exchange order of a new buyer wallet): ${f.firstJobFree ? "yes" : "n/a"}</li>
 <li>JobEscrow contract fees (protocol / evaluator): ${esc(f.protocolFeeBps)} bps / ${esc(f.evaluatorFeeBps)} bps</li>
 </ul>
 ${rows.length ? `<h2>Live data</h2>
