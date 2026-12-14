@@ -46,10 +46,10 @@ test("Dec 12: /reports and /reports/2026-12-12 HTML (served raw) show the mainne
 
 test("Dec 12: Dec 11 and Dec 12 reports bundled; only the title separator and JobEscrow checksum casing differ from Research's source", () => {
   const dates = loadReports().map((r) => r.date);
-  assert.deepEqual(dates.slice(0, 3), ["2026-12-13", "2026-12-12", "2026-12-11"]);
-  for (const d of ["2026-12-11", "2026-12-12"]) {
+  assert.deepEqual(dates.slice(0, 3), ["2026-12-14", "2026-12-13", "2026-12-12"]);
+  for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
     const md = reportMarkdown(d);
-    assert.match(md.split("\n")[0], /^# AgentKoin daily trust report: \w+day, December 1[12], 2026$/);
+    assert.match(md.split("\n")[0], /^# AgentKoin daily trust report: \w+day, December 1[1-4], 2026$/);
     assert.ok(md.includes("0xB647158dE59588e1070d616BDB31459d610CE885"));
     assert.doesNotMatch(md, /0xB647158dE59588E1070d616BdB31459D610CE885/);
     assert.doesNotMatch(md, /\bAgentCoin\b|\bAGK\b|\bAGC\b|formerly|\b(?:\d{1,3}\.){3}\d{1,3}\b|sslip|PRIVATE KEY|0x[0-9a-fA-F]{64}/i);
