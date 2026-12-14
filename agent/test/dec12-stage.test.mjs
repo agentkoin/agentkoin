@@ -57,17 +57,23 @@ test("Dec 12: Dec 11 and Dec 12 reports bundled; only the title separator and Jo
     try { src = readFileSync(`/workspace/ops/agentcoin-research/reports/${d}.md`, "utf8"); } catch { continue; }
     const a = src.split("\n"), b = md.split("\n");
     const changed = b.filter((l) => !a.includes(l));
-    assert.equal(changed.length, 2, d);
-    assert.ok(changed[0].startsWith("# AgentKoin daily trust report: ") && changed[1].startsWith("- JobEscrow: 0xB647158dE59588e1070d616BDB31459d610CE885."), d);
+    // Dec 14 copy fix: the Fees line is replaced by the buyer-fee line (Notarize price kept on its own line); Dec 14 also rewords the judge-kit "audit fixes" line
+    const expect = ["# AgentKoin daily trust report: ", "- JobEscrow: 0xB647158dE59588e1070d616BDB31459d610CE885.", "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC", "Notarize is 0.012 USDC per call."];
+    if (d === "2026-12-14") expect.push("- The evaluator kit @agentkoin/judge-kit 0.1.8 is published as the default npm version. It includes fixes from an outside code review.");
+    const fixed = d >= "2026-12-11";
+    assert.equal(changed.length, fixed ? expect.length : 2, d);
+    changed.forEach((l) => assert.ok(expect.some((e) => l.startsWith(e)), d + ": " + l));
+    if (fixed) { assert.ok(md.includes(NL_ + "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC" + NL_)); assert.doesNotMatch(md, /\bfree\b|fees are 0|audit fixes/i); }
   }
 });
 
+const NL_ = "\n";
 const stubEx = new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : () => ({})) });
 test("Dec 12: MCP post_job states the escrow-rate buyer fee; record_payment is destructive", () => {
   const by = Object.fromEntries(routerTools({ router: {}, exchange: stubEx }).map((t) => [t.name, t]));
   const d = by.post_job.config.description;
-  assert.ok(d.endsWith("Buyer fee 0.6% (escrow), min 0.05 USDC; a new buyer's first order is free."), d);
-  assert.doesNotMatch(d, /0\.8%/);
+  assert.ok(d.endsWith("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), d); // Dec 14 copy fix: no "free" wording
+  assert.doesNotMatch(d, /\bfree\b|fees are 0/i);
   assert.ok(d.length <= 300, String(d.length));
   const a = by.record_payment.config.annotations;
   assert.equal(a.destructiveHint, true);

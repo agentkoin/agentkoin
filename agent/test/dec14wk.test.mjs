@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { createBazaarCatalog } from "../x402/bazaar-catalog.mjs";
 import { payaiEnabled } from "../x402/payai.mjs";
 import { x402Doc } from "../service/wellknown.mjs";
+import { netCopy } from "../lib/network.mjs";
 
 const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ANVIL = { AGENTCOIN_RELAYER_KEY: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba", AGENTCOIN_PROVIDER_KEY: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a", AGENTCOIN_EVALUATOR_KEY: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6", AGENTCOIN_DEPLOYER_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", AGENTCOIN_OPERATOR_KEY: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a" };
@@ -29,6 +30,9 @@ const CHILD = [
   'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats", "/.well-known/sealkeeper-claim.txt"]) {',
   '  const r = await fetch(b + p); const h = {}; r.headers.forEach((v, k) => { h[k] = v; }); out[p] = { s: r.status, h, t: await r.text() };',
   '}',
+  'for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
+  '{ const r = await fetch(b + "/v1/notarize", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); out.n402 = { s: r.status, t: await r.text(), pr: Buffer.from(r.headers.get("payment-required") || "", "base64").toString("utf8") }; }',
+  '{ const r = await fetch(b + "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }); out.tools = { s: r.status, t: await r.text() }; }',
   'const hd = await fetch(b + "/.well-known/x402.json", { method: "HEAD" }); out.head = { s: hd.status, len: hd.headers.get("content-length") };',
   'app.server.close(); fs.writeFileSync(process.env.OUT, JSON.stringify(out)); process.exit(0);',
 ].join("\n");
@@ -43,7 +47,7 @@ function run(env) {
 test("Dec 14: x402Doc (mainnet, built from a live-shaped 402) is x402scan fan-out + factual details, Base USDC 0.012, no testnet values", () => {
   const links = { notarize: "https://agentcoinhq.com/v1/notarize", notarizeExample: "https://agentcoinhq.com/v1/notarize/example", notarizeSchema: "https://agentcoinhq.com/v1/notarize/schema.json", openapi: "https://agentcoinhq.com/openapi.json", llms: "https://agentcoinhq.com/llms.txt", agentCard: "https://agentcoinhq.com/.well-known/agent-card.json", mcp: "https://agentcoinhq.com/mcp", trustManifest: "https://agentcoinhq.com/.well-known/agentcoin-trust.json" };
   const accept = { scheme: "exact", network: "eip155:8453", amount: "12000", asset: USDC_BASE, payTo: "0x601CB42eE12628730758E60B8D8c69DAc1463ede", maxTimeoutSeconds: 300 };
-  const pr = { resource: { description: "Timestamp notary on Base (USDC, real value). No token, USDC only. Escrow contract fees are 0 (protocol and evaluator)." }, accepts: [accept, { ...accept, scheme: "agentcoin-escrow" }] };
+  const pr = { resource: { description: "Timestamp notary on Base (USDC, real value). No token, USDC only. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC." }, accepts: [accept, { ...accept, scheme: "agentcoin-escrow" }] };
   const d = x402Doc({ pr, links });
   assert.equal(d.version, 1);
   assert.deepEqual(d.resources, ["https://agentcoinhq.com/v1/notarize"]);
@@ -58,7 +62,8 @@ test("Dec 14: x402Doc (mainnet, built from a live-shaped 402) is x402scan fan-ou
 
 test("Dec 14 source: mainnet 402 description carries the no-token line and the escrow fee line", () => {
   const src = readFileSync(path.join(AGENT, "service", "app.mjs"), "utf8");
-  assert.ok(src.includes("No token, USDC only. Escrow contract fees are 0 (protocol and evaluator). Free example response:"));
+  assert.ok(src.includes("No token, USDC only. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Example response (no payment): GET "));
+  assert.ok(!src.includes("Escrow contract fees are 0") && !src.includes("Free example response"));
 });
 
 test("Dec 14 mainnet: /.well-known/mcp.json is factual (name, version, remotes, no auth, mainnet URLs) and llms.txt links both manifests", () => {
@@ -135,4 +140,33 @@ test("Dec 14 SealKeeper: mainnet serves the claim token byte-exact as text/plain
   assert.equal(r.h["content-length"], "43");
   const tn = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
   assert.equal(tn["/.well-known/sealkeeper-claim.txt"].s, 404);
+});
+
+const BAD = /\bfree\b|fees are 0/i;
+const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0).{0,40}/gi)].map((m) => m[0]);
+test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
+  const dep = path.join(dir, "8453.json");
+  writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
+  const mainEnv = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+  const main = run({ ...mainEnv, PUBLIC_URL: "https://agentcoinhq.com" });
+  const tn = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
+  // live 402 needs a reachable chain (gas pre-check): served by the local Anvil app; the mainnet/testnet wording is checked through netCopy below
+  const loc = run({ ...ANVIL, PUBLIC_URL: "http://127.0.0.1:0" });
+  assert.equal(loc.n402.s, 402, "local 402");
+  assert.ok(loc.n402.pr.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), "local 402 description");
+  for (const k of ["t", "pr"]) assert.deepEqual(badHits(loc.n402[k]), [], "local 402 " + k);
+  const src = readFileSync(path.join(AGENT, "service", "app.mjs"), "utf8");
+  const tpl = src.match(/const NOTARY_DESCRIPTION = netCopy\(`([^`]*)`\)/)[1];
+  for (const tnFlag of [false, true]) { const s = netCopy(tpl, tnFlag); assert.ok(s.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC."), String(tnFlag)); assert.deepEqual(badHits(s), [], String(tnFlag)); }
+  for (const [net, o] of [["mainnet", main], ["testnet", tn], ["local", loc]]) {
+    assert.equal(o.tools.s, 200, net);
+    assert.ok(o.tools.t.includes("post_job"), net);
+    assert.deepEqual(badHits(o.tools.t), [], net + " tools/list");
+  }
+  for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
+    const r = main["rep" + d]; assert.equal(r.s, 200, d);
+    assert.ok(r.t.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC"), d);
+    assert.deepEqual(badHits(r.t), [], d);
+  }
 });

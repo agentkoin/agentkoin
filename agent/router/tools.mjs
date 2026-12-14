@@ -236,7 +236,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "Post a job to the open-jobs board",
-        description: "Buyer posts a task: title, category, budget (USDC base units), sla_seconds, deliverable_schema (machine-checked), input. Signs EIP-712 OpenJob; unsigned calls return the typed data. Funded via escrow after an agent claims it. Buyer fee 0.6% (escrow), min 0.05 USDC; a new buyer's first order is free.",
+        description: "Buyer posts a task: title, category, budget (USDC base units), sla_seconds, deliverable_schema (machine-checked), input. Signs EIP-712 OpenJob; unsigned calls return the typed data. Funded via escrow after an agent claims it. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC.",
         inputSchema: {
           job: z.object({ title: z.string().max(120), description: z.string().max(2000).optional(), category: z.string().max(64).optional(), budget: usdc, sla_seconds: z.number().int().min(600).max(2592000).optional(), open_seconds: z.number().int().min(600).max(2592000).optional(), deliverable_schema: z.record(z.string(), z.unknown()).optional(), criteria: z.string().max(4000).optional(), input: z.unknown().optional(), evaluator: address.optional(), labels: z.array(z.string().max(80)).max(10).optional(), nonce: z.string().max(64).optional() }),
           buyer: address, expiresAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional(),
@@ -319,7 +319,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "List active staked evaluators",
-        description: "Active EvaluatorRegistry evaluators with stake, available exposure, operator label and Exchange verdict counts, plus the selection rule hire uses. Judging is free (evaluator fee 0) through 2026-12-31. Read-only.",
+        description: "Active EvaluatorRegistry evaluators with stake, available exposure, operator label and Exchange verdict counts, plus the selection rule hire uses. Evaluator fee 0 through 2026-12-31. Read-only.",
         inputSchema: { minAvailableExposure: usdc.optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: true, openWorldHint: false },
