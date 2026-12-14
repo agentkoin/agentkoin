@@ -1,0 +1,122 @@
+// Dec 14: /.well-known/x402.json, /.well-known/x402, /.well-known/mcp.json, llms.txt links, x402 Bazaar catalog status.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import { createBazaarCatalog } from "../x402/bazaar-catalog.mjs";
+import { payaiEnabled } from "../x402/payai.mjs";
+import { x402Doc } from "../service/wellknown.mjs";
+
+const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ANVIL = { AGENTCOIN_RELAYER_KEY: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba", AGENTCOIN_PROVIDER_KEY: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a", AGENTCOIN_EVALUATOR_KEY: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6", AGENTCOIN_DEPLOYER_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", AGENTCOIN_OPERATOR_KEY: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a" };
+const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+
+const CHILD = [
+  'const { createApp } = await import("./service/app.mjs");',
+  'const os = await import("node:os"); const fs = await import("node:fs"); const path = await import("node:path");',
+  'const REF = (await import("viem/accounts")).privateKeyToAccount(process.env.AGENTCOIN_EVALUATOR_KEY).address;',
+  'const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agk-dec14-"));',
+  'const app = createApp({ stateDir, publicUrl: process.env.PUBLIC_URL, caps: { freePerIpPerHour: 100000 },',
+  '  activeEvaluators: async () => [{ address: REF, active: true, stake: "10000000", availableExposure: "50000000", default: true, operator: "STOS Technologies LLC" }],',
+  '  exchangeChain: { readJob: async () => null, routeFor: async () => "0x000000000000000000000000000000000000dEaD", verifyFeeTransfer: async () => false },',
+  '  exchangeProbe: async () => ({ status: 200, latencyMs: 1 }), exchangeErc8004: async () => null });',
+  'await new Promise((r) => app.server.listen(0, "127.0.0.1", r));',
+  'const b = "http://127.0.0.1:" + app.server.address().port; const out = {};',
+  'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats"]) {',
+  '  const r = await fetch(b + p); const h = {}; r.headers.forEach((v, k) => { h[k] = v; }); out[p] = { s: r.status, h, t: await r.text() };',
+  '}',
+  'const hd = await fetch(b + "/.well-known/x402.json", { method: "HEAD" }); out.head = { s: hd.status, len: hd.headers.get("content-length") };',
+  'app.server.close(); fs.writeFileSync(process.env.OUT, JSON.stringify(out)); process.exit(0);',
+].join("\n");
+
+function run(env) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("AGENTCOIN_")));
+  const outFile = path.join(mkdtempSync(path.join(os.tmpdir(), "agk-d14-")), "out.json");
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", CHILD], { cwd: AGENT, env: { ...clean, ...env, OUT: outFile }, encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  try { return JSON.parse(readFileSync(outFile, "utf8")); } catch { throw new Error("child failed: " + (r.stderr || r.stdout).slice(-2500)); }
+}
+
+test("Dec 14: x402Doc (mainnet, built from a live-shaped 402) is x402scan fan-out + factual details, Base USDC 0.012, no testnet values", () => {
+  const links = { notarize: "https://agentcoinhq.com/v1/notarize", notarizeExample: "https://agentcoinhq.com/v1/notarize/example", notarizeSchema: "https://agentcoinhq.com/v1/notarize/schema.json", openapi: "https://agentcoinhq.com/openapi.json", llms: "https://agentcoinhq.com/llms.txt", agentCard: "https://agentcoinhq.com/.well-known/agent-card.json", mcp: "https://agentcoinhq.com/mcp", trustManifest: "https://agentcoinhq.com/.well-known/agentcoin-trust.json" };
+  const accept = { scheme: "exact", network: "eip155:8453", amount: "12000", asset: USDC_BASE, payTo: "0x601CB42eE12628730758E60B8D8c69DAc1463ede", maxTimeoutSeconds: 300 };
+  const pr = { resource: { description: "Timestamp notary on Base (USDC, real value). No token, USDC only. Escrow contract fees are 0 (protocol and evaluator)." }, accepts: [accept, { ...accept, scheme: "agentcoin-escrow" }] };
+  const d = x402Doc({ pr, links });
+  assert.equal(d.version, 1);
+  assert.deepEqual(d.resources, ["https://agentcoinhq.com/v1/notarize"]);
+  assert.equal(d.network, "eip155:8453"); assert.equal(d.provider.token, "none");
+  const x = d.details[0];
+  assert.equal(x.method, "POST");
+  assert.deepEqual(x.price, { amount: "12000", asset: USDC_BASE, symbol: "USDC", decimals: 6, display: "0.012 USDC" });
+  for (const ac of x.accepts) { assert.equal(ac.network, "eip155:8453"); assert.equal(ac.asset, USDC_BASE); assert.equal(ac.amount, "12000"); }
+  for (const k of Object.values(x.links)) assert.ok(String(k).startsWith("https://agentcoinhq.com/"), k);
+  assert.doesNotMatch(JSON.stringify(d), /testnet|sepolia|84532|test usdc/i);
+});
+
+test("Dec 14 source: mainnet 402 description carries the no-token line and the escrow fee line", () => {
+  const src = readFileSync(path.join(AGENT, "service", "app.mjs"), "utf8");
+  assert.ok(src.includes("No token, USDC only. Escrow contract fees are 0 (protocol and evaluator). Free example response:"));
+});
+
+test("Dec 14 mainnet: /.well-known/mcp.json is factual (name, version, remotes, no auth, mainnet URLs) and llms.txt links both manifests", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14m-"));
+  const dep = path.join(dir, "8453.json");
+  writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
+  const mainEnv = { ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9" };
+  const o = run({ ...mainEnv, PUBLIC_URL: "https://agentcoinhq.com" });
+  const m = o["/.well-known/mcp.json"];
+  assert.equal(m.s, 200); assert.equal(m.h["access-control-allow-origin"], "*");
+  const d = JSON.parse(m.t);
+  assert.equal(d.name, "io.github.stos-technologies/agentkoin");
+  assert.equal(d.version, JSON.parse(JSON.stringify(readFileSync(path.join(AGENT, "lib", "version.mjs"), "utf8").match(/VERSION = "([^"]+)"/)[1])));
+  assert.equal(d.network.chainId, 8453); assert.equal(d.network.realValue, true);
+  assert.deepEqual(d.remotes.map((r) => [r.type, r.url, r.authentication.required]), [["streamable-http", "https://agentcoinhq.com/mcp", false], ["streamable-http", "https://agentcoinhq.com/mcp/readonly", false]]);
+  assert.equal(d.serverCard, "https://agentcoinhq.com/.well-known/mcp/server-card.json");
+  assert.doesNotMatch(m.t, /testnet|sepolia|84532|test usdc/i);
+  const llms = o["/llms.txt"].t;
+  assert.match(llms, /https:\/\/agentcoinhq\.com\/\.well-known\/x402\.json/);
+  assert.match(llms, /https:\/\/agentcoinhq\.com\/\.well-known\/mcp\.json/);
+  const st = JSON.parse(o["/v1/stats"].t).bazaarCatalog;
+  assert.ok(st && "listed" in st && "lastVerifyForwarded" in st && "lastExtensionResponse" in st);
+});
+
+test("Dec 14 testnet: x402.json = x402 = the hash-pinned static file; mcp.json says Base Sepolia, testnet host URLs", () => {
+  const o = run({ ...ANVIL, AGENTCOIN_NETWORK: "base-sepolia", PUBLIC_URL: "https://testnet.agentcoinhq.com", RPC_URL: "http://127.0.0.1:9" });
+  const live = readFileSync(path.join(AGENT, "static", "well-known-x402.json"));
+  assert.equal(createHash("sha256").update(live).digest("hex"), "e592bf9530f539ea1f8909fbe60d246bf6c3394ebe00aee2ab54ae86c89aa3bb");
+  assert.equal(o["/.well-known/x402.json"].t, live.toString("utf8"));
+  assert.equal(o["/.well-known/x402"].t, live.toString("utf8"));
+  const d = JSON.parse(o["/.well-known/mcp.json"].t);
+  assert.equal(d.network.chainId, 84532); assert.equal(d.network.realValue, false);
+  assert.ok(d.remotes.every((r) => r.url.startsWith("https://testnet.agentcoinhq.com/")));
+  assert.notEqual(d.name, "io.github.stos-technologies/agentkoin");
+});
+
+test("Dec 14: bazaar catalog status: listed from CDP merchant lookup, verify forwarding recorded, refresh at most once per ttl", async () => {
+  let calls = [];
+  let t = 1_000_000;
+  const body = (listed) => ({ resources: listed ? [{ resource: "https://agentcoinhq.com/v1/notarize", accepts: [{ network: "eip155:8453", amount: "12000" }] }] : [] });
+  let listed = false;
+  const fetchImpl = async (url) => { calls.push(String(url)); return { status: 200, json: async () => (String(url).includes("payai") ? { items: [] } : body(listed)) }; };
+  const c = createBazaarCatalog({ stateDir: mkdtempSync(path.join(os.tmpdir(), "bz-")), resourceUrl: "https://agentcoinhq.com/v1/notarize", network: { id: "eip155:8453", amount: "12000" }, getAccept: async () => ({ payTo: "0x601CB42eE12628730758E60B8D8c69DAc1463ede" }), fetchImpl, nowMs: () => t, ttlMs: 1000 });
+  assert.equal(c.snapshot().listed, null);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(c.snapshot().listed, false);
+  assert.ok(calls.some((u) => u.includes("/discovery/merchant?payTo=0x601CB42eE12628730758E60B8D8c69DAc1463ede")));
+  const n = calls.length; c.snapshot(); assert.equal(calls.length, n, "no refresh inside ttl");
+  c.recordVerify({ facilitator: "https://facilitator.payai.network", status: 200, extensionResponses: { bazaar: { status: "processing" } } });
+  listed = true; t += 5000; c.snapshot(); await new Promise((r) => setTimeout(r, 20));
+  const s = c.snapshot();
+  assert.equal(s.listed, true);
+  assert.equal(s.lastVerifyForwarded.httpStatus, 200);
+  assert.deepEqual(s.lastExtensionResponse.response, { bazaar: { status: "processing" } });
+});
+
+test("Dec 14: PayAI verify forwarding is enabled on Base mainnet and Sepolia only through verify (no settle call exists in payai.mjs)", () => {
+  const src = readFileSync(path.join(AGENT, "x402", "payai.mjs"), "utf8");
+  assert.doesNotMatch(src, /\/settle["'`]/);
+  assert.equal(typeof payaiEnabled, "function");
+});

@@ -11,7 +11,7 @@ const DONE_NEW = "- AgentKoin Done (agentcoinhq.com/done): an agent requests app
 const NEW_FEES = "- Fees: Escrow contract fees are 0 (protocol and evaluator). Exchange fees apply: 0.6% escrow mode, 0.8% direct, 0.05 USDC minimum; a new buyer wallet's first funded order is free. Notarize costs 0.012 USDC per call.";
 
 test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checksummed address, no forbidden wording", () => {
-  const r = loadReports()[0];
+  const r = loadReports().find((x) => x.date === "2026-12-06"); // later reports exist (Dec 11-13)
   assert.equal(r.date, "2026-12-06");
   assert.match(r.title, /^AgentKoin daily trust report: Sunday, December 6, 2026$/);
   const usage = Object.fromEntries(r.sections.find((s) => s.heading === "Usage since launch").table.map((x) => [x.metric, x.value]));
@@ -33,7 +33,7 @@ test("AD-082: Dec 6 report: newest, figures verbatim, approved fees line, checks
   assert.ok(md.includes(NEW_FEES)); assert.ok(!md.includes(SRC_FEES));
   assert.ok(md.includes(DONE_NEW)); assert.doesNotMatch(md, /Your agent asks|one signature/); // AD-082r
   const idx = JSON.parse(reportsIndexJson("https://agentcoinhq.com"));
-  assert.equal(idx.latest, "2026-12-06"); assert.equal(idx.count, 7);
+  assert.ok(idx.reports.some((x) => x.date === "2026-12-06")); assert.equal(idx.count, 10); // newest is now 2026-12-13
   const html = reportHtml("2026-12-06", { base: "https://agentcoinhq.com", version: "x" });
   for (const t of [md, html]) {
     assert.doesNotMatch(t.replaceAll("stos-technologies/agentcoin", "stos-technologies/<repo>"), /\bAgentCoin\b|\bAGK\b|\bAGC\b|formerly|escrow fee|escrow is free/i);

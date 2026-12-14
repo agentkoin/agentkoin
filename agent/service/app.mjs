@@ -37,7 +37,9 @@ import { signEip191, verifyEip191 } from "../lib/sign.mjs";
 import { withEscrowHint } from "../../integrations/x402-escrow-hint/index.mjs";
 import { operatorKey } from "../lib/keys.mjs";
 import { checkExactAuthorization } from "../x402/server.mjs";
-import { payaiEnabled, payaiVerify } from "../x402/payai.mjs";
+import { payaiEnabled, payaiVerify, payaiUrl } from "../x402/payai.mjs";
+import { createBazaarCatalog } from "../x402/bazaar-catalog.mjs";
+import { x402Doc, mcpDoc } from "./wellknown.mjs";
 import { findUsdcTransferToRoute, jobCreatedFromReceipt, depositAttestedFromReceipt, attachedTxHashes } from "../x402/route-deposit.mjs";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { Caps, capReasonCode } from "./caps.mjs";
@@ -1486,7 +1488,7 @@ export function createApp(opts = {}) {
 
   // Bazaar resource metadata (CDP rules: description <= 500 chars and describes the endpoint only; iconUrl PNG/JPG/WebP/GIF, not SVG;
   // serviceName <= 32 printable ASCII; <= 5 tags). Text from plans/partner-listings-drafts.md 2C.
-  const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. Free example response: GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`);
+  const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. No token, USDC only. Escrow contract fees are 0 (protocol and evaluator). Free example response: GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`);
   const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: NOTARY_DESCRIPTION, mimeType: "application/json", serviceName: "AgentKoin", tags: ["escrow", "notary", "timestamp", "usdc", TESTNET ? "testnet" : "base"], iconUrl: URL_("/brand/symbol-1024.png") });
   // ---- free example of the paid response (GET /v1/notarize/example) ----
   // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
@@ -1636,26 +1638,32 @@ export function createApp(opts = {}) {
     const pr = { x402Version: 2, error, resource: resourceInfo(ev), accepts: orderAccepts({ usdcExact: crit ? await exactRequirementsCrit(ev, crit) : await exactReq(ev), agcExact: ev || crit ? null : await agcExactEntry(), escrow: crit ? await escrowRequirementsCrit(ev, crit) : await escrowRequirements(ev), swap: crit ? [] : await swapAccepts(ev) }, agc), extensions: { bazaar: await bazaar() }, exampleUrl: links.notarizeExample, responseSchemaUrl: links.notarizeSchema, evaluators: await evaluatorsBlock(ev), cap_status: capStatusFor() }; // cap_status: body only (header402 drops it)
     return CHAIN_ID === 84532 ? withEscrowHint(pr, escrowHintOpts()) : pr;
   };
+  const bazaarCatalog = createBazaarCatalog({ stateDir: cfg.stateDir, resourceUrl: links.notarize, network: { id: X402_NETWORK, amount: String(cfg.price) }, getAccept: async () => exactReq() });
   async function alongPayaiVerify(paymentPayload, paymentRequirements) {
     if (!payaiEnabled() || paymentPayload?.accepted?.scheme !== "exact") return {};
     try {
       const pa = await payaiVerify({ paymentPayload, paymentRequirements });
+      bazaarCatalog.recordVerify({ facilitator: payaiUrl(), status: pa.status, extensionResponses: pa.extensionResponses });
       return pa.extensionResponsesHeader ? { "EXTENSION-RESPONSES": pa.extensionResponsesHeader } : {};
     } catch {
       return {};
     }
   }
-  /** Base mainnet: generated from network config (the live 402 accepts); testnets: the static file, byte-for-byte. */
+  /** Base mainnet: generated from network config (the live 402 accepts); testnets: the static file, byte-for-byte (hash-pinned in tests).
+   *  Mainnet shape: x402scan fan-out form (version 1, resources = absolute URLs of paid routes) plus a factual "details" array with the live payment requirements. */
   async function wellKnownX402Buf() {
     if (TESTNET) return readFileSync(path.join(AGENT_DIR, "static", "well-known-x402.json"));
     const pr = await paymentRequired("");
-    const doc = { version: 1, resources: [{ url: links.notarize, type: "http", description: pr.resource.description, accepts: pr.accepts, metadata: { provider: "AgentKoin (STOS Technologies LLC)", category: "infrastructure", tags: ["escrow", "notary", "timestamp", "usdc"] } }] };
-    return Buffer.from(ser(doc) + "\n");
+    return Buffer.from(ser(x402Doc({ pr, links })) + "\n");
+  }
+  /** /.well-known/mcp.json: factual MCP discovery manifest (same facts as the server card and the MCP Registry entry). */
+  function wellKnownMcpDoc() {
+    return mcpDoc({ testnet: TESTNET, name: mcpServerName(NETWORK), version: VERSION, chainId: CHAIN_ID, caip2: X402_NETWORK, links });
   }
   async function sendWellKnownX402(res) {
     // Byte-for-byte: do not run the body through json()/label().
     const buf = await wellKnownX402Buf();
-    res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, "content-length": String(buf.length) });
+    res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "public, max-age=300", "access-control-expose-headers": EXPOSE, ...LABEL_HEADER, "content-length": String(buf.length) });
     res.end(buf);
   }
   function sendIcon(res) {
@@ -2563,10 +2571,13 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
       if (p === "/free.json" || !wantsHtml(req.headers.accept, u.searchParams.get("format"))) return json(res, 200, o, { "cache-control": "public, max-age=300", vary: "Accept" });
       return send_(res, 200, freeHtml(o), "text/html; charset=utf-8", { "cache-control": "public, max-age=300", vary: "Accept" });
     }
-    if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/x402") {
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/.well-known/mcp.json") {
+      return json(res, 200, wellKnownMcpDoc(), { "cache-control": "public, max-age=300", "access-control-allow-origin": "*" });
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/.well-known/x402" || p === "/.well-known/x402.json")) {
       if (req.method === "HEAD") {
         const buf = await wellKnownX402Buf();
-        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "content-length": String(buf.length), ...LABEL_HEADER });
+        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "public, max-age=300", "content-length": String(buf.length), ...LABEL_HEADER });
         return res.end();
       }
       return sendWellKnownX402(res);
@@ -2645,7 +2656,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           return json(res, 200, { serverInfo: { name: mcpServerName(NETWORK), title: "AgentKoin router + escrow (Base Sepolia testnet)", aliases: [mcpServerAlias(NETWORK)], version: VERSION, icons: [{ src: URL_("/brand/symbol-1024.png"), mimeType: "image/png", sizes: ["1024x1024"] }, { src: URL_("/brand/symbol.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "light" }, { src: URL_("/brand/symbol-on-dark.svg"), mimeType: "image/svg+xml", sizes: ["any"], theme: "dark" }, { src: URL_("/icon-512.png"), mimeType: "image/png", sizes: ["512x512"] }] }, protocolVersion: LATEST_PROTOCOL_VERSION, transport: { type: "streamable-http", url: links.mcp }, capabilities: { tools: {} }, tools: TOOLS.map((t) => ({ name: t.name, description: t.config.description })), documentation: links.quickstart, repository: { url: links.repository, source: "github" } });
         }
         if (p === "/v1/faucets") return json(res, 200, TESTNET ? { faucets: FAUCETS, note: "pointers only; this service does not dispense tokens" } : { faucets: [], note: "Base mainnet: no faucets (real USDC)" });
-        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot(), deadlineTooFarRefusals: deadlineRefusals(), exposureWatch: { enabled: !!exposureWatchOn, ...exposureAlert.snapshot() } });
+        if (p === "/v1/stats") return json(res, 200, { ...stats.snapshot(), ...classifyPayers(stats.payers, internalAddrs()), bazaarCatalog: bazaarCatalog.snapshot(), demoBuyers: demoBuyers(), escrowDirect: await escrowDirectStats(), caps: caps.snapshot(), deadlineTooFarRefusals: deadlineRefusals(), exposureWatch: { enabled: !!exposureWatchOn, ...exposureAlert.snapshot() } });
         if (p === "/v1/caps") return json(res, 200, caps.snapshot());
         if (p === "/v1/agc" && agc.enabled) {
           // AD-010 reserve proof (free): reserve and supply read at one block

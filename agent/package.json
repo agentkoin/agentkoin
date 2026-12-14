@@ -11,7 +11,7 @@
     "mcp": "node mcp/server.mjs",
     "x402": "node x402/server.mjs",
     "demo": "node demo/run-demo.mjs",
-    "test": "node --test test/",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "service": "node service/app.mjs",
     "service:e2e": "node service/e2e-local.mjs",
     "doorknock:crawl": "node doorknock/crawl.mjs",

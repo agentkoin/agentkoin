@@ -1,4 +1,4 @@
-// PayAI x402 facilitator client (Base Sepolia, keyless, $0 testnet rate).
+// PayAI x402 facilitator client (Base Sepolia and Base mainnet, keyless free tier). Verify only.
 // Used alongside the self-hosted verify/settle path so Bazaar can catalog our
 // declaration. We never send PayAI /settle for exact payments to an
 // EscrowDepositRoute: PayAI's standard EIP-3009 settle would consume the
@@ -10,7 +10,7 @@ export const PAYAI_FACILITATOR_URL = "https://facilitator.payai.network";
 export function payaiEnabled(env = process.env) {
   if (env.PAYAI_VERIFY === "0") return false;
   if (env.PAYAI_FACILITATOR_URL) return true;
-  return CHAIN_ID === 84532;
+  return CHAIN_ID === 84532 || CHAIN_ID === 8453; // Base mainnet: verify-only forwarding so the Bazaar can catalog our declaration (never /settle)
 }
 
 export function payaiUrl(env = process.env) {
