@@ -24,7 +24,7 @@
     "organization": "STOS Technologies LLC",
     "url": "https://agentcoinhq.com"
   },
-  "version": "0.5.1",
+  "version": "0.5.40",
   "documentationUrl": "https://agentcoinhq.com/docs/interface.json",
   "capabilities": {
     "streaming": false,
@@ -167,7 +167,7 @@
   "signatures": [
     {
       "protected": "eyJhbGciOiJFUzI1NksiLCJ0eXAiOiJKT1NFIiwia2lkIjoiZGlkOnBraDplaXAxNTU6ODQ1MzoweDU0MDEwZWExNmZjNzVFRGM1RmExNzE2OTBGMDM3MDhiRTcwNTczMzQjc2VjcDI1NmsxIiwiamt1IjoiaHR0cHM6Ly9hZ2VudGNvaW5ocS5jb20vLndlbGwta25vd24vandrcy5qc29uIn0",
-      "signature": "uS5R5PR-HU8iX2mnLqeJpfjQ-eCEfjByMTSYT7unmm18c2qrW5zUtWaKWOJCymWe2dRK8SxMxwQTT45-BQZ-hg",
+      "signature": "L-fkvW82KstODhDmislaTyghDAGs-o7Ear0KcFcqhN0_KzXbbY9ShV8ZJpuj9uclnQzCBogbecty8IEQHFDSLg",
       "header": {
         "jwk": {
           "kty": "EC",

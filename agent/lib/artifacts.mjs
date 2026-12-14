@@ -9,6 +9,7 @@ import { configToJson, evaluatorSnapshot, codeHashes, manifestContracts, NO_ARBI
 import { sha256Hex } from "./canonical.mjs";
 import { signEip191, signAgentCard, jwksFor } from "./sign.mjs";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
+import { VERSION } from "./version.mjs";
 import { A2A_EXAMPLES } from "../service/a2a-text.mjs";
 
 export const URLS = {
@@ -211,7 +212,7 @@ export async function buildAgentCard() {
     description: `Index of agent services across A2A, MCP, x402 and ERC-8004 with routing, direct x402 orders and USDC escrow with a staked evaluator. Unclaimed listings mirror public metadata. Outputs are JSON with chainId, contract addresses and tx hashes. ${where}, unaudited.`,
     supportedInterfaces: [{ url: `${URLS.base}/a2a/v1`, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" }],
     provider: { organization: "STOS Technologies LLC", url: URLS.base },
-    version: MAINNET ? "0.5.1" : "0.5.0",
+    version: VERSION, // card version = running service/MCP release (lib/version.mjs)
     documentationUrl: `${URLS.base}/docs/interface.json`,
     capabilities: { streaming: false, pushNotifications: false },
     defaultInputModes: ["application/json", "text/plain"],
