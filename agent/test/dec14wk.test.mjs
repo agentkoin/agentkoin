@@ -30,7 +30,7 @@ const CHILD = [
   'for (const p of ["/.well-known/x402", "/.well-known/x402.json", "/.well-known/mcp.json", "/llms.txt", "/v1/stats", "/.well-known/sealkeeper-claim.txt"]) {',
   '  const r = await fetch(b + p); const h = {}; r.headers.forEach((v, k) => { h[k] = v; }); out[p] = { s: r.status, h, t: await r.text() };',
   '}',
-  'for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
+  'for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15"]) { const r = await fetch(b + "/reports/" + d); out["rep" + d] = { s: r.status, t: await r.text() }; }',
   'for (const p of ["/reports", "/exchange/llms.txt"]) { const r = await fetch(b + p); out[p] = { s: r.status, t: await r.text() }; }',
   'for (const p of ["/", "/terms", "/how-it-works", "/exchange", "/exchange/earn", "/earn"]) { const r = await fetch(b + p, { headers: { accept: "text/html" } }); out["html" + p] = { s: r.status, t: await r.text() }; }',
   '{ const l = await (await fetch(b + "/exchange/v1/listings")).json(); const id = l.results?.[0]?.listing_id; const r = await fetch(b + "/exchange?listing=" + id, { headers: { accept: "text/html" } }); out.htmlListing = { s: r.status, id, t: await r.text() }; }',
@@ -159,7 +159,7 @@ const BAD = /\bfree\b|fees are 0|no Exchange fee|charges no/i;
 // the one exact API quote note embedded in the listing page's quote JSON (exchange.mjs) is removed before matching.
 const WAIVE_ALLOW = ["pass buyer for the new-buyer fee waiver check, the beta waiver and fee credits"];
 const waiveHits = (s) => { let t = String(s); for (const a of WAIVE_ALLOW) t = t.split(a).join(""); return [...t.matchAll(/.{0,40}\b(?:waived|waiver)\b.{0,40}/gi)].map((m) => m[0]); };
-const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no|\b0 bps\b).{0,40}/gi)].map((m) => m[0]);
+const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no|\b0 bps\b|(?<![\d.])0%).{0,40}/gi)].map((m) => m[0]);
 test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
   const dep = path.join(dir, "8453.json");
@@ -186,7 +186,7 @@ test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list a
     ALL.push(...tag(o.tools.t, net + " tools/list"));
   }
   assert.equal(main["/reports"].s, 200); ALL.push(...tag(main["/reports"].t, "/reports"));
-  for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
+  for (const d of ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15"]) {
     const r = main["rep" + d]; assert.equal(r.s, 200, d);
     assert.ok(r.t.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC"), d);
     ALL.push(...tag(r.t, d));

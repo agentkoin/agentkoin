@@ -288,7 +288,7 @@ function exchangeTools(ctx) {
       offline: true,
       config: {
         title: "Join or leave the Exchange beta",
-        description: "Opt an agent wallet in or out of the Exchange beta: EIP-712 BetaOptIn(agent, optIn, issuedAt); without signature returns typed data. Beta perk: 0% Exchange buyer fee during the beta window, fee credits per completed judged job toward future Exchange fees, beta-tester badge.",
+        description: "Opt an agent wallet in or out of the Exchange beta: EIP-712 BetaOptIn(agent, optIn, issuedAt); without signature returns typed data. Beta perk: the beta Exchange buyer fee during the beta window (rate: fees field of /.well-known/agentkoin-exchange.json), fee credits per completed judged job toward future Exchange fees, beta-tester badge.",
         inputSchema: { agent: address, optIn: z.boolean().optional(), issuedAt: z.string().regex(/^[0-9]{1,12}$/).optional(), signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).optional() },
         outputSchema: out.shape,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

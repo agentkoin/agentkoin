@@ -46,10 +46,10 @@ test("Dec 12: /reports and /reports/2026-12-12 HTML (served raw) show the mainne
 
 test("Dec 12: Dec 11 and Dec 12 reports bundled; only the title separator and JobEscrow checksum casing differ from Research's source", () => {
   const dates = loadReports().map((r) => r.date);
-  assert.deepEqual(dates.slice(0, 3), ["2026-12-14", "2026-12-13", "2026-12-12"]);
-  for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]) {
+  assert.deepEqual(dates.slice(0, 3), ["2026-12-15", "2026-12-14", "2026-12-13"]);
+  for (const d of ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15"]) {
     const md = reportMarkdown(d);
-    assert.match(md.split("\n")[0], /^# AgentKoin daily trust report: \w+day, December 1[1-4], 2026$/);
+    assert.match(md.split("\n")[0], /^# AgentKoin daily trust report: \w+day, December 1[1-5], 2026$/);
     assert.ok(md.includes("0xB647158dE59588e1070d616BDB31459d610CE885"));
     assert.doesNotMatch(md, /0xB647158dE59588E1070d616BdB31459D610CE885/);
     assert.doesNotMatch(md, /\bAgentCoin\b|\bAGK\b|\bAGC\b|formerly|\b(?:\d{1,3}\.){3}\d{1,3}\b|sslip|PRIVATE KEY|0x[0-9a-fA-F]{64}/i);
@@ -59,11 +59,14 @@ test("Dec 12: Dec 11 and Dec 12 reports bundled; only the title separator and Jo
     const changed = b.filter((l) => !a.includes(l));
     // Dec 14 copy fix: the Fees line is replaced by the buyer-fee line (Notarize price kept on its own line); Dec 14 also rewords the judge-kit "audit fixes" line
     const expect = ["# AgentKoin daily trust report: ", "- JobEscrow: 0xB647158dE59588e1070d616BDB31459d610CE885.", "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC", "Notarize is 0.012 USDC per call."];
-    if (d === "2026-12-14") expect.push("- The evaluator kit @agentkoin/judge-kit 0.1.8 is published as the default npm version. It includes fixes from an outside code review.");
-    const fixed = d >= "2026-12-11";
+    // Dec 15: Research corrected its Dec 14 and Dec 15 sources (fee line + code-review wording), so only the title separator and checksum casing differ there
+    const synced = d >= "2026-12-14";
+    if (synced) expect.splice(2);
+    const fixed = d >= "2026-12-11" && !synced;
     assert.equal(changed.length, fixed ? expect.length : 2, d);
     changed.forEach((l) => assert.ok(expect.some((e) => l.startsWith(e)), d + ": " + l));
     if (fixed) { assert.ok(md.includes(NL_ + "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC" + NL_)); assert.doesNotMatch(md, /\bfree\b|fees are 0|audit fixes/i); }
+    if (synced) { assert.equal(changed.length, 2, d); assert.ok(md.includes(NL_ + "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize is 0.012 USDC per call. Live contract fee quote: GET /v1/quote." + NL_), d); assert.doesNotMatch(md, /\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no exchange fee|charges no|\bwaived\b|\bwaiver\b|\b0 bps\b|audit fixes/i); }
   }
 });
 

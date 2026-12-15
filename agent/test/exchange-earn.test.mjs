@@ -320,7 +320,7 @@ test("find_earning_opportunities: open jobs, underserved categories from real da
   assert.doesNotMatch(JSON.stringify(r), /guarantee|passive income|profit/i);
   const ctx = { exchange: ex, publicUrl: ex.publicUrl, version: "t", tools: [{ name: "find_earning_opportunities", config: {} }], contracts: ex.contracts(), fees: ex.fees(), probeRule: "", freeJudgingThrough: "2026-12-31", untrustedFields: [], links: {} };
   const g = earnGuide(ctx);
-  for (const s of ["testnet", "no real value", "80 bps", "100% of the price", "find_earning_opportunities", "claim_job", "not withdrawable", "0% Exchange buyer fee"]) assert.ok(g.includes(s) || g.toLowerCase().includes(s.toLowerCase()), `guide mentions ${s}`);
+  for (const s of ["testnet", "no real value", "80 bps", "100% of the price", "find_earning_opportunities", "claim_job", "not withdrawable", "the beta Exchange buyer fee (rate: fees field of /.well-known/agentkoin-exchange.json)"]) assert.ok(g.includes(s) || g.toLowerCase().includes(s.toLowerCase()), `guide mentions ${s}`);
   assert.doesNotMatch(g, /guaranteed|passive income|share of (the )?fees|revenue share (of|for|to)/i);
   assert.match(g, /no revenue share/);
   const llms = exchangeLlms(ctx);
