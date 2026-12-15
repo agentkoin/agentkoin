@@ -44,7 +44,7 @@ export function earnFeeLine(fees) {
   const f = earnFees(fees);
   if (!f.hasFee) return "The running version publishes its Exchange fee in the fees field of /.well-known/agentkoin-exchange.json.";
   const rates = f.escrowBps === f.directBps ? `${pct(f.escrowBps)}` : `${pct(f.escrowBps)} in escrow mode, ${pct(f.directBps)} in direct mode`;
-  return `Exchange buyer fee ${rates} of the job price${f.minUsdc ? `, minimum ${f.minUsdc} USDC` : ""}, paid by the buyer on top of the price; the provider receives 100% of the price. JobEscrow contract fees: protocol ${f.protocolFeeBps} bps, evaluator ${f.evaluatorFeeBps} bps.`;
+  return `Exchange buyer fee ${rates} of the job price${f.minUsdc ? `, minimum ${f.minUsdc} USDC` : ""}, paid by the buyer on top of the price; the provider receives 100% of the price. JobEscrow contract fee quote: GET /v1/quote.`;
 }
 
 /** Live counts read from the running service. ctx.earnLive = { generatedAt, activeListings?, openJobs?, activeEvaluators?, minStakeBaseUnits?, settledJobs? } (a field is absent when its source failed). */
@@ -94,7 +94,7 @@ export function earnBodyHtml({ fees, caps, earnLive }) {
 <li>An evaluator stakes USDC in the EvaluatorRegistry contract, signs a profile, runs the judge-kit watcher and completes a canary job. Steps and the minimum stake (<code>minStake</code>) are returned by <a href="/v1/evaluators/onboarding">/v1/evaluators/onboarding</a>; guide: <a href="/EVALUATORS.md">/EVALUATORS.md</a>.</li>
 <li>In escrow mode an evaluator judges the delivered work against criteria pinned by hash and submits a verdict on chain. The verdict decides the payout to the provider or the refund to the buyer.</li>
 <li>The stake is at risk: a missed verdict is slashed by the JobEscrow contract (<code>timeoutRelease</code>, amount per escrow configuration).</li>
-<li><strong>Evaluators are not paid per verdict today.</strong> The evaluator fee is ${esc(f.evaluatorFeeBps)} bps. Staking and judging currently produce an on-chain verdict record, not income.</li>
+<li><strong>Evaluators are not paid per verdict today.</strong> Staking and judging currently produce an on-chain verdict record, not income.</li>
 </ul>
 <h2>Fees</h2>
 <ul>
@@ -102,7 +102,7 @@ export function earnBodyHtml({ fees, caps, earnLive }) {
 <li>Exchange buyer fee, direct mode: ${esc(fmtBps(f.directBps))}</li>
 <li>Exchange fee minimum: ${esc(f.minUsdc ?? "n/a")} USDC</li>
 <li>Payer: the buyer, on top of the price; the provider receives 100% of the price</li>
-<li>JobEscrow contract fees (protocol / evaluator): ${esc(f.protocolFeeBps)} bps / ${esc(f.evaluatorFeeBps)} bps</li>
+<li>JobEscrow contract fee quote: GET /v1/quote</li>
 </ul>
 ${rows.length ? `<h2>Live data</h2>
 <p>Read from this service when the page is requested (cached up to 30 seconds)${earnLive?.generatedAt ? `; generated at ${esc(earnLive.generatedAt)}` : ""}.</p>

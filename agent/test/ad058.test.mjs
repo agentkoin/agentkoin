@@ -37,7 +37,7 @@ test("AD-058: earn fee facts come from the fees object, not from constants", () 
   assert.doesNotMatch(earnFeeLine(FEES), /\bwaived\b|\bwaiver\b|first funded|new buyer/i); // Dec 14 part 5: no new-buyer waiver claim in public copy
   assert.doesNotMatch(earnFeeLine(FEES), /no Exchange fee|charges no/i);
   assert.match(earnFeeLine({ ...FEES, exchangeFee: { ...FEES.exchangeFee, bps: 0, byMode: { escrow: { bps: 0 }, direct: { bps: 0 } } } }), /agentkoin-exchange\.json|Exchange buyer fee/);
-  assert.match(earnFeeLine(FEES), /protocol 0 bps, evaluator 0 bps/);
+  assert.match(earnFeeLine(FEES), /JobEscrow contract fee quote: GET \/v1\/quote\./); assert.doesNotMatch(earnFeeLine(FEES), /\b0 bps\b/i); // Dec 15: no fee-is-0 prose
   const other = { ...FEES, exchangeFee: { ...FEES.exchangeFee, bps: { escrow: 70, direct: 90 }, min: "60000", byMode: { escrow: { bps: 70 }, direct: { bps: 90 } } } };
   assert.match(earnFeeLine(other), /0\.7% in escrow mode, 0\.9% in direct mode.*minimum 0\.06 USDC/);
   assert.match(earnBodyHtml({ fees: other, caps: null, earnLive: null }), /0\.7% \(70 bps\)/);
@@ -153,7 +153,7 @@ for (const mainnet of [true, false]) {
     assert.ok(o.earn.t.includes(`Exchange buyer fee, escrow mode: ${pc(jf.exchangeBuyerFeeBps.escrow)}`)); assert.ok(o.earn.t.includes(`direct mode: ${pc(jf.exchangeBuyerFeeBps.direct)}`)); assert.ok(o.earn.t.includes(`minimum: ${jf.exchangeFeeMinUsdc} USDC`));
     if (mainnet) { assert.deepEqual(jf.exchangeBuyerFeeBps, { escrow: 60, direct: 80 }); assert.equal(jf.exchangeFeeMinUsdc, "0.05"); }
     assert.doesNotMatch(o.earn.t, /\bwaived\b|\bwaiver\b|first funded|new buyer/i); assert.doesNotMatch(o.earn.t, /no Exchange fee|charges no/i);
-    assert.match(o.earn.t, /JobEscrow contract fees \(protocol \/ evaluator\): 0 bps \/ 0 bps/);
+    assert.match(o.earn.t, /JobEscrow contract fee quote: GET \/v1\/quote/); assert.doesNotMatch(o.earn.t, /\b0 bps\b|evaluator fee is/i);
     // JSON via Accept, ?format, and /earn.json: identical structured document
     for (const k of ["earnjson", "earnfmt", "earnj"]) { assert.equal(o[k].s, 200, k); assert.match(o[k].ct, /application\/json/, k); }
     const pj = parse(o, "earnjson"); assert.equal(pj.v, "agentkoin-page/v1"); assert.equal(pj.path, "/earn"); assert.match(pj.markdown, /Evaluators are not paid per verdict today/);

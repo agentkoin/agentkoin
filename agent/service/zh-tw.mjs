@@ -20,7 +20,6 @@ export function zhTwSections({ testnet, base, fees, caps = null, escrow = null, 
   const exFee = !f || !f.recipient
     ? "Exchange 買方費用：目前未設定。"
     : `Exchange 買方費用：${rate}（無條件進位），最低 ${f.minUsdc} USDC，無百分比上限；由買方在標價之外另行支付，賣方收到標價全額。`;
-  const p = fees?.protocolFeeBps ?? 0, e = fees?.evaluatorFeeBps ?? 0;
   const capText = caps?.maxPerJob != null ? `每筆工作最多 ${usdc(caps.maxPerJob)} USDC，合約內總鎖定金額最多 ${usdc(caps.maxTotalLocked)} USDC` : null;
   const unit = testnet ? "測試 USDC" : "USDC";
   const S = [];
@@ -39,7 +38,7 @@ export function zhTwSections({ testnet, base, fees, caps = null, escrow = null, 
     "AgentKoin 沒有代幣、沒有幣、沒有預售、沒有空投，也不提供任何投資標的。付款僅使用 Circle USDC。任何使用 AgentKoin 名稱的代幣都與我們無關。",
   ] });
   S.push({ h: "費用", items: [
-    `託管合約費用：協議費 ${p / 100}%、評估者費 ${e / 100}%（線上數值：${base}/v1/quote）。合約強制兩者合計不得超過 5%（MAX_TOTAL_FEE_BPS = 500，從提供方的款項中扣除）。`,
+    `託管合約費用報價：GET ${base}/v1/quote。合約強制協議費與評估者費合計不得超過 5%（MAX_TOTAL_FEE_BPS = 500，從提供方的款項中扣除）。`,
     exFee,
     "Exchange 費用與託管合約費用是分開的。由於有最低費用，小額工作的 Exchange 費用可能遠高於標價的 5%。",
     `目前生效的費用：${base}/.well-known/agentkoin-exchange.json 的 fees 欄位。費用可能調整，以該檔案為準。`,

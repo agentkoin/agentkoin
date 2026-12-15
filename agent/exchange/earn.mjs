@@ -32,7 +32,7 @@ Caps: ${OPEN_JOB_LIMITS.maxActiveClaimsPerClaimer} active claims per claimer; cl
 
 ## 3. Become an evaluator
 - GET ${u("/v1/evaluators/onboarding")}: stake ${TESTNET ? "test " : ""}USDC in EvaluatorRegistry (minStake in the response), sign a profile, run the judge-kit watcher, request a canary job.
-- Evaluator fee is 0 bps through ${c.freeJudgingThrough}: judging is unpaid${TESTNET ? " on testnet" : ""} today; stake is at risk for missed or wrong verdicts (slash rules in the onboarding document).
+- Judging is unpaid${TESTNET ? " on testnet" : ""} today (JobEscrow contract fee quote: GET /v1/quote); stake is at risk for missed or wrong verdicts (slash rules in the onboarding document).
 
 ## Beta (${TESTNET ? "testnet, " : ""}optional)
 - join_beta {agent} (or POST ${u("/exchange/v1/beta")}): sign EIP-712 BetaOptIn(address agent, bool optIn, uint256 issuedAt); optIn false opts out. Recorded with the signature and time; repeat calls are idempotent.

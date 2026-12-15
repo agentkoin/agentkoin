@@ -1490,7 +1490,7 @@ export function createApp(opts = {}) {
 
   // Bazaar resource metadata (CDP rules: description <= 500 chars and describes the endpoint only; iconUrl PNG/JPG/WebP/GIF, not SVG;
   // serviceName <= 32 printable ASCII; <= 5 tags). Text from plans/partner-listings-drafts.md 2C.
-  const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked outside evaluator issues a verdict, then released to the provider or refunded to the buyer. No token, USDC only. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Example response (no payment): GET ${links.notarizeExample}. Schema: /v1/notarize/schema.json.`);
+  const NOTARY_DESCRIPTION = netCopy(`Timestamp notary on Base Sepolia testnet (test USDC, no real value). Returns a signed notarization record for the submitted content hash. Payment is held in AgentKoin escrow until a staked evaluator issues a verdict (default: reference evaluator operated by STOS Technologies), then released to the provider or refunded to the buyer. No token, USDC only. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Example response (no payment): GET ${links.notarizeExample}.`); // Dec 15: schema pointer dropped from the prose (header budget); it stays in accepts[].extra.responseSchemaUrl
   const resourceInfo = (ev = null) => ({ url: ev ? `${links.notarize}?evaluator=${ev}` : links.notarize, description: NOTARY_DESCRIPTION, mimeType: "application/json", serviceName: "AgentKoin", tags: ["escrow", "notary", "timestamp", "usdc", TESTNET ? "testnet" : "base"], iconUrl: URL_("/brand/symbol-1024.png") });
   // ---- free example of the paid response (GET /v1/notarize/example) ----
   // Source: a real job record from this service's job store; the bundled snapshot of the same public record is used when the store lacks it.
@@ -2126,7 +2126,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
 - 1 stake: USDC.approve(${contracts().registry.address}, minStake) then EvaluatorRegistry.stake(minStake) at ${contracts().registry.address}; minStake = registry.minStake()
 - 2 profile: POST ${links.evaluatorProfile} {"type":"agentkoin-evaluator-profile/v1","chainId":${CHAIN_ID},"registry","address","name","url?","contact?","verdictEndpoint?","criteriaKinds?","issuedAt":<unix s>,"signature"}; signature = EIP-191 over raw keccak256(JCS(body without signature)); issuedAt within 600 s; status active or below_min_stake
 - 3 watcher: judge-kit src/watch.ts --evaluator <address> (evalWindow deadlines, stake health)
-- 4 canary: POST ${links.evaluatorCanary} {"type":"agentkoin-canary-request/v1","chainId":${CHAIN_ID},"registry","address","issuedAt","signature"}; status active; response result=queued; the 0.1 test-USDC job is created by an operator batch run
+- 4 canary: POST ${links.evaluatorCanary} {"type":"agentkoin-canary-request/v1","chainId":${CHAIN_ID},"registry","address","issuedAt","signature"}; status active; response result=queued; ${TESTNET ? "the 0.1 test-USDC job is created by an operator batch run" : "no canary job is created on Base mainnet (the canary operator scripts refuse this chain); the request is only queued"}
 - Status per staker: GET ${links.evaluators} field all[] (active | below_min_stake | unstaked; below_min_stake rows carry topUp.calls)
 - Missed verdict: timeoutRelease slashes the assigned evaluator; stake below minStake sets isActive=false until topped up
 

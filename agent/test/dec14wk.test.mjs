@@ -159,7 +159,7 @@ const BAD = /\bfree\b|fees are 0|no Exchange fee|charges no/i;
 // the one exact API quote note embedded in the listing page's quote JSON (exchange.mjs) is removed before matching.
 const WAIVE_ALLOW = ["pass buyer for the new-buyer fee waiver check, the beta waiver and fee credits"];
 const waiveHits = (s) => { let t = String(s); for (const a of WAIVE_ALLOW) t = t.split(a).join(""); return [...t.matchAll(/.{0,40}\b(?:waived|waiver)\b.{0,40}/gi)].map((m) => m[0]); };
-const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no).{0,40}/gi)].map((m) => m[0]);
+const badHits = (s) => [...String(s).matchAll(/.{0,40}(?:\bfree\b|fees are 0|\bfee 0(?!\.?\d)|no Exchange fee|charges no|\b0 bps\b).{0,40}/gi)].map((m) => m[0]);
 test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list and the Dec 11-14 report pages carry no 'free' or 'fees are 0'", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "agk-d14c-"));
   const dep = path.join(dir, "8453.json");
@@ -191,6 +191,16 @@ test("Dec 14 copy fix (mainnet + testnet app): 402 body/header, MCP tools/list a
     assert.ok(r.t.includes("Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC"), d);
     ALL.push(...tag(r.t, d));
   }
+  // Dec 15 copy fix 2a: notarize description names the default evaluator (STOS reference evaluator), no "outside evaluator"
+  const EVL = "until a staked evaluator issues a verdict (default: reference evaluator operated by STOS Technologies)";
+  for (const tnFlag of [false, true]) { const s = netCopy(tpl, tnFlag); assert.ok(s.includes(EVL), "tpl " + tnFlag); assert.ok(!/outside evaluator/i.test(s), "tpl " + tnFlag); }
+  assert.ok(loc.n402.pr.includes(EVL) && !/outside evaluator/i.test(loc.n402.pr + loc.n402.t), "local 402");
+  assert.ok(!/outside evaluator/i.test(main["/.well-known/x402.json"].t), "mainnet x402.json"); if (main["/.well-known/x402.json"].s === 200) assert.ok(main["/.well-known/x402.json"].t.includes(EVL), "mainnet x402.json EVL");
+  // Dec 15 copy fix 2d: canary scripts refuse any chain but 84532, so mainnet llms must not promise a test-USDC canary job on 8453
+  const CAN_MAIN = "no canary job is created on Base mainnet (the canary operator scripts refuse this chain); the request is only queued";
+  assert.ok(main["/llms.txt"].t.includes(CAN_MAIN), "mainnet llms canary"); assert.ok(!main["/llms.txt"].t.includes("the 0.1 test-USDC job is created"), "mainnet llms canary old");
+  assert.ok(tn["/llms.txt"].t.includes("the 0.1 test-USDC job is created by an operator batch run"), "testnet llms canary");
+  for (const s of ["scripts/run-canary.mjs", "scripts/canary-one.mjs"]) assert.match(readFileSync(path.join(AGENT, s), "utf8"), /CHAIN_ID !== 84532/, s);
   assert.deepEqual(ALL, []);
 });
 

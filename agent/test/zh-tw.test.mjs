@@ -9,8 +9,9 @@ const tn = { testnet: true, base: "https://testnet.agentcoinhq.com", fees, escro
 
 test("AD-051: mainnet zh-TW text states caps, fees, address, no token, risks link and credit", () => {
   const t = zhTwText(main);
-  for (const s of ["8453", "2026 年 11 月 23 日", "每筆工作最多 50 USDC", "總鎖定金額最多 500 USDC", "託管訂單 0.6%", "直接付款訂單 0.8%", "最低 0.05 USDC", "賣方收到標價全額", "協議費 0%、評估者費 0%", "合計不得超過 5%", "0xB647158dE59588e1070d616BDB31459d610CE885", "沒有代幣", "https://agentcoinhq.com/mcp", "https://agentcoinhq.com/risks", "合約未經外部審計", "0.2.0 已發布並支援 Base 主網", "@lucasheide1025", ZH_TW_CREDIT]) assert.ok(t.includes(s), s);
+  for (const s of ["8453", "2026 年 11 月 23 日", "每筆工作最多 50 USDC", "總鎖定金額最多 500 USDC", "託管訂單 0.6%", "直接付款訂單 0.8%", "最低 0.05 USDC", "賣方收到標價全額", "託管合約費用報價：GET https://agentcoinhq.com/v1/quote", "合計不得超過 5%", "0xB647158dE59588e1070d616BDB31459d610CE885", "沒有代幣", "https://agentcoinhq.com/mcp", "https://agentcoinhq.com/risks", "合約未經外部審計", "0.2.0 已發布並支援 Base 主網", "@lucasheide1025", ZH_TW_CREDIT]) assert.ok(t.includes(s), s);
   assert.doesNotMatch(t, /testnet|sepolia|84532|test usdc/i);
+  assert.doesNotMatch(t, /費 0%/); // Dec 15: no fee-is-0 prose
 });
 
 test("AD-051: forbidden copy is absent on both networks", () => {
