@@ -506,7 +506,7 @@ export function createApp(opts = {}) {
     privacy: URL_("/privacy"),
     terms: URL_("/terms"),
     trust: URL_("/trust"),
-    free: URL_("/free"),
+    ...(TESTNET ? { free: URL_("/free") } : {}), // Dec 16: /free only exists on testnet (Base mainnet returns 404 NO_FREE_OFFER), so mainnet lists no link to it
     exchange: URL_("/exchange"),
     exchangeIndex: URL_("/.well-known/agentcoin-exchange.json"),
     exchangeApi: URL_("/exchange/v1/listings"),
