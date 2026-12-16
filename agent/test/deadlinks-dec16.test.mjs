@@ -14,9 +14,8 @@ const AGENT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ANVIL = { AGENTCOIN_RELAYER_KEY: "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba", AGENTCOIN_PROVIDER_KEY: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a", AGENTCOIN_EVALUATOR_KEY: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6", AGENTCOIN_DEPLOYER_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", AGENTCOIN_OPERATOR_KEY: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a" };
 // documented POST-only endpoints (openapi "post" only): a GET answers 404, which is not a dead link
 const POST_ONLY = new Set(["optOut", "evaluatorProfile", "evaluatorCanary", "route", "orders"]);
-// base path of the x402 facilitator (/facilitator/supported, /verify, /settle are the endpoints); GET /facilitator 404s
-// today; reported to Research Dec 16, left unchanged in this fix
-const KNOWN_OPEN = new Set(["facilitator"]);
+// Dec 16 (Research): GET /facilitator answers 200 with the three endpoints, so no root link is an allowed 404 beyond POST_ONLY
+const KNOWN_OPEN = new Set();
 
 const CHILD = [
   'const { createApp } = await import("./service/app.mjs");',
@@ -30,7 +29,7 @@ const CHILD = [
   'const J = { accept: "application/json" };',
   'out.root = await (await fetch(b + "/", { headers: J })).json();',
   'out.nf = await (await fetch(b + "/no-such-path-dec16", { headers: J })).json();',
-  'for (const p of ["/free", "/mcp.json", "/.well-known/mcp.json"]) { const r = await fetch(b + p, { headers: J }); out[p] = { s: r.status, t: await r.text() }; }',
+  'for (const p of ["/free", "/mcp.json", "/.well-known/mcp.json", "/facilitator"]) { const r = await fetch(b + p, { headers: J }); out[p] = { s: r.status, t: await r.text() }; }',
   'for (const [k, u] of Object.entries(out.root.links || {})) { if (!u.startsWith(process.env.PUBLIC_URL)) continue; const r = await fetch(b + u.slice(process.env.PUBLIC_URL.length), { headers: J }); out.links[k] = r.status; await r.arrayBuffer().catch(() => {}); }',
   'await app.stop?.(); app.server.close(); fs.writeFileSync(process.env.OUT, JSON.stringify(out)); process.exit(0);',
 ].join("\n");
@@ -46,6 +45,16 @@ function mainnet() {
   writeFileSync(dep, JSON.stringify({ chainId: 8453, escrow: "0x00000000000000000000000000000000000e0e01", registry: "0x00000000000000000000000000000000000e0e02", depositRouteFactory: "0x00000000000000000000000000000000000e0e03", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", maxPerJob: 50000000, maxTotalLocked: 500000000, minStake: 10000000 }));
   return run({ ...ANVIL, AGENTCOIN_NETWORK: "base", AGENTCOIN_DEPLOYMENT_FILE: dep, AGENTCOIN_ESCROW: "0x00000000000000000000000000000000000e0e01", AGENTCOIN_REGISTRY: "0x00000000000000000000000000000000000e0e02", AGENTCOIN_ROUTE_FACTORY: "0x00000000000000000000000000000000000e0e03", AGENTCOIN_EXCHANGE_FEE_RECIPIENT: "0x00000000000000000000000000000000005afe02", AGENTCOIN_ARTIFACTS_DIR: dir, RPC_URL: "http://127.0.0.1:9", PUBLIC_URL: "https://agentcoinhq.com" });
 }
+function assertFacilitator(o, host, chainId) {
+  const f = o["/facilitator"];
+  assert.equal(f.s, 200, "GET /facilitator");
+  const d = JSON.parse(f.t);
+  assert.equal(d.network, "eip155:" + chainId);
+  assert.deepEqual(d.endpoints, { supported: { method: "GET", url: host + "/facilitator/supported" }, verify: { method: "POST", url: host + "/facilitator/verify" }, settle: { method: "POST", url: host + "/facilitator/settle" } });
+  assert.equal(o.root.links.facilitator, host + "/facilitator", "links.facilitator unchanged");
+  assert.equal(o.links.facilitator, 200);
+  assert.doesNotMatch(f.t, /\bfree\b|waive|(?<![\d.])0%|fee 0/i);
+}
 const noMcpJson = (links) => Object.entries(links).filter(([, u]) => /(^|[^n])\/mcp\.json$/.test(new URL(u).pathname) && !new URL(u).pathname.startsWith("/.well-known/"));
 
 test("Dec 16 mainnet: root index and 404 body list no /free link and no /mcp.json link; every listed GET link resolves (POST-only endpoints aside)", () => {
@@ -58,6 +67,7 @@ test("Dec 16 mainnet: root index and 404 body list no /free link and no /mcp.jso
   assert.deepEqual(noMcpJson(o.root.links), []);
   assert.equal(o["/.well-known/mcp.json"].s, 200);
   assert.equal(o.root.links.mcp, "https://agentcoinhq.com/mcp");
+  assertFacilitator(o, "https://agentcoinhq.com", 8453);
   const dead = Object.entries(o.links).filter(([k, s]) => s === 404 && !POST_ONLY.has(k) && !KNOWN_OPEN.has(k));
   assert.deepEqual(dead, [], "no dead GET link in the mainnet root index: " + JSON.stringify(dead));
   // the rest of the index is unchanged
@@ -69,6 +79,7 @@ test("Dec 16 testnet: /free still listed and served (200 JSON); no /mcp.json lin
   assert.equal(o.root.links.free, "https://testnet.agentcoinhq.com/free");
   assert.equal(o["/free"].s, 200); assert.equal(JSON.parse(o["/free"].t).v, "agentkoin-free-offer/v1");
   assert.equal(o.links.free, 200);
+  assertFacilitator(o, "https://testnet.agentcoinhq.com", 84532);
   assert.deepEqual(noMcpJson(o.root.links), []);
   const dead = Object.entries(o.links).filter(([k, s]) => s === 404 && !POST_ONLY.has(k) && !KNOWN_OPEN.has(k));
   assert.deepEqual(dead, [], "no dead GET link in the testnet root index: " + JSON.stringify(dead));

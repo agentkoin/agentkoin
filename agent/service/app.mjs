@@ -2734,6 +2734,8 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           return json(res, 200, await statusBody(id, await backfillPayment(id, j)));
         }
         if (p === "/discovery/resources") return json(res, 200, { x402Version: 2, items: [{ resource: links.notarize, type: "http", x402Version: 2, accepts: [await exactReq()], lastUpdated: new Date().toISOString(), metadata: { ...resourceInfo(), bazaar: await bazaar() } }] });
+        // Dec 16: index of the hosted x402 facilitator (links.facilitator); factual pointers only, same endpoints as the openapi paths
+        if (p === "/facilitator") return json(res, 200, { v: "agentkoin-facilitator-index/v1", x402Version: 2, network: "eip155:" + CHAIN_ID, endpoints: { supported: { method: "GET", url: URL_("/facilitator/supported") }, verify: { method: "POST", url: URL_("/facilitator/verify") }, settle: { method: "POST", url: URL_("/facilitator/settle") } } });
         if (p === "/facilitator/supported") return json(res, 200, { kinds: [{ x402Version: 2, scheme: "exact", network: `eip155:${CHAIN_ID}`, extra: { restriction: "AgentCoin EscrowDepositRoute payTo only; settle opens an escrow job", maxAmount: cfg.facilitatorMaxAmount.toString(), minAmount: cfg.facilitatorMinAmount.toString() } }], extensions: ["bazaar"], signers: { [`eip155:${CHAIN_ID}`]: [wallets().relayer.account.address] } });
         if (p === "/mcp" || p === "/mcp/readonly") return json(res, 405, { error: "use POST (stateless streamable HTTP, JSON responses)" }, { allow: "POST" });
         if (p === "/v1/services") {
