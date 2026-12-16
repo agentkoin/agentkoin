@@ -49,7 +49,7 @@ export const usdc = (x) => {
   return f ? `${v / 1_000_000n}.${f}` : String(v / 1_000_000n);
 };
 /** First Exchange job free (Carter, 2026-11-27 card: "Free first job for new buyers, then the 0.05 minimum"). */
-export const FIRST_JOB_FREE_RULE = "first funded Exchange order of a buyer wallet with no prior funded or paid Exchange order: platform fee 0; claimed once per wallet when the order is funded (not when quoted); afterwards fee = max(ceil(price * bps / 10000), min), no cap";
+export const FIRST_JOB_FREE_RULE = "first funded Exchange order of a buyer wallet with no prior funded or paid Exchange order: the fee for that order is the fee shown on the quote; claimed once per wallet when the order is funded (not when quoted); afterwards fee = max(ceil(price * bps / 10000), min), no cap";
 export const MODES = ["escrow", "direct"];
 export const PROBE_OK = "HTTP status 200-299, 401, 402, 403 or 405 from GET <endpoint> within 8 s (https, public address, no redirects followed)";
 export const DEFAULT_LIMITS = {
@@ -558,7 +558,7 @@ export class Exchange {
       skills: d.skills.map((s) => {
         const q = this.cardQuotes(r, s);
         const first = q.escrow ?? q.direct;
-        return { skill_id: s.skill_id, name: s.name, price: s.price, fee: String(this.fee(s.price)), total: String(BigInt(s.price) + this.fee(s.price)), total_usdc: first.total_usdc, quotes: q, first_job_free: "a new buyer wallet's first funded Exchange order pays fee 0", sla_seconds: s.sla_seconds, criteria_hash: s.criteria_hash };
+        return { skill_id: s.skill_id, name: s.name, price: s.price, fee: String(this.fee(s.price)), total: String(BigInt(s.price) + this.fee(s.price)), total_usdc: first.total_usdc, quotes: q, first_job_free: "a new buyer wallet's first funded Exchange order: the fee is the fee shown on the quote", sla_seconds: s.sla_seconds, criteria_hash: s.criteria_hash };
       }),
       min_price: d.skills.map((s) => BigInt(s.price)).reduce((a, b) => (b < a ? b : a)).toString(),
       score: tr.score, jobs_settled: tr.jobs_settled, badges: tr.badges, url: this.url(`/exchange/v1/listings/${r.id}`),
@@ -676,7 +676,7 @@ export class Exchange {
     const list = this.feeRecipient ? exchangeFee(price, bps, this.feeMin) : 0n;
     const first = firstFree && list > 0n && buyer ? this.firstJobFree(buyer, ref) : false;
     const adj = first
-      ? { waived: true, waiverReason: "first_job_free: first funded Exchange order of this buyer wallet (fee 0)", creditAvailable: "0", creditApplied: "0", fee: 0n }
+      ? { waived: true, waiverReason: "first_job_free: first funded Exchange order of this buyer wallet", creditAvailable: "0", creditApplied: "0", fee: 0n }
       : this.beta && list > 0n ? this.beta.apply(list, buyer) : { waived: false, waiverReason: null, creditAvailable: "0", creditApplied: "0", fee: list };
     return {
       price: String(price), list_fee: String(list), fee: String(adj.fee), total: String(BigInt(price) + adj.fee), unit: "USDC base units (6 decimals)",

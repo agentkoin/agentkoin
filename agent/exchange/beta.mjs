@@ -18,7 +18,7 @@ export const BETA_DEFAULTS = {
   maxCreditBalance: 1_000_000n, // 1 test USDC: balance cap (grants above it are recorded as capped, 0)
 };
 export const BETA_TERMS = {
-  waiver: "opted-in buyers pay 0% Exchange buyer fee (instead of the listed fee) while the beta window is active",
+  waiver: "opted-in buyers pay the beta Exchange buyer fee (rate: fees field of /.well-known/agentkoin-exchange.json) instead of the listed fee while the beta window is active",
   credits: "a fixed fee credit per completed, evaluator-judged Exchange job, to each opted-in buyer and seller of that job; credits only reduce future Exchange buyer fees",
   restrictions: ["not cash", "not withdrawable", "not transferable", "no revenue share", "no payout of fee revenue", TESTNET ? "test USDC on testnet" : "fees and credits in USDC on Base mainnet"],
 };
@@ -136,7 +136,7 @@ export class Beta {
   apply(listFee, buyer) {
     const list = BigInt(listFee);
     const w = this.window();
-    if (buyer && this.isIn(buyer) && w.active) return { waived: true, waiverReason: `beta tester: Exchange buyer fee waived until ${w.end ?? "beta end"}`, creditAvailable: String(this.balance(buyer)), creditApplied: "0", fee: 0n };
+    if (buyer && this.isIn(buyer) && w.active) return { waived: true, waiverReason: `beta tester: beta Exchange buyer fee applies until ${w.end ?? "beta end"}`, creditAvailable: String(this.balance(buyer)), creditApplied: "0", fee: 0n };
     const avail = buyer && isAddress(buyer, { strict: false }) ? this.balance(buyer) : 0n;
     const use = avail < list ? avail : list;
     return { waived: false, waiverReason: buyer && this.isIn(buyer) ? "beta window not active" : null, creditAvailable: String(avail), creditApplied: String(use), fee: list - use };

@@ -345,7 +345,7 @@ export class OpenJobs {
       ...(under.length ? {} : { underserved_note: "no category currently has more demand than supply in the data" }),
       evaluator_openings: evaluator,
       sell: { mcp: { tool: "create_listing" }, guide: this.ex.url("/exchange/earn.md") },
-      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), escrow_bps: Number(this.ex.bpsFor("escrow")), min: String(this.ex.feeMin), cap: null, first_job_free: "a new buyer wallet's first funded Exchange order has no Exchange fee" }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
+      fees: { seller_receives: "100% of the price/budget", buyer_fee: { bps: Number(this.ex.feeBps), escrow_bps: Number(this.ex.bpsFor("escrow")), min: String(this.ex.feeMin), cap: null, first_job_free: "a new buyer wallet's first funded Exchange order: the fee is the fee shown on the quote" }, protocolFeeBps: 0, evaluatorFeeBps: 0 },
       guide: this.ex.url("/exchange/earn.md"),
       contracts: this.ex.contracts(), generatedAt: iso(this.now()), ...(TESTNET ? { testnet: true } : {}), realValue: !TESTNET,
     };
