@@ -1,4 +1,4 @@
-// Dec 16 fee-prose copy test: string VALUES served by the Exchange discovery file, /exchange/v1/beta, the Exchange 402 body
+// Dec 16 fee-prose copy test: string VALUES served by the Exchange discovery file (agentcoin and agentkoin aliases), /exchange/v1/beta, /exchange/v1/earn, /exchange/v1/jobs, the Exchange 402 body
 // (with and without ?buyer=) and the order quote must not carry "0%", "fee 0", "platform fee 0", "no Exchange fee", "free", "waived" or "waiver".
 // Keys are never scanned. Code values (fee_status waived-first-job / waived-beta) are exact-match allowed; machine names such as
 // first_job_free, waiver, waiver_reason, fee_waived are not matched by the word-boundary regexes (underscore is a word character).
@@ -42,7 +42,7 @@ test("proseHits flags banned prose values, ignores keys and kept codes", () => {
   assert.equal(proseHits({ a: "Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC; 100% of the price" }, "t").length, 0);
 });
 
-test("Dec 16 fee prose: discovery file, /exchange/v1/beta, Exchange 402 body (with and without ?buyer=) and order quotes carry no banned wording in prose values", async () => {
+test("Dec 16 fee prose: discovery file (both aliases), /exchange/v1/earn, /exchange/v1/jobs, /exchange/v1/beta, Exchange 402 body (with and without ?buyer=) and order quotes carry no banned wording in prose values", async () => {
   const { createApp } = await import("../service/app.mjs");
   const REF = privateKeyToAccount(generatePrivateKey());
   const buyerNew = privateKeyToAccount(generatePrivateKey());
@@ -62,9 +62,11 @@ test("Dec 16 fee prose: discovery file, /exchange/v1/beta, Exchange 402 body (wi
   const post = (p, b) => fetch(base + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
   const hits = [];
   try {
-    const wk = await fetch(base + "/.well-known/agentcoin-exchange.json"); assert.equal(wk.status, 200);
-    const wkj = await wk.json();
-    hits.push(...proseHits(wkj, "discovery"));
+    // every scanned surface must answer 200, so a missing route cannot pass silently
+    for (const p of ["/.well-known/agentcoin-exchange.json", "/.well-known/agentkoin-exchange.json", "/exchange/v1/earn", "/exchange/v1/jobs"]) {
+      const r = await fetch(base + p); assert.equal(r.status, 200, p);
+      hits.push(...proseHits(await r.json(), p));
+    }
     const bt = await fetch(base + "/exchange/v1/beta"); assert.equal(bt.status, 200);
     hits.push(...proseHits(await bt.json(), "/exchange/v1/beta"));
     const ls = await (await fetch(base + "/exchange/v1/listings?q=notary")).json();
