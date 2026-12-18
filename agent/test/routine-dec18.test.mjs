@@ -50,3 +50,13 @@ test("Dec 18: mainnet Packages line states npm 0.2.0-mainnet clients; testnet li
   const t = factsLines({ testnet: true, base: "https://testnet.agentcoinhq.com", fees, judgeKitRef: "@agentkoin/judge-kit@testnet" }).find((l) => l.startsWith("- Packages:"));
   assert.ok(t.includes("(0.1.x) target this test network"));
 });
+
+test("Dec 18: mainnet zh-TW llms package line states npm 0.2.0-mainnet clients support Base mainnet; testnet zh-TW line unchanged", async () => {
+  const { zhTwText } = await import("../service/zh-tw.mjs");
+  const fees = { escrowBps: 60, directBps: 80, minFee: 50000 };
+  const m = zhTwText({ testnet: false, base: "https://agentcoinhq.com", fees, caps: { maxPerJob: 50_000_000, maxTotalLocked: 500_000_000 } });
+  for (const s of ["@agentkoin/core", "@agentkoin/mcp", "@agentkoin/langchain", "@agentkoin/vercel-ai", "0.2.0-mainnet（npm latest）支援 Base 主網"]) assert.ok(m.includes(s), s);
+  assert.doesNotMatch(m, /目前不支援主網/);
+  const t = zhTwText({ testnet: true, base: "https://testnet.agentcoinhq.com", fees });
+  assert.ok(t.includes("目前只支援本測試網路"));
+});

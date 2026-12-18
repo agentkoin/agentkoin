@@ -67,7 +67,7 @@ export function zhTwSections({ testnet, base, fees, caps = null, escrow = null, 
     "npm @agentkoin/*（0.1.x，testnet 標籤）目前只支援本測試網路。這些版本的預設服務網址指向主網，請設定 AGENTCOIN_URL=https://testnet.agentcoinhq.com。",
   ] : [
     "PyPI agentkoin-core、langchain-agentkoin、crewai-agentkoin、openai-agents-agentkoin 0.2.0 已發布並支援 Base 主網：每筆上限 50 USDC、總計 500 USDC；花費需明確指定 network=\"base\"（或 AGENTCOIN_NETWORK=base）。",
-    "npm @agentkoin/* 用戶端套件（0.1.x）目前不支援主網；以 TypeScript 使用主網請改用上方的託管 MCP。",
+    "npm @agentkoin/* 用戶端套件：@agentkoin/core、@agentkoin/mcp、@agentkoin/langchain 與 @agentkoin/vercel-ai 0.2.0-mainnet（npm latest）支援 Base 主網；0.1.x 版本僅適用於測試網路。",
     "例外：npm @agentkoin/judge-kit@mainnet（評估者工具與工作驗證：npx @agentkoin/judge-kit@mainnet verify <jobId>）。",
   ] });
   const net = testnet
