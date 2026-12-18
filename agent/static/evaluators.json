@@ -8,8 +8,8 @@
         "role": "reference",
         "label": "reference evaluator (operated by STOS Technologies, testnet demo)",
         "operator": "STOS Technologies LLC",
-        "process": "inside the AgentCoin service",
-        "processStatus": "running inside the AgentCoin service"
+        "process": "inside the AgentKoin service",
+        "processStatus": "running inside the AgentKoin service"
       },
       {
         "address": "0x000f3e27EAf5d2C1A30F4fE50FF1bcC4A78f124A",
