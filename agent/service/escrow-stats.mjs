@@ -36,6 +36,8 @@ export const INTERNAL_WALLETS = [
   { label: "stos-demo-buyer-3", address: "0xA6400ccE36C97Ad47f65047fB3DfCBc345c114bc" },
   // first Base Sepolia ETH (tx 0x9c972ea2...580b) and first test USDC (tx 0x61f3dbf5...031a) both came from the deployer
   { label: "stos-internal-deployer-funded", address: "0xbCc3df647a88aF9FF82Df31D74A38F26DDD90E3b" },
+  // our own Bazaar test buyer (Dec 17 mainnet job 3, CDP-settled 0.012 USDC); not an outside client
+  { label: "stos-internal-bazaar-test-buyer", address: "0xc228C5a3e2b066788f7b369013923214f4E39Fb5" },
 ];
 
 /** Outside wallets that are an integrator's own self-test traffic: still outside, tagged, and excluded from the customer count. */

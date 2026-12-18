@@ -11,9 +11,9 @@ import { risksHtml } from "../service/landing.mjs";
 const fees = { protocolFeeBps: 0, evaluatorFeeBps: 0, exchangeFee: { recipient: "0x00000000000000000000000000000000000000f1", minUsdc: "0.05", firstJobFree: true, byMode: { escrow: { bps: 60 }, direct: { bps: 80 } } } };
 const pkg = (o) => factsLines(o).find((l) => l.startsWith("- Packages:"));
 
-test("AD-052: mainnet Packages line: PyPI 0.2.0 on Base mainnet with caps and opt-in; npm test network only; judge-kit@mainnet", () => {
+test("AD-052: mainnet Packages line: PyPI 0.2.0 on Base mainnet with caps and opt-in; npm 0.2.0-mainnet clients on Base mainnet; judge-kit@mainnet", () => {
   const l = pkg({ testnet: false, base: "https://agentcoinhq.com", fees, judgeKitRef: "@agentkoin/judge-kit@mainnet" });
-  for (const s of ["agentkoin-core", "langchain-agentkoin", "crewai-agentkoin", "openai-agents-agentkoin", "0.2.0", "Base mainnet", "50 USDC per job", "500 USDC total", 'network="base"', "AGENTCOIN_NETWORK=base", "npm @agentkoin/*", "test network only", "@agentkoin/judge-kit@mainnet"]) assert.ok(l.includes(s), s);
+  for (const s of ["agentkoin-core", "langchain-agentkoin", "crewai-agentkoin", "openai-agents-agentkoin", "0.2.0", "Base mainnet", "50 USDC per job", "500 USDC total", 'network="base"', "AGENTCOIN_NETWORK=base", "npm @agentkoin/*", "0.2.0-mainnet (npm latest) support Base mainnet", "@agentkoin/judge-kit@mainnet"]) assert.ok(l.includes(s), s);
   assert.doesNotMatch(l, /testnet|sepolia|84532|test usdc|\bAgentCoin\b|not yet published|escrow fee/i);
   assert.ok(l.includes(PYPI_LINE));
 });
