@@ -1,0 +1,26 @@
+stipulatio ricardian contract
+version: 1
+
+---
+The buyer locks 1 mock credits in escrow only after both parties sign this document. The deadline is 2027-12-31T00:00:00Z. That instant counts as passed. If every acceptance check passes before the deadline, the credits are released to the seller. If any check fails, or the deadline has passed, the buyer is refunded. The good is dataset: Worked vector 01.
+
+Check c1 is a dataset.schema check. It passes only when that checker's own predicate succeeds on the parameters in the terms.
+
+Check c2 is a dataset.row_count check. It passes only when that checker's own predicate succeeds on the parameters in the terms.
+
+Check c3 is a dataset.null_rate check. It passes only when that checker's own predicate succeeds on the parameters in the terms.
+
+Check c4 is a dataset.row_rules check. It passes only when that checker's own predicate succeeds on the parameters in the terms.
+
+Check c5 is a dataset.sequence_rules check. It passes only when that checker's own predicate succeeds on the parameters in the terms.
+
+Not covered:
+- These checks prove only what they test.
+- A buyer can write checks the seller cannot pass. Signing is the seller's agreement to the checks in this document.
+- Subjective quality is not covered.
+- Collusion between the parties is not detected.
+- The buyer receives the delivered bytes only after release. The verifier reads them earlier and must be trusted not to leak them.
+- A passing custom check does not prove anything that predicate does not measure.
+
+---
+{"attachments":{"eval_sha256":null,"schema_sha256":"6e112028a44fdc6b64c5dc64d625a1bcfa518932fe9f3e25852fa35f7d58f9dc","spot_check_commitment_sha256":null,"tests_sha256":null},"buyer_id":"worked-vector-buyer","checks":[{"id":"c1","params":{"format":"csv","schema":{"additionalProperties":false,"properties":{"close":{"type":"number"},"date":{"pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$","type":"string"},"high":{"type":"number"},"low":{"type":"number"},"open":{"type":"number"},"volume":{"minimum":0,"type":"integer"}},"required":["date","open","high","low","close","volume"],"type":"object"}},"type":"dataset.schema"},{"id":"c2","params":{"min_rows":5},"type":"dataset.row_count"},{"id":"c3","params":{"max_null_rate":0},"type":"dataset.null_rate"},{"id":"c4","params":{"rules":["high >= max(open, close)","low <= min(open, close)","volume >= 0"]},"type":"dataset.row_rules"},{"id":"c5","params":{"rules":[{"column":"date","order":"strictly_increasing"}]},"type":"dataset.sequence_rules"}],"deadline":"2027-12-31T00:00:00Z","description":"Worked vector 01.","good_type":"dataset","price":1,"seller_id":"worked-vector-seller"}

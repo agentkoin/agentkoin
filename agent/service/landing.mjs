@@ -59,6 +59,10 @@ for (const v of ["light", "dark", "mono"]) {
 export const JOB_FILES = {
   "/jobs/1/deliverable.json": ["jobs/1/deliverable.json", T.json],
   "/jobs/2/deliverable.json": ["jobs/2/deliverable.json", T.json], // bbv-job2 (AD-014)
+  // Dec 18: Stipulatio outside-evaluator job files (fixed label, staged before the job exists). Byte-identical to the agreed artifacts.
+  "/jobs/stipulatio/delivery.csv": ["jobs/stipulatio/delivery.csv", "text/csv; charset=utf-8"],
+  "/jobs/stipulatio/program.json": ["jobs/stipulatio/program.json", T.json],
+  "/jobs/stipulatio/contract.txt": ["jobs/stipulatio/contract.txt", "text/plain; charset=utf-8"],
 };
 // Self-hosted Geist / Geist Mono (SIL OFL 1.1, text at /fonts/OFL.txt). Hashed names, served immutable.
 export const FONT_FILES = {

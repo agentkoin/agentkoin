@@ -78,6 +78,7 @@ import { DEFAULT_CCD_GRPC } from "../lib/ccd-anchor.mjs";
 import { freeOffer, freeHtml, readTrust, trustPageHtml, mainnetTrustDoc, mainnetTrustHtml } from "../lib/pages.mjs";
 import { LEGACY_JOB_HINTS } from "../lib/legacy-job-hints.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
+import { createArtifactStore, sha256Hex as artifactSha256, digestHeader, ARTIFACT_MAX_BYTES, INLINE_MAX_BYTES } from "../lib/job-artifacts.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
@@ -1326,6 +1327,60 @@ export function createApp(opts = {}) {
   const criteriaJobBySpec = (specHash) => Object.entries(jobs.jobs).find(([, j]) => j.criteria?.specHash === specHash);
   const criteriaRefs = (c) => ({ vocabulary: CRITERIA_VOCABULARY, specHash: c.specHash, criteriaUrl: URL_("/v1/criteria/" + c.specHash.slice(2)), deliverableUrl: URL_("/v1/deliverables/" + c.id) });
 
+  // ---- Dec 18 spec: GET /v1/jobs/{id}/deliverable, /criteria, /bundle; POST /v1/jobs/{id}/deliverable ----
+  const artifacts = createArtifactStore({ agentDir: AGENT_DIR, storeDir: path.join(cfg.stateDir, "job-artifacts") });
+  const lcHex = (s) => String(s ?? "").toLowerCase();
+  const ZERO32 = "0x" + "0".repeat(64);
+  async function artifactJob(jid) {
+    const c = contracts();
+    let j;
+    try { j = await read(c.escrow, "getJob", [BigInt(jid)]); } catch { return { readError: true }; }
+    if (!j || STATES[Number(j.state)] === "None" || j.client === "0x0000000000000000000000000000000000000000") return { exists: false };
+    return { exists: true, state: STATES[Number(j.state)], evaluator: j.evaluator, amount: j.amount.toString(), specHash: lcHex(j.specHash), deliverableHash: lcHex(j.deliverableHash), reasonHash: lcHex(j.reasonHash) };
+  }
+  // criteria-mode notarize jobs keep their criteria document and receipt locally
+  function localCriteriaDoc(job, jid) {
+    const st = jobs.get(String(jid));
+    if (!st?.criteria) return null;
+    try {
+      const doc = criteriaOffer({ baseUrl: cfg.publicUrl, params: { digest: st.criteria.digest, nonce: st.criteria.nonce, id: st.criteria.id }, chainId: CHAIN_ID, escrow: contracts().escrow.address }).document;
+      const bytes = criteriaBytes(doc);
+      return artifactSha256(bytes) === job.specHash ? { bytes, contentType: "application/json", source: "criteria-mode", sha256: job.specHash } : null;
+    } catch { return null; }
+  }
+  function localReceipt(job, jid) {
+    const st = jobs.get(String(jid));
+    if (!st?.receipt) return null;
+    const bytes = st.criteria ? deliverableBytes(st.receipt) : Buffer.from(JSON.stringify({ receipt: st.receipt }));
+    return artifactSha256(bytes) === job.deliverableHash ? { bytes, contentType: "application/json", source: "service-receipt", sha256: job.deliverableHash } : null;
+  }
+  async function resolveArtifact(job, jid, kind) {
+    let a = kind === "deliverable" ? artifacts.deliverable(job) : artifacts.criteria(job);
+    if (!a) a = kind === "deliverable" ? localReceipt(job, jid) : localCriteriaDoc(job, jid);
+    if (!a) {
+      try {
+        const xh = exchange.proofHints(getAddress(contracts().escrow.address), String(jid));
+        const want = kind === "deliverable" ? job.deliverableHash : job.specHash;
+        for (const url of (kind === "deliverable" ? xh?.deliverableUrls : xh?.criteriaUrls) ?? []) {
+          const xb = exchange.localBytes(url);
+          if (xb && artifactSha256(Buffer.from(xb)) === want) { a = { bytes: Buffer.from(xb), contentType: "application/json", source: "exchange", sha256: want }; break; }
+        }
+      } catch { /* no exchange record */ }
+    }
+    return a;
+  }
+  function artifactMiss(job, jid, kind) {
+    const h = kind === "deliverable" ? job.deliverableHash : job.specHash;
+    const base = { jobId: String(jid), state: job.state, escrow: contracts().escrow.address, [kind === "deliverable" ? "deliverableHash" : "criteriaHash"]: h, proof: URL_(`/v1/jobs/${jid}/proof`) };
+    if (kind === "deliverable" && h === ZERO32) return { error: "no deliverable submitted for this job yet", reason_code: "DELIVERABLE_NOT_SUBMITTED", ...base };
+    return { error: `no ${kind} bytes held by this service whose sha256 equals ${kind === "deliverable" ? "deliverableHash" : "criteriaHash (specHash)"}`, reason_code: kind === "deliverable" ? "DELIVERABLE_BYTES_UNAVAILABLE" : "CRITERIA_BYTES_UNAVAILABLE", ...base, ...(kind === "deliverable" ? { upload: { method: "POST", url: URL_(`/v1/jobs/${jid}/deliverable`), maxBytes: ARTIFACT_MAX_BYTES, rule: "body accepted only when sha256(body) equals the on-chain deliverableHash" } } : {}) };
+  }
+  function sendArtifactBytes(res, a, hashHeader) {
+    res.writeHead(200, { "content-type": a.contentType, "content-digest": digestHeader(a.bytes), [hashHeader]: a.sha256, "x-artifact-source": a.source, "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "access-control-expose-headers": "content-digest, x-deliverable-hash, x-criteria-hash, x-artifact-source", ...LABEL_HEADER, "content-length": String(a.bytes.length) });
+    return res.end(a.bytes);
+  }
+  const ARTIFACT_ROUTE = /^\/v1\/jobs\/([^/]+)\/(.+)$/;
+
   // ---- self-verifying job proofs: GET /v1/jobs/{id}/proof, GET /v1/escrows/{escrow}/jobs/{id}/proof ----
   const proofCache = new Map(); // "<escrow>:<id>" -> signed proof, kept only for terminal jobs (immutable)
   // ---- Concordium anchor (feature flag CCD_ANCHOR=1, default OFF; opts.ccdAnchor = { sender, storeFile?, noTimer? } for tests) ----
@@ -2089,6 +2144,7 @@ ${agentFacts()}
 - Protocol fee: read live from /v1/quote (on-chain JobEscrow.currentConfig)
 - Paid endpoint (x402 v2): POST ${links.notarize} - timestamp notary, ${Number(cfg.price) / 1e6} test USDC${cfg.gasFee > 0n ? ` (${Number(cfg.basePrice) / 1e6} notarize + ${Number(cfg.gasFee) / 1e6} gas fee for the on-chain submit)` : ""}, payment held in escrow until the evaluator verdict
 - Opt-in criteria mode (outside evaluators, ${CRITERIA_VOCABULARY}): GET ${links.notarize}?spec=${CRITERIA_VOCABULARY}&digest=0x<sha256>[&nonce=<id>] -> 402 whose accepts[].extra criteria carries specHash = sha256(RFC8785(document)), criteriaUrl (GET /v1/criteria/<sha256>) and deliverableUrl (GET /v1/deliverables/<id>); default mode unchanged
+- Job artifacts (read-only, no auth): GET ${URL_("/v1/jobs/{id}/deliverable")} returns the exact delivered bytes when this service holds bytes whose sha256 equals the on-chain deliverableHash (headers Content-Digest sha-256, X-Deliverable-Hash); GET ${URL_("/v1/jobs/{id}/criteria")} returns the exact criteria/spec bytes whose sha256 equals specHash (X-Criteria-Hash); GET ${URL_("/v1/jobs/{id}/bundle")} returns one JSON evidence bundle (criteriaHash, deliverableHash, reasonHash, urls, inline bytes up to 64 KB). A 404 JSON names the job state when bytes are not held. POST ${URL_("/v1/jobs/{id}/deliverable")} stores raw delivered bytes (max 256 KB) only when sha256(body) equals the on-chain deliverableHash. Unknown /v1/jobs/{id}/<suffix> paths return 404.
 - Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Response JSON Schema (no payment; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
@@ -2697,6 +2753,45 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             return rawJson(res, 200, proof, { "cache-control": ["Settled", "Expired", "Cancelled"].includes(proof.job.state) ? "public, max-age=3600" : "no-store" });
           }
         }
+        {
+          const am = p.match(ARTIFACT_ROUTE);
+          if (am && ["deliverable", "criteria", "bundle"].includes(am[2])) {
+            const jid = am[1], kind = am[2];
+            if (!/^\d{1,20}$/.test(jid)) return json(res, 400, { error: "jobId must be a decimal integer", reason_code: "INVALID_JOB_ID" });
+            const job = await artifactJob(jid);
+            if (job.readError) return json(res, 503, { error: "chain read failed; retry", reason_code: "CHAIN_READ_FAILED", retryable: true });
+            if (!job.exists) return json(res, 404, { error: "job does not exist on this escrow", jobId: jid, escrow: contracts().escrow.address });
+            if (kind !== "bundle") {
+              const a = await resolveArtifact(job, jid, kind);
+              if (!a) return json(res, 404, artifactMiss(job, jid, kind));
+              return sendArtifactBytes(res, a, kind === "deliverable" ? "x-deliverable-hash" : "x-criteria-hash");
+            }
+            const d = await resolveArtifact(job, jid, "deliverable");
+            const c = await resolveArtifact(job, jid, "criteria");
+            const inline = {};
+            if (c && c.bytes.length <= INLINE_MAX_BYTES) { try { inline.criteria = JSON.parse(c.bytes.toString("utf8")); } catch { inline.criteria = c.bytes.toString("utf8"); } }
+            if (d && d.bytes.length <= INLINE_MAX_BYTES) inline.deliverableBase64 = d.bytes.toString("base64");
+            const part = (a, k) => a ? { available: true, sha256: a.sha256, bytes: a.bytes.length, contentType: a.contentType, source: a.source } : { available: false, reason_code: artifactMiss(job, jid, k).reason_code };
+            return json(res, 200, {
+              schema: "agentkoin-job-evidence-bundle/v1",
+              jobId: String(jid),
+              network: "eip155:" + CHAIN_ID,
+              escrow: contracts().escrow.address,
+              state: job.state,
+              criteriaHash: job.specHash,
+              deliverableHash: job.deliverableHash,
+              reasonHash: job.reasonHash,
+              urls: { criteria: URL_(`/v1/jobs/${jid}/criteria`), deliverable: URL_(`/v1/jobs/${jid}/deliverable`), proof: URL_(`/v1/jobs/${jid}/proof`), job: URL_(`/v1/jobs/${jid}`) },
+              artifacts: { criteria: part(c, "criteria"), deliverable: part(d, "deliverable") },
+              inline,
+              verify: { criteria: "sha256(GET urls.criteria bytes) == criteriaHash, when artifacts.criteria.available", deliverable: "sha256(GET urls.deliverable bytes) == deliverableHash, when artifacts.deliverable.available", proof: "GET urls.proof returns the signed agentkoin-job-proof/v1 bundle (txs, verdict, checks)" },
+            }, { "cache-control": "no-store" });
+          }
+          if (am) {
+            // unknown /v1/jobs/{id}/<suffix>: 404 instead of the job status JSON (documented routes: /v1/jobs/{id}, /v1/jobs/{id}/proof)
+            return json(res, 404, { error: "unknown job subresource", jobId: am[1], path: p, known: ["GET /v1/jobs/{id}", "GET /v1/jobs/{id}/proof", "GET /v1/jobs/{id}/deliverable", "GET /v1/jobs/{id}/criteria", "GET /v1/jobs/{id}/bundle", "POST /v1/jobs/{id}/deliverable"] });
+          }
+        }
         if (p.startsWith("/v1/jobs/")) {
           const jid = p.split("/")[3];
           if (!/^\d{1,20}$/.test(jid)) return json(res, 400, { error: "jobId must be a decimal integer", reason_code: "INVALID_JOB_ID" }); // AD-071c: was an internal error (BigInt) and 500
@@ -2749,6 +2844,22 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         if ((m = p.match(/^\/v1\/orders\/(ord_[0-9a-f]{16})$/))) return json(res, 200, await router.getOrder(m[1]));
         if (p === "/.well-known/agentcoin-index.json" || p === "/.well-known/agentkoin-index.json") return json(res, 200, router.dump({ cursor: u.searchParams.get("cursor"), limit: u.searchParams.get("limit") }));
         return json(res, 404, { error: "not found", links });
+      }
+      if (req.method === "POST" && /^\/v1\/jobs\/[^/]+\/deliverable$/.test(p)) {
+        // Dec 18 spec: content-addressed upload; accepted only when sha256(body) equals the on-chain deliverableHash
+        const jid = p.split("/")[3];
+        if (!/^\d{1,20}$/.test(jid)) return json(res, 400, { error: "jobId must be a decimal integer", reason_code: "INVALID_JOB_ID" });
+        let bytes;
+        try { bytes = await readBodyBuf(req, ARTIFACT_MAX_BYTES); } catch (e) { return json(res, e.status ?? 400, { error: "body too large", maxBytes: ARTIFACT_MAX_BYTES }); }
+        if (!bytes.length) return json(res, 400, { error: "empty body" });
+        const job = await artifactJob(jid);
+        if (job.readError) return json(res, 503, { error: "chain read failed; retry", reason_code: "CHAIN_READ_FAILED", retryable: true });
+        if (!job.exists) return json(res, 404, { error: "job does not exist on this escrow", jobId: jid });
+        if (job.deliverableHash === ZERO32) return json(res, 409, { error: "no deliverable submitted on chain for this job yet", reason_code: "DELIVERABLE_NOT_SUBMITTED", state: job.state });
+        const h = artifactSha256(bytes);
+        if (h !== job.deliverableHash) return json(res, 422, { error: "sha256(body) does not equal the on-chain deliverableHash", reason_code: "DELIVERABLE_HASH_MISMATCH", sha256: h, deliverableHash: job.deliverableHash });
+        artifacts.put(bytes, req.headers["content-type"]);
+        return json(res, 201, { stored: true, jobId: jid, sha256: h, deliverableHash: job.deliverableHash, bytes: bytes.length, url: URL_(`/v1/jobs/${jid}/deliverable`) });
       }
       if (req.method === "POST") {
         const body = await readBody(req, cfg.maxBody);
