@@ -17,7 +17,7 @@
         "label": "test evaluator A (operated by STOS Technologies, testnet demo)",
         "operator": "STOS Technologies LLC",
         "process": "separate process and key (agent/evaluator/run.mjs) in container agentcoin-evaluator-a",
-        "processStatus": "running in container agentcoin-evaluator-a on the AgentCoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
+        "processStatus": "running in container agentcoin-evaluator-a on the AgentKoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
       },
       {
         "address": "0x1164586D557a45e5234ed882506E205b2C00C298",
@@ -25,7 +25,7 @@
         "label": "test evaluator B (operated by STOS Technologies, testnet demo)",
         "operator": "STOS Technologies LLC",
         "process": "separate process and key (agent/evaluator/run.mjs) in container agentcoin-evaluator-b",
-        "processStatus": "running in container agentcoin-evaluator-b on the AgentCoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
+        "processStatus": "running in container agentcoin-evaluator-b on the AgentKoin testnet host (separate key, no service keys); verdict Complete if the notary receipt hash matches the job's deliverableHash, else Reject"
       },
       {
         "address": "0xB87b0d6AD3B17A8a1795d6640317c7997140d140",

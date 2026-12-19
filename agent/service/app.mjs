@@ -79,6 +79,7 @@ import { freeOffer, freeHtml, readTrust, trustPageHtml, mainnetTrustDoc, mainnet
 import { LEGACY_JOB_HINTS } from "../lib/legacy-job-hints.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 import { createArtifactStore, sha256Hex as artifactSha256, digestHeader, ARTIFACT_MAX_BYTES, INLINE_MAX_BYTES } from "../lib/job-artifacts.mjs";
+import { dryRunBundle, DryRunInputError, DRY_RUN_MAX_BYTES } from "../lib/verify-bundle-dry-run.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
@@ -1375,9 +1376,9 @@ export function createApp(opts = {}) {
     if (kind === "deliverable" && h === ZERO32) return { error: "no deliverable submitted for this job yet", reason_code: "DELIVERABLE_NOT_SUBMITTED", ...base };
     return { error: `no ${kind} bytes held by this service whose sha256 equals ${kind === "deliverable" ? "deliverableHash" : "criteriaHash (specHash)"}`, reason_code: kind === "deliverable" ? "DELIVERABLE_BYTES_UNAVAILABLE" : "CRITERIA_BYTES_UNAVAILABLE", ...base, ...(kind === "deliverable" ? { upload: { method: "POST", url: URL_(`/v1/jobs/${jid}/deliverable`), maxBytes: ARTIFACT_MAX_BYTES, rule: "body accepted only when sha256(body) equals the on-chain deliverableHash" } } : {}) };
   }
-  function sendArtifactBytes(res, a, hashHeader) {
-    res.writeHead(200, { "content-type": a.contentType, "content-digest": digestHeader(a.bytes), [hashHeader]: a.sha256, "x-artifact-source": a.source, "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "access-control-expose-headers": "content-digest, x-deliverable-hash, x-criteria-hash, x-artifact-source", ...LABEL_HEADER, "content-length": String(a.bytes.length) });
-    return res.end(a.bytes);
+  function sendArtifactBytes(res, a, hashHeader, head = false) {
+    res.writeHead(200, { "content-type": a.contentType, "content-digest": digestHeader(a.bytes), [hashHeader]: a.sha256, "x-artifact-source": a.source, "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "x-agentkoin-sha256": a.sha256, "access-control-expose-headers": "content-digest, x-agentkoin-sha256, x-deliverable-hash, x-criteria-hash, x-artifact-source", ...LABEL_HEADER, "content-length": String(a.bytes.length) });
+    return res.end(head ? undefined : a.bytes);
   }
   const ARTIFACT_ROUTE = /^\/v1\/jobs\/([^/]+)\/(.+)$/;
 
@@ -2668,7 +2669,17 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
         return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), pricing: priceLines(cfg.basePrice, cfg.gasFee), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], token: "none", payments: "USDC", noToken: NO_TOKEN_SHORT }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
       }
-      if (req.method === "GET") {
+      if (p === "/v1/verify-bundle/dry-run") {
+        // Dec 19 spec: zero-auth dry run; hashes only, no payment, no chain reads, nothing persisted
+        if (req.method !== "POST") return json(res, 405, { error: "use POST", allow: "POST" }, { allow: "POST" });
+        let raw;
+        try { raw = await readBodyBuf(req, DRY_RUN_MAX_BYTES); } catch (e) { return json(res, e.status ?? 400, { error: `request body exceeds the limit of ${DRY_RUN_MAX_BYTES} bytes (64 KB)`, reason_code: "BODY_TOO_LARGE", maxBytes: DRY_RUN_MAX_BYTES }); }
+        let body;
+        try { body = JSON.parse(raw.toString("utf8")); } catch { return json(res, 400, { error: "body must be JSON", reason_code: "INVALID_JSON" }); }
+        try { return json(res, 200, dryRunBundle(body, { base: URL_(""), testnet: TESTNET }), { "cache-control": "no-store" }); }
+        catch (e) { if (e instanceof DryRunInputError) return json(res, e.status, { error: e.message, reason_code: e.code }); throw e; }
+      }
+      if (req.method === "GET" || (req.method === "HEAD" && /^\/v1\/jobs\/[^/]+\/(deliverable|criteria|bundle)$/.test(p))) {
         if (p === "/healthz") return json(res, 200, { ok: true });
         if (p === "/v1/escrow/status") return await escrowPausedAsync(), json(res, 200, { ...escrowPauseStatus(), refusals: escrowPausedRefusals() }, { "cache-control": "no-store" }); // AD-080
         if (p === "/v1/notarize") {
@@ -2755,7 +2766,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         }
         {
           const am = p.match(ARTIFACT_ROUTE);
-          if (am && ["deliverable", "criteria", "bundle"].includes(am[2])) {
+          if (am && ["deliverable", "criteria", "bundle"].includes(am[2]) && (req.method === "GET" || req.method === "HEAD")) {
             const jid = am[1], kind = am[2];
             if (!/^\d{1,20}$/.test(jid)) return json(res, 400, { error: "jobId must be a decimal integer", reason_code: "INVALID_JOB_ID" });
             const job = await artifactJob(jid);
@@ -2764,13 +2775,14 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
             if (kind !== "bundle") {
               const a = await resolveArtifact(job, jid, kind);
               if (!a) return json(res, 404, artifactMiss(job, jid, kind));
-              return sendArtifactBytes(res, a, kind === "deliverable" ? "x-deliverable-hash" : "x-criteria-hash");
+              return sendArtifactBytes(res, a, kind === "deliverable" ? "x-deliverable-hash" : "x-criteria-hash", req.method === "HEAD");
             }
             const d = await resolveArtifact(job, jid, "deliverable");
             const c = await resolveArtifact(job, jid, "criteria");
             const inline = {};
             if (c && c.bytes.length <= INLINE_MAX_BYTES) { try { inline.criteria = JSON.parse(c.bytes.toString("utf8")); } catch { inline.criteria = c.bytes.toString("utf8"); } }
             if (d && d.bytes.length <= INLINE_MAX_BYTES) inline.deliverableBase64 = d.bytes.toString("base64");
+            const contentDigest = { ...(c ? { criteria: digestHeader(c.bytes) } : {}), ...(d ? { deliverable: digestHeader(d.bytes) } : {}) };
             const part = (a, k) => a ? { available: true, sha256: a.sha256, bytes: a.bytes.length, contentType: a.contentType, source: a.source } : { available: false, reason_code: artifactMiss(job, jid, k).reason_code };
             return json(res, 200, {
               schema: "agentkoin-job-evidence-bundle/v1",
@@ -2780,6 +2792,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
               state: job.state,
               criteriaHash: job.specHash,
               deliverableHash: job.deliverableHash,
+              ...(Object.keys(contentDigest).length ? { contentDigest } : {}),
               reasonHash: job.reasonHash,
               urls: { criteria: URL_(`/v1/jobs/${jid}/criteria`), deliverable: URL_(`/v1/jobs/${jid}/deliverable`), proof: URL_(`/v1/jobs/${jid}/proof`), job: URL_(`/v1/jobs/${jid}`) },
               artifacts: { criteria: part(c, "criteria"), deliverable: part(d, "deliverable") },
@@ -2787,7 +2800,7 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
               verify: { criteria: "sha256(GET urls.criteria bytes) == criteriaHash, when artifacts.criteria.available", deliverable: "sha256(GET urls.deliverable bytes) == deliverableHash, when artifacts.deliverable.available", proof: "GET urls.proof returns the signed agentkoin-job-proof/v1 bundle (txs, verdict, checks)" },
             }, { "cache-control": "no-store" });
           }
-          if (am) {
+          if (am && req.method === "GET") {
             // unknown /v1/jobs/{id}/<suffix>: 404 instead of the job status JSON (documented routes: /v1/jobs/{id}, /v1/jobs/{id}/proof)
             return json(res, 404, { error: "unknown job subresource", jobId: am[1], path: p, known: ["GET /v1/jobs/{id}", "GET /v1/jobs/{id}/proof", "GET /v1/jobs/{id}/deliverable", "GET /v1/jobs/{id}/criteria", "GET /v1/jobs/{id}/bundle", "POST /v1/jobs/{id}/deliverable"] });
           }
