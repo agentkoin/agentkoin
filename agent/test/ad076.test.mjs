@@ -328,11 +328,11 @@ test("AD-076c watcher (log-free): jobCount + getJob + evaluatorInfo only; backfi
   assert.equal((await w.tick()).lastJobId, "27");
   // restart from the state file: counters, last job id, watched evaluators and the over-50% flag survive (no re-alert)
   const again = new ExposureAlert({ file: alert.file, stateFile: path.join(d, "exposure-watch.json"), isKnown: () => false });
-  assert.equal(again.snapshot().alerts, 3);
+  assert.equal(again.snapshot().alerts, 4); // AD-118: +1 evaluator_job_burst (jobs 25, 26, 27 name the same active evaluator)
   assert.equal(again.snapshot().lastJobId, "27");
   const w2 = makeExposureWatcher({ alert: again, ...c.reads, evaluators: () => [ref] });
   assert.equal((await w2.tick()).newJobs, 0);
-  assert.equal(again.snapshot().alerts, 3);
+  assert.equal(again.snapshot().alerts, 4); // AD-118: +1 evaluator_job_burst (jobs 25, 26, 27 name the same active evaluator)
   assert.ok(existsSync(alert.file));
   assert.doesNotMatch(JSON.stringify(again.snapshot()), /0x[0-9a-fA-F]{40}/);
 });

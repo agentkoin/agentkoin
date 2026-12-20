@@ -50,7 +50,7 @@ import { Stats, parseRef, classifyPayers, parseDemoBuyers } from "./stats.mjs";
 import { loadTestKeyDigest, isTestRequest, runAsTest } from "../lib/test-traffic.mjs";
 import { RETENTION, runRetention, pruneHitMap, logRun } from "../lib/retention.mjs";
 import { EscrowJobIndex, DEFAULT_ESCROWS, knownInternalAddresses } from "./escrow-stats.mjs";
-import { ExposureAlert, makeExposureWatcher } from "./exposure-alert.mjs";
+import { ExposureAlert, makeExposureWatcher, sybilConfigFromEnv } from "./exposure-alert.mjs";
 import { Router, RouterError, makeFetchDoc } from "../router/router.mjs";
 import { routerTools } from "../router/tools.mjs";
 import { Exchange, ExchangeError, assertExchangeEscrowOpen, exchangeFee, usdc as usdcStr } from "../exchange/exchange.mjs";
@@ -567,7 +567,8 @@ export function createApp(opts = {}) {
   };
   // AD-076 (part 3): internal exposure alert (sweep H2). Read-only RPC; output = counts in /v1/stats + JSONL in the state dir.
   // On by default on Base mainnet only; AGENTCOIN_EXPOSURE_WATCH=0 turns it off, =1 turns it on elsewhere.
-  const exposureWatchOn = opts.exposureWatch ?? (env.AGENTCOIN_EXPOSURE_WATCH === "1" || (NETWORK === "base" && env.AGENTCOIN_EXPOSURE_WATCH !== "0"));
+  // AD-118: the interim sybil/verdict-window watcher also runs on the testnet service (Base Sepolia) so it can be verified there.
+  const exposureWatchOn = opts.exposureWatch ?? (env.AGENTCOIN_EXPOSURE_WATCH === "1" || ((NETWORK === "base" || NETWORK === "base-sepolia") && env.AGENTCOIN_EXPOSURE_WATCH !== "0"));
   let knownClients = { at: 0, set: new Set() };
   const isKnownClient = (a) => {
     if (Date.now() - knownClients.at > 600_000) {
@@ -582,7 +583,8 @@ export function createApp(opts = {}) {
     file: path.join(cfg.stateDir, "exposure-alerts.jsonl"),
     stateFile: path.join(cfg.stateDir, "exposure-watch.json"),
     isKnown: isKnownClient,
-    log: (x) => console.log(JSON.stringify({ t: x.t, evt: x.evt, rule: x.rule, jobId: x.jobId })), // addresses stay in the JSONL file
+    sybil: sybilConfigFromEnv(env),
+    log: (x) => console.log(JSON.stringify({ t: x.t, evt: x.evt, rule: x.rule, jobId: x.jobId ?? null, ...(x.level ? { level: x.level } : {}) })), // addresses stay in the JSONL file
   });
   let exposureTimers = [];
   // AD-077: job status from getJob + the tx hashes we hold (receipts), logs only where the RPC allows them (LOG_READS)
@@ -3326,7 +3328,9 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
           alert: exposureAlert,
           getHead: async () => { const b = await publicClient.getBlock({ blockTag: "latest" }); return { number: b.number, timestamp: b.timestamp }; },
           getJobCount: () => read(c.escrow, "jobCount", []),
-          getJob: async (id) => { const j = await read(c.escrow, "getJob", [id]); return { client: j.client, evaluator: j.evaluator, state: Number(j.state), deadline: j.deadline, amount: j.amount }; },
+          getJob: async (id) => { const j = await read(c.escrow, "getJob", [id]); return { client: j.client, evaluator: j.evaluator, state: Number(j.state), deadline: j.deadline, amount: j.amount, submittedAt: j.submittedAt, providerBond: j.providerBond, configVersion: j.configVersion }; },
+          getMinStake: () => read(c.registry, "minStake", []),
+          getEvalWindow: async (v) => (await read(c.escrow, "config", [v])).evalWindow,
           getEvaluatorInfo: (ev) => read(c.registry, "evaluatorInfo", [ev]),
           getExposureMultiplier: async () => (await read(c.registry, "config", [])).exposureMultiplier,
           evaluators: watchEvaluators,
