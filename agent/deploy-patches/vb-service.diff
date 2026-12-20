@@ -1,0 +1,21 @@
+--- /workspace/ops/agentcoin-developer/spec-dec19-tn/live-ctx/agent/lib/verify-bundle-service.mjs	2026-12-15 10:22:19.000000000 -0500
++++ local-ctx/agent/lib/verify-bundle-service.mjs	2026-12-20 09:17:50.303245438 -0500
+@@ -75,6 +75,9 @@
+   });
+ 
+   const paymentRequired = (error) => ({ x402Version: 2, error, resource: resource(), accepts: [requirements()], dryRun: { method: "POST", url: deps.links.dryRun, payment: "none", signedReceipt: false } });
++  // Dec 20 spec: informational pointer to the zero-auth POST /v1/verify-bundle/dry-run, added to the HTTP 402 JSON body only.
++  // Base URL derived from the configured public origin (links.self). Existing body fields and the PAYMENT-REQUIRED header are unchanged.
++  const dryRunEndpoint = () => ({ method: "POST", url: String(deps.links.self).replace(/\/v1\/verify-bundle$/, "") + "/v1/verify-bundle/dry-run", auth: "none", note: "Validate bundle schema and preview canonical criteriaHash/deliverableHash before paying." });
+ 
+   async function escrowNext(b) {
+     const id = deps.cfg.escrowListingId;
+@@ -155,7 +158,7 @@
+     if (!paymentSignature) {
+       deps.stats.inc("paymentRequired402");
+       const pr = paymentRequired("PAYMENT-SIGNATURE header is required");
+-      return { status: 402, body: pr, headers: { "PAYMENT-REQUIRED": b64(pr) } };
++      return { status: 402, body: { ...pr, dryRunEndpoint: dryRunEndpoint() }, headers: { "PAYMENT-REQUIRED": b64(pr) } };
+     }
+     let pp;
+     try { pp = JSON.parse(Buffer.from(String(paymentSignature), "base64").toString("utf8")); } catch { return { status: 400, body: { error: "PAYMENT-SIGNATURE is not base64 JSON", field: "PAYMENT-SIGNATURE" } }; }
