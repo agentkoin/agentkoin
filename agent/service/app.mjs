@@ -80,6 +80,7 @@ import { LEGACY_JOB_HINTS } from "../lib/legacy-job-hints.mjs";
 import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault, ESCROWS as PROOF_ESCROWS } from "../lib/job-proof.mjs";
 import { createArtifactStore, sha256Hex as artifactSha256, digestHeader, ARTIFACT_MAX_BYTES, INLINE_MAX_BYTES } from "../lib/job-artifacts.mjs";
 import { dryRunBundle, DryRunInputError, DRY_RUN_MAX_BYTES } from "../lib/verify-bundle-dry-run.mjs";
+import { verifyBundleExample } from "../lib/verify-bundle-example.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
@@ -2150,6 +2151,7 @@ ${agentFacts()}
 - Job artifacts (read-only, no auth): GET ${URL_("/v1/jobs/{id}/deliverable")} returns the exact delivered bytes when this service holds bytes whose sha256 equals the on-chain deliverableHash (headers Content-Digest sha-256, X-Deliverable-Hash); GET ${URL_("/v1/jobs/{id}/criteria")} returns the exact criteria/spec bytes whose sha256 equals specHash (X-Criteria-Hash); GET ${URL_("/v1/jobs/{id}/bundle")} returns one JSON evidence bundle (criteriaHash, deliverableHash, reasonHash, urls, inline bytes up to 64 KB). A 404 JSON names the job state when bytes are not held. POST ${URL_("/v1/jobs/{id}/deliverable")} stores raw delivered bytes (max 256 KB) only when sha256(body) equals the on-chain deliverableHash. Unknown /v1/jobs/{id}/<suffix> paths return 404.
 - Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
+- Example verify-bundle payload (no payment): GET ${URL_("/v1/verify-bundle/example")} (samplePayload uses criteria.schema "verify-bundle-criteria/v1" and previews as PASS on POST ${URL_("/v1/verify-bundle/dry-run")}; includes a curl one-liner)
 - Response JSON Schema (no payment; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (no payment): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
@@ -2670,6 +2672,11 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         if (negotiate(req.headers.accept, u.searchParams.get("format")) === "md" && !u.searchParams.get("format")?.includes("json")) { const m = sitePageMachine("/agents", { base: URL_("").replace(/\/$/, ""), fees: exchange.fees(), links, version: VERSION, alt: BRAND_ALT }, "md"); return send_(res, 200, m.body, m.type, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) }); }
         if (wantsHtml(req.headers.accept, u.searchParams.get("format"))) return send_(res, 200, landingHtml({ links, version: VERSION, alt: BRAND_ALT, ...landingLive() }), "text/html; charset=utf-8", { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
         return json(res, 200, { service: TESTNET ? "AgentKoin testnet service" : "AgentKoin service", version: VERSION, network: NETWORK, chainId: CHAIN_ID, links, index: router.stats(), paidEndpoints: [{ url: links.notarize, method: "POST", price: cfg.price.toString(), pricing: priceLines(cfg.basePrice, cfg.gasFee), asset: TESTNET ? "test USDC (6 decimals)" : "USDC (6 decimals)" }], token: "none", payments: "USDC", noToken: NO_TOKEN_SHORT }, { vary: "Accept", link: linkHeader(URL_("").replace(/\/$/, "")) });
+      }
+      if (p === "/v1/verify-bundle/example") {
+        // Dec 21 spec: zero-auth example; static PASS verify-bundle-criteria/v1 sample + curl one-liner; nothing persisted
+        if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "use GET", allow: "GET, HEAD" }, { allow: "GET, HEAD" });
+        return json(res, 200, verifyBundleExample(URL_("")), { "cache-control": "public, max-age=300" });
       }
       if (p === "/v1/verify-bundle/dry-run") {
         // Dec 19 spec: zero-auth dry run; hashes only, no payment, no chain reads, nothing persisted

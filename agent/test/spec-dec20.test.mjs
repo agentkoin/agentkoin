@@ -39,7 +39,8 @@ test("HTTP 402 on unpaid POST /v1/verify-bundle: existing x402 body, accepts[] a
   assert.equal(pr.accepts[0].scheme, "exact");
   assert.deepEqual(pr.dryRun, { method: "POST", url: ORIGIN + "/v1/verify-bundle?dryRun=1", payment: "none", signedReceipt: false });
   // body = header object + the new field only (plus network labels the service adds to JSON bodies)
-  const { testnet, realValue, localDevnet, dryRunEndpoint, ...rest } = body;
+  // Dec 21 spec adds body-only exampleEndpoint next to dryRunEndpoint; excluded here and checked in spec-dec21.test.mjs
+  const { testnet, realValue, localDevnet, dryRunEndpoint, exampleEndpoint, ...rest } = body;
   assert.deepEqual(rest, pr);
   assert.deepEqual(dryRunEndpoint, { method: "POST", url: ORIGIN + "/v1/verify-bundle/dry-run", auth: "none", note: NOTE });
   assert.equal(body.dryRun.url, ORIGIN + "/v1/verify-bundle?dryRun=1", "existing dryRun field untouched");
