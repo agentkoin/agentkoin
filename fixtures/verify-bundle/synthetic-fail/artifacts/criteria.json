@@ -1,0 +1,11 @@
+{
+  "schema": "agentkoin-synthetic-criteria/v1",
+  "synthetic": true,
+  "label": "SYNTHETIC FIXTURE - made-up data on a local anvil chain (chainId 31337); not a real job",
+  "task": "Return a JSON object listing the first 5 prime numbers in ascending order under the key \"primes\".",
+  "required": [
+    { "id": "c1", "rule": "deliverable parses as JSON and has an array field \"primes\"" },
+    { "id": "c2", "rule": "\"primes\" equals [2, 3, 5, 7, 11]" }
+  ],
+  "outcome": "Complete when every required criterion passes; Reject (FAIL) when any required criterion fails"
+}

@@ -1,0 +1,8 @@
+{
+  "schema": "agentkoin-synthetic-verdict-reason/v1",
+  "synthetic": true,
+  "verdict": "FAIL",
+  "outcome": "Reject",
+  "failedCriteria": ["c2"],
+  "reason": "criterion c2 failed: \"primes\" is [2, 3, 5, 7, 13]; 13 is not prime-position 5 of the required [2, 3, 5, 7, 11]"
+}

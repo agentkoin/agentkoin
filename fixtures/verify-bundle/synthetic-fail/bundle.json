@@ -1,0 +1,432 @@
+{
+  "schema": "agentkoin-job-evidence-bundle/v1",
+  "synthetic": true,
+  "label": "SYNTHETIC FIXTURE - made-up job on a local ephemeral anvil chain (chainId 31337). Not a testnet or mainnet job; addresses are anvil default dev accounts; hashes and tx hashes exist only on that local chain.",
+  "jobId": "1",
+  "network": "eip155:31337",
+  "chainId": 31337,
+  "escrow": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+  "state": "Settled",
+  "criteriaHash": "0x0d772fc9d71d9dd5ca1891e65afa2142e15674119f225f784a7c2f63263ae884",
+  "deliverableHash": "0xe069765ec2767d7538f5b395c01302f5aec183e1d6092d97413050f5c6a50100",
+  "reasonHash": "0xb46f2a8b1af1c3b45855e20d0c39ad49f1ba65607caee2ae319d46ac10a6b37b",
+  "urls": {
+    "criteria": "artifacts/criteria.json",
+    "deliverable": "artifacts/deliverable.json",
+    "reason": "artifacts/verdict-reason.json",
+    "proof": null,
+    "job": null
+  },
+  "artifacts": {
+    "criteria": {
+      "available": true,
+      "sha256": "0x0d772fc9d71d9dd5ca1891e65afa2142e15674119f225f784a7c2f63263ae884",
+      "bytes": 575,
+      "contentType": "application/json",
+      "source": "fixture:artifacts/criteria.json"
+    },
+    "deliverable": {
+      "available": true,
+      "sha256": "0xe069765ec2767d7538f5b395c01302f5aec183e1d6092d97413050f5c6a50100",
+      "bytes": 108,
+      "contentType": "application/json",
+      "source": "fixture:artifacts/deliverable.json"
+    },
+    "reason": {
+      "available": true,
+      "sha256": "0xb46f2a8b1af1c3b45855e20d0c39ad49f1ba65607caee2ae319d46ac10a6b37b",
+      "bytes": 277,
+      "contentType": "application/json",
+      "source": "fixture:artifacts/verdict-reason.json"
+    }
+  },
+  "inline": {
+    "criteria": {
+      "schema": "agentkoin-synthetic-criteria/v1",
+      "synthetic": true,
+      "label": "SYNTHETIC FIXTURE - made-up data on a local anvil chain (chainId 31337); not a real job",
+      "task": "Return a JSON object listing the first 5 prime numbers in ascending order under the key \"primes\".",
+      "required": [
+        {
+          "id": "c1",
+          "rule": "deliverable parses as JSON and has an array field \"primes\""
+        },
+        {
+          "id": "c2",
+          "rule": "\"primes\" equals [2, 3, 5, 7, 11]"
+        }
+      ],
+      "outcome": "Complete when every required criterion passes; Reject (FAIL) when any required criterion fails"
+    },
+    "deliverableBase64": "ewogICJzeW50aGV0aWMiOiB0cnVlLAogICJsYWJlbCI6ICJTWU5USEVUSUMgRklYVFVSRSBkZWxpdmVyYWJsZSAobWFkZS11cCkiLAogICJwcmltZXMiOiBbMiwgMywgNSwgNywgMTNdCn0K"
+  },
+  "verify": {
+    "criteria": "sha256(artifacts/criteria.json bytes) == criteriaHash, when artifacts.criteria.available",
+    "deliverable": "sha256(artifacts/deliverable.json bytes) == deliverableHash, when artifacts.deliverable.available",
+    "reason": "sha256(artifacts/verdict-reason.json bytes) == reasonHash",
+    "proof": "not included: the job ran on a local chain that no longer exists; chain/ holds the receipts and block headers recorded during the run"
+  },
+  "syntheticEvidence": {
+    "source": "real JobEscrow.sol + EvaluatorRegistry.sol + MockUSDC deployed with script/DeployLocal.s.sol on an ephemeral anvil (chainId 31337)",
+    "token": {
+      "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "symbol": "mUSDC",
+      "decimals": 6,
+      "note": "MockUSDC, a local test stand-in for USDC"
+    },
+    "evaluatorRegistry": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "parties": {
+      "buyer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "provider": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+      "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906"
+    },
+    "amount": "5000000",
+    "configVersion": "1",
+    "escrowConfig": {
+      "note": "JobEscrow.config(configVersion) tuple: instantThreshold, minChallengeBond, evalWindow, challengeWindow, arbitrationTimeout, challengeBondBps, missedVerdictSlashBps, wrongVerdictSlashBps, materialDiffBps, feeBps, failedChallengeEvaluatorShareBps, instantBondCoverBps, evaluatorFeeBps",
+      "raw": "(1000000 [1e6], 1000000 [1e6], 86400 [8.64e4], 172800 [1.728e5], 2592000 [2.592e6], 500, 1000, 2500, 2000, 100, 5000, 10000 [1e4], 50)"
+    },
+    "criteriaCommitment": {
+      "method": "JobEscrow.createJob(..., specHash) in a separate, earlier transaction than JobEscrow.fund(jobId)",
+      "createJobTx": "0x32c01db61684e5b21e05520d22c6be0f880a3e62445e74fe227a6bfc1728aacb",
+      "createJobBlock": 13,
+      "createJobTimestamp": 1797634337,
+      "fundTx": "0x5025eb06ed71d568276843d1e1cdc238143bd08468f3268c19740c501c6a9849",
+      "fundBlock": 16,
+      "fundTimestamp": 1797634338
+    },
+    "payment": {
+      "confirmed": true,
+      "fundTx": "0x5025eb06ed71d568276843d1e1cdc238143bd08468f3268c19740c501c6a9849",
+      "payer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "payTo": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "amount": "5000000"
+    },
+    "verdict": {
+      "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "outcome": "Reject",
+      "label": "FAIL",
+      "payoutBps": 0,
+      "verdictTx": "0x0e5378268847dffc2013e94c5f6b7f188dd2152b7a7cab42414b08e690cad417",
+      "reasonHash": "0xb46f2a8b1af1c3b45855e20d0c39ad49f1ba65607caee2ae319d46ac10a6b37b"
+    },
+    "refund": {
+      "finalizeTx": "0x889e8ca71f2267404faa530ecdc8b85bb80cb342a18ec3ceef2844400230a62c"
+    },
+    "balances": {
+      "before": {
+        "buyer": "10000000",
+        "provider": "0",
+        "escrow": "0",
+        "evaluator": "0"
+      },
+      "afterFunding": {
+        "buyer": "5000000",
+        "escrow": "5000000"
+      },
+      "afterFinalize": {
+        "buyer": "10000000",
+        "provider": "0",
+        "escrow": "0",
+        "evaluator": "0"
+      }
+    },
+    "finalJob": {
+      "client": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "provider": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+      "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "configVersion": 1,
+      "state": "Settled",
+      "outcome": "Reject",
+      "accepted": true,
+      "instant": false,
+      "payoutBps": 0,
+      "deadline": "1798239137",
+      "submittedAt": "1797634338",
+      "verdictAt": "1797634338",
+      "disputedAt": "0",
+      "amount": "5000000",
+      "providerBond": "0",
+      "slashBase": "100000000",
+      "specHash": "0x0d772fc9d71d9dd5ca1891e65afa2142e15674119f225f784a7c2f63263ae884",
+      "deliverableHash": "0xe069765ec2767d7538f5b395c01302f5aec183e1d6092d97413050f5c6a50100",
+      "reasonHash": "0xb46f2a8b1af1c3b45855e20d0c39ad49f1ba65607caee2ae319d46ac10a6b37b"
+    },
+    "setup": {
+      "mintBuyer": {
+        "txHash": "0xe69244e6eddd1666f95b5263fba654269d7807e7a30293958a5ccbc66b0bf24f",
+        "blockNumber": 9,
+        "blockHash": "0xc769f6cb6ac04767496b75870a7aefcbb8393a26e690f1fafa7fef60f00a3309",
+        "status": "success",
+        "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+        "to": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Transfer",
+            "args": {
+              "from": "0x0000000000000000000000000000000000000000",
+              "to": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "value": "10000000"
+            }
+          }
+        ]
+      },
+      "mintEvaluator": {
+        "txHash": "0xe86657f20884ee6930079e2bb5eacd732bf4713b27d2461e9cc50285af704fde",
+        "blockNumber": 10,
+        "blockHash": "0x2df981a90d5e6f2f10b79bdc9f27819d10393c794a147cb7470fdbe7afdddb97",
+        "status": "success",
+        "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+        "to": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Transfer",
+            "args": {
+              "from": "0x0000000000000000000000000000000000000000",
+              "to": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "value": "100000000"
+            }
+          }
+        ]
+      },
+      "stakeEvaluator": {
+        "txHash": "0xe1c3cae2350c3715eddce7eb192fbf04804223185d507b736c141c5a39a6232d",
+        "blockNumber": 12,
+        "blockHash": "0xd2c72e05651748ed09986998503876dcc233ad6f5ce78afbbf9b1befaa7ad654",
+        "status": "success",
+        "from": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+        "to": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Transfer",
+            "args": {
+              "from": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "to": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+              "value": "100000000"
+            }
+          },
+          {
+            "logIndex": 1,
+            "contract": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+            "event": "Staked",
+            "args": {
+              "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "amount": "100000000",
+              "newStake": "100000000"
+            }
+          }
+        ]
+      }
+    },
+    "steps": {
+      "createJob": {
+        "txHash": "0x32c01db61684e5b21e05520d22c6be0f880a3e62445e74fe227a6bfc1728aacb",
+        "blockNumber": 13,
+        "blockHash": "0x577f6f17c9c81f6f805300a90f881b78b3a4bf362167751418ba820a0914b8e1",
+        "status": "success",
+        "from": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "JobCreated",
+            "args": {
+              "jobId": "1",
+              "client": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "provider": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+              "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "amount": "5000000",
+              "deadline": "1798239137",
+              "specHash": "0x0d772fc9d71d9dd5ca1891e65afa2142e15674119f225f784a7c2f63263ae884",
+              "configVersion": 1
+            }
+          }
+        ],
+        "blockTimestamp": 1797634337
+      },
+      "approve": {
+        "txHash": "0x9ac2e31ca98eafd19346adb7c6d9705be99cd681bdae4d3f0c9ab16962a53b83",
+        "blockNumber": 15,
+        "blockHash": "0x4a05f171e59da2fe03a2d75b6319587beb7f6e085eb27d3aeddb447078f41657",
+        "status": "success",
+        "from": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+        "to": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Approval",
+            "args": {
+              "owner": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "spender": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+              "value": "5000000"
+            }
+          }
+        ]
+      },
+      "fund": {
+        "txHash": "0x5025eb06ed71d568276843d1e1cdc238143bd08468f3268c19740c501c6a9849",
+        "blockNumber": 16,
+        "blockHash": "0x9394dced8f447cd26f51bcb4863f34fa8a3c9b0f0f21470097f46cd87253f5f7",
+        "status": "success",
+        "from": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+            "event": "ExposureLocked",
+            "args": {
+              "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "jobId": "1",
+              "amount": "5000000",
+              "totalExposure": "5000000"
+            }
+          },
+          {
+            "logIndex": 1,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Transfer",
+            "args": {
+              "from": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "to": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+              "value": "5000000"
+            }
+          },
+          {
+            "logIndex": 2,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "JobFunded",
+            "args": {
+              "jobId": "1",
+              "client": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "amount": "5000000"
+            }
+          }
+        ],
+        "blockTimestamp": 1797634338
+      },
+      "accept": {
+        "txHash": "0xbdeec7a8b5108ea7004c784fa5257b2724e713dea38e5dfc3848a46073377cf5",
+        "blockNumber": 17,
+        "blockHash": "0x820a0c22fb0a655c192810c88989aa9944adb0a60f8dc2870a86ea0f8f4c5b25",
+        "status": "success",
+        "from": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "JobAccepted",
+            "args": {
+              "jobId": "1",
+              "provider": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+            }
+          }
+        ]
+      },
+      "submit": {
+        "txHash": "0x7bd8a4aacd2cda7ab56e4bd8ef9d881528aa266b669911caec1f9a0c11c67e6d",
+        "blockNumber": 18,
+        "blockHash": "0x691cd1c9ccbaf7450cae0c785e165d6e659d6d0c71b0b0c0ec0854482dec4b5c",
+        "status": "success",
+        "from": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "JobSubmitted",
+            "args": {
+              "jobId": "1",
+              "provider": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+              "deliverableHash": "0xe069765ec2767d7538f5b395c01302f5aec183e1d6092d97413050f5c6a50100"
+            }
+          }
+        ],
+        "blockTimestamp": 1797634338
+      },
+      "verdict": {
+        "txHash": "0x0e5378268847dffc2013e94c5f6b7f188dd2152b7a7cab42414b08e690cad417",
+        "blockNumber": 19,
+        "blockHash": "0xbf8f206b2923cbc198ffb7a68783c1877c72f096b6d68c25415d0c9b885126de",
+        "status": "success",
+        "from": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "Verdict",
+            "args": {
+              "jobId": "1",
+              "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "outcome": 2,
+              "payoutBps": 0,
+              "reasonHash": "0xb46f2a8b1af1c3b45855e20d0c39ad49f1ba65607caee2ae319d46ac10a6b37b"
+            }
+          }
+        ],
+        "blockTimestamp": 1797634338
+      },
+      "finalize": {
+        "txHash": "0x889e8ca71f2267404faa530ecdc8b85bb80cb342a18ec3ceef2844400230a62c",
+        "blockNumber": 21,
+        "blockHash": "0x0e5db5827ce73a3624ca61665fb189002b416638e4293fc61e225afa2d65cdcb",
+        "status": "success",
+        "from": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+        "to": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+        "events": [
+          {
+            "logIndex": 0,
+            "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            "event": "Transfer",
+            "args": {
+              "from": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+              "to": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "value": "5000000"
+            }
+          },
+          {
+            "logIndex": 1,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "Refunded",
+            "args": {
+              "jobId": "1",
+              "client": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+              "amount": "5000000"
+            }
+          },
+          {
+            "logIndex": 2,
+            "contract": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+            "event": "ExposureReleased",
+            "args": {
+              "evaluator": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+              "jobId": "1",
+              "amount": "5000000",
+              "totalExposure": "0"
+            }
+          },
+          {
+            "logIndex": 3,
+            "contract": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
+            "event": "Settled",
+            "args": {
+              "jobId": "1",
+              "payoutBps": 0
+            }
+          }
+        ],
+        "blockTimestamp": 1797807140
+      }
+    }
+  }
+}
