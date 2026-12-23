@@ -81,6 +81,8 @@ import { collect as collectProof, proofBundle, canonicalProof, fetchBytesDefault
 import { createArtifactStore, sha256Hex as artifactSha256, digestHeader, ARTIFACT_MAX_BYTES, INLINE_MAX_BYTES } from "../lib/job-artifacts.mjs";
 import { dryRunBundle, DryRunInputError, DRY_RUN_MAX_BYTES } from "../lib/verify-bundle-dry-run.mjs";
 import { verifyBundleExample } from "../lib/verify-bundle-example.mjs";
+import { verifyBundleFixtures } from "../lib/verify-bundle-fixtures.mjs";
+import { fixturesArchive, ARCHIVE_CONTENT_TYPE } from "../lib/verify-bundle-fixtures-archive.mjs";
 export { VERSION };
 export const BRAND_ALT = "AgentKoin: two corner brackets gripping a solid square (the payment held in escrow until a verdict)";
 const env = process.env;
@@ -2152,6 +2154,8 @@ ${agentFacts()}
 - Verify any job without trusting this service: GET ${URL_("/v1/jobs/{id}/proof")} (signed bundle: txs, payment path, criteria and receipt hashes, checks[]) and run: npx ${JUDGE_KIT_REF} verify <jobId> [--escrow <addr>] (it re-runs every check against a Base Sepolia RPC; docs/VERIFY-A-JOB.md)
 - Example of the paid response (no payment): GET ${links.notarizeExample} (GET /v1/notarize/{jobId} shape; ?shape=post for the POST 200 shape)
 - Example verify-bundle payload (no payment): GET ${URL_("/v1/verify-bundle/example")} (samplePayload uses criteria.schema "verify-bundle-criteria/v1" and previews as PASS on POST ${URL_("/v1/verify-bundle/dry-run")}; includes a curl one-liner)
+- Verify-bundle fixture pack (no payment): GET ${URL_("/v1/verify-bundle/fixtures")} (schema "agentkoin-verify-bundle-fixtures/v1": 5 cases (the 5th, request-binding-wrong-answer, has two variants) with provenance captured|synthetic, expected verdicts and canonical sha256, each runnable on POST ${URL_("/v1/verify-bundle/dry-run")}; includes a curl one-liner)
+- Verify-bundle offline fixture archive (no payment): GET ${URL_("/v1/verify-bundle/fixtures.tar.gz")} (deterministic .tar.gz: manifest.json with per-file sha256, fixtures.json, artifacts/<case-id>.json raw deliverable bytes, expected/<case-id>.json dry-run responses; ETag and X-Fixture-Sha256 carry the sha256 of the archive bytes)
 - Response JSON Schema (no payment; RFC 8785 bytes, sha256 = accepts[].extra.responseSchemaHash ${NOTARY_RESPONSE_SCHEMA_HASH}): GET ${links.notarizeSchema}
 - FX quote (no payment): GET ${links.quote}?from=EURC&to=USDC&amount=10000[&side=exactIn|exactOut] (Uniswap v3 QuoterV2 on Base Sepolia; expiry, minOut, rate, rateSource)${ma.enabled ? `\n- Pay in EURC, seller receives USDC: 402 accepts[] entry scheme agentcoin-swap (settler ${ma.settler}); swap failure returns the EURC in the same transaction` : ""}
 - Remote MCP (streamable HTTP, stateless): ${links.mcp}
@@ -2677,6 +2681,31 @@ ${earnLlmsBlock({ base: URL_("").replace(/\/$/, ""), fees: exchange.fees() })}
         // Dec 21 spec: zero-auth example; static PASS verify-bundle-criteria/v1 sample + curl one-liner; nothing persisted
         if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "use GET", allow: "GET, HEAD" }, { allow: "GET, HEAD" });
         return json(res, 200, verifyBundleExample(URL_("")), { "cache-control": "public, max-age=300" });
+      }
+      if (p === "/v1/verify-bundle/fixtures") {
+        // Dec 22 spec: zero-auth deterministic fixture pack (4 vectors) for dry-run; static in memory, nothing persisted
+        if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "use GET", allow: "GET, HEAD" }, { allow: "GET, HEAD" });
+        return json(res, 200, verifyBundleFixtures(URL_(""), { testnet: TESTNET, chainId: CHAIN_ID, contractAddress: contracts().escrow.address }), { "cache-control": "public, max-age=300" });
+      }
+      if (p === "/v1/verify-bundle/fixtures.tar.gz") {
+        // Dec 23 spec: zero-auth deterministic offline archive (manifest.json, fixtures.json, artifacts/, expected/); static in memory
+        if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "use GET", allow: "GET, HEAD" }, { allow: "GET, HEAD" });
+        const arc = fixturesArchive(URL_(""), { testnet: TESTNET, chainId: CHAIN_ID, contractAddress: contracts().escrow.address });
+        res.writeHead(200, {
+          "content-type": ARCHIVE_CONTENT_TYPE,
+          "content-length": String(arc.bytes.length),
+          "content-disposition": 'attachment; filename="agentkoin-verify-bundle-fixtures.tar.gz"',
+          "etag": '"sha256-' + arc.sha256 + '"',
+          "x-fixture-sha256": arc.sha256,
+          "digest": "sha-256=:" + Buffer.from(arc.sha256, "hex").toString("base64") + ":",
+          "cache-control": "public, max-age=300",
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": EXPOSE + ", ETag, X-Fixture-Sha256, Digest, Content-Digest",
+          "content-digest": "sha-256=:" + Buffer.from(arc.sha256, "hex").toString("base64") + ":",
+          ...LABEL_HEADER,
+          "x-content-type-options": "nosniff",
+        });
+        return res.end(req.method === "HEAD" ? undefined : arc.bytes);
       }
       if (p === "/v1/verify-bundle/dry-run") {
         // Dec 19 spec: zero-auth dry run; hashes only, no payment, no chain reads, nothing persisted

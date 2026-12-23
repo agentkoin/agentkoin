@@ -26,6 +26,8 @@ export function verifyBundleExample(base) {
     paidEndpoint: `${B}/v1/verify-bundle`,
     supportedCheckTypes: ["required", "equals", "contains", "sha256"],
     samplePayload: structuredClone(SAMPLE_PAYLOAD),
+    // Dec 22 spec: link to the deterministic fixture pack
+    fixturesEndpoint: `${B}/v1/verify-bundle/fixtures`,
     curl: `curl -s ${B}/v1/verify-bundle/example | python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["samplePayload"], sys.stdout)' | curl -s -X POST ${B}/v1/verify-bundle/dry-run -H 'content-type: application/json' --data-binary @-`
   };
 }

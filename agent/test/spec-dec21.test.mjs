@@ -32,7 +32,7 @@ const hasLiveVb = existsSync(path.join(HERE, "../lib/verify-bundle-service.mjs")
 
 test("unit: example body fields, schema names, supported check types, curl one-liner; samplePayload previews PASS", () => {
   const e = verifyBundleExample(ORIGIN + "/");
-  assert.deepEqual(Object.keys(e), ["schema", "dryRunEndpoint", "paidEndpoint", "supportedCheckTypes", "samplePayload", "curl"]);
+  assert.deepEqual(Object.keys(e), ["schema", "dryRunEndpoint", "paidEndpoint", "supportedCheckTypes", "samplePayload", "fixturesEndpoint", "curl"]);
   assert.equal(e.schema, "agentkoin-verify-bundle-example/v1");
   assert.equal(e.dryRunEndpoint, ORIGIN + "/v1/verify-bundle/dry-run");
   assert.equal(e.paidEndpoint, ORIGIN + "/v1/verify-bundle");

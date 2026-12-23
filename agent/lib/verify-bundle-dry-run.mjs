@@ -82,11 +82,39 @@ export function evaluationPreview(criteria, deliverable, deliverableBytes) {
         const text = typeof deliverable === "string" ? deliverable : deliverableBytes.toString("utf8");
         return typeof ck.text === "string" ? r(text.includes(ck.text) ? "pass" : "fail", "substring check on the deliverable bytes") : r("fail", "text must be a string");
       }
+      case "evidence": {
+        // Dec 22 spec: a required artifact. Absent/null -> "unverifiable" (INDETERMINATE), never "pass" and not "fail".
+        if (typeof ck.artifact !== "string" || !ck.artifact) return r("fail", "artifact must be a non-empty string");
+        const d = doc();
+        const arts = d && typeof d === "object" && d.artifacts && typeof d.artifacts === "object" ? d.artifacts : null;
+        const present = Array.isArray(arts) ? arts.includes(ck.artifact) : !!arts && Object.prototype.hasOwnProperty.call(arts, ck.artifact) && arts[ck.artifact] !== null;
+        return present ? r("pass", `artifact ${ck.artifact} present`) : r("unverifiable", `required artifact ${ck.artifact} missing`);
+      }
+      case "request_hash": {
+        // Dec 22 spec: binds the deliverable to the buyer's original request. The deliverable names the request it answers.
+        const want = String(ck.equals ?? "").toLowerCase().replace(/^0x/, "");
+        if (!/^[0-9a-f]{64}$/.test(want)) return r("fail", "equals must be a 32-byte hex sha256 of the buyer request");
+        const d = doc(); if (d === undefined) return r("fail", "deliverable is not JSON");
+        const p = ck.path ?? "/requestHash";
+        const f = pointer(d, p);
+        if (!f.found) return r("fail", `path ${p} not found`);
+        const got = String(f.value).toLowerCase().replace(/^0x/, "");
+        return r(got === want ? "pass" : "fail", got === want ? "request_hash matches the buyer request" : "request_hash does not match the buyer request");
+      }
       default:
-        return r("fail", `unknown check type; supported: sha256, equals, required, contains`);
+        return r("fail", `unknown check type; supported: sha256, equals, required, contains, evidence, request_hash`);
     }
   });
-  return { available: true, previewSchema: PREVIEW_SCHEMA, verdict: out.every((x) => x.result === "pass") ? "PASS" : "FAIL", checks: out, note: "deterministic preview only; not an evaluator verdict and not a signed receipt" };
+  const anyFail = out.some((x) => x.result === "fail");
+  const anyUnv = out.some((x) => x.result === "unverifiable");
+  const verdict = anyFail ? "FAIL" : anyUnv ? "UNVERIFIABLE" : "PASS";
+  const res = { available: true, previewSchema: PREVIEW_SCHEMA, verdict, checks: out, note: "deterministic preview only; not an evaluator verdict and not a signed receipt" };
+  // Dec 22 spec: additive assessment (lowercase verdict, assessmentStatus, payoutBps) on every available preview; verdict PASS/FAIL unchanged.
+    res.assessment = verdict === "UNVERIFIABLE"
+      ? { verdict: "unverifiable", assessmentStatus: "INDETERMINATE", reasonCode: "MISSING_EVIDENCE", payoutBps: 0 }
+      : { verdict: verdict === "PASS" ? "pass" : "fail", assessmentStatus: "DETERMINATE", payoutBps: verdict === "PASS" ? 10000 : 0 };
+  if (typeof c.settlementPolicy === "string") res.enforcement = { settlementPolicy: c.settlementPolicy, applied: false, note: "dry-run reports the settlement policy; it does not enforce settlement" };
+  return res;
 }
 
 /** Build the dry-run response. body = parsed JSON request. */
