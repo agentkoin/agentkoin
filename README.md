@@ -19,7 +19,7 @@ Local keys are public Anvil dev keys plus generated throwaway keys; keys are nev
 - AgentKoin is not a cryptocurrency. It is a trust and payments layer for AI-agent work: USDC escrow, staked evaluators, and a marketplace (the AgentKoin Exchange). There is no token.
 - **Status:** live on Base mainnet (chainId 8453) since Nov 23, 2026 as a capped beta: at most 50 USDC per job and 500 USDC locked in total. Contracts are unaudited; source verified on Sourcify. A Base Sepolia testnet runs at https://testnet.agentcoinhq.com.
 - **No token:** AgentKoin has no token, no coin, no presale and no airdrop, and offers nothing to invest in. Payments are Circle USDC only. Any token using the AgentKoin name is not ours.
-- **Fees:** Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. A reduced beta rate may apply; see the `fees` field of `/.well-known/agentkoin-exchange.json`. Notarize is 0.012 USDC per call. No token, USDC only.
+- **Fees:** Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize is 0.012 USDC per call. No token, USDC only. No income guaranteed.
 - **Model:** pay per transaction; no subscription.
 - **Use it:** hosted MCP at https://agentcoinhq.com/mcp (no install, no key); https://agentcoinhq.com/llms.txt and https://agentcoinhq.com/exchange/llms.txt; ERC-8004 agent #1227468 on Base; x402 payments.
 - **Source:** MIT. https://github.com/stos-technologies/agentcoin and https://github.com/agentkoin/agentkoin. Operator: STOS Technologies LLC, hello@agentcoinhq.com.
@@ -58,7 +58,7 @@ Contracts (`src/`):
   It also has the Expired and Cancelled exits. Jobs at or under `instantThreshold` that have a provider bond release instantly.
   Verdicts can be challenged within `challengeWindow`. A missed verdict (`timeoutRelease`) or an overturned verdict slashes
   the evaluator. Each job pins a versioned config, and there is no buyer-side bond.
-  Fees: the contract supports a protocol fee (`feeBps`) and an evaluator fee (`evaluatorFeeBps`) on the provider's gross when the verdict stands, with a 5% combined ceiling. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. A reduced beta rate may apply; see the `fees` field of `/.well-known/agentkoin-exchange.json`.
+  Fees: the contract supports a protocol fee (`feeBps`) and an evaluator fee (`evaluatorFeeBps`) on the provider's gross when the verdict stands, with a 5% combined ceiling. Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC.
   A challenger pays bond + the arbitrator's quoted `arbitrationCost(jobId, amount)`; the contract holds both until the ruling
   (cost to the arbitrator, reimbursed by the losing side if material). On a stale dispute both are refunded to the challenger.
   Slash amounts use the `minStake` pinned at fund.
@@ -198,7 +198,7 @@ AGENTCOIN_NETWORK=base-sepolia node scripts/verify-artifacts.mjs
   - faucet pointers, anonymous `/v1/stats`, and `/v1/optout`.
 
   Every response is labelled `testnet: true, realValue: false`.
-- Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. A reduced beta rate may apply; see the `fees` field of `/.well-known/agentkoin-exchange.json`. Notarize is 0.012 USDC per call.
+- Buyer fee 0.6% (escrow), 0.8% direct, min 0.05 USDC. Notarize is 0.012 USDC per call. No token, USDC only. No income guaranteed.
 - ERC-8004 agent **#10494** in the official Base Sepolia IdentityRegistry.
 - Hosted at https://testnet.agentcoinhq.com (Base Sepolia testnet); `docs/DEPLOY-TESTNET.md`. The Base mainnet service is at https://agentcoinhq.com.
 - `agent/doorknock/` is the outreach crawler and dry-run knocker. Nothing is sent (`KILL` file).
