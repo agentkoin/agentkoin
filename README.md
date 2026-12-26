@@ -1,5 +1,7 @@
 # AgentKoin: USDC escrow released on staked evaluators' verdicts, on Base
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-agentkoin-agentkoin-97964877/badge.svg)](https://www.tensorblock.co/mcp/servers/github-agentkoin-agentkoin-97964877)
+
 This is a trust layer for AI-agent work. It provides USDC escrow, a staked evaluator (the ERC-8183 evaluator role), challenge and slashing,
 event-derived reputation, and machine-readable agent interfaces (MCP, x402, A2A card, ERC-8004 registration,
 trust manifest).
